@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+# Run unprivileged on a Debian/Ubuntu host with the browser dependencies.
+# Only the installed dependency list is copied. No system APT sources or hooks.
+set -euo pipefail
+export LC_ALL=C
+if [[ $# != 3 || $EUID == 0 ]]; then
+  echo "Usage (non-root): $0 <older.deb> <newer.deb> <newer.tar.gz>" >&2
+  exit 2
+fi
+release=$(realpath -e "$(dirname "$0")")
+old=$(realpath -e "$1")
+new=$(realpath -e "$2")
+archive=$(realpath -e "$3")
+older=$(dpkg-deb -f "$old" Version)
+newer=$(dpkg-deb -f "$new" Version)
+dpkg --compare-versions "$older" lt "$newer"
+work=$(mktemp -d /tmp/squishy-apt.XXXXXXXX)
+export GNUPGHOME=$work/gnupg HOME=$work
+trap 'gpgconf --kill gpg-agent || true; rm -rf "$work"' EXIT
+cd "$work"
+mkdir -m 0700 "$GNUPGHOME"
+
+# Check the actual archive metadata (extraction here cannot set root ownership).
+dpkg-deb -c "$new" > contents
+grep -Eq '^-rwsr-xr-x root/root .+ \./opt/squishy-browser/chrome-sandbox$' contents
+[[ $(grep -c '^[^ ]*[sS]' contents) == 1 ]]
+dpkg-deb -R "$new" root
+tar -xzf "$archive" --no-same-owner
+diff -qr malleable-browser root/opt/squishy-browser
+(cd root/opt/squishy-browser && sha256sum --check --quiet SHA256SUMS)
+(cd root && md5sum --check --quiet DEBIAN/md5sums)
+[[ root/usr/bin/squishy -ef root/opt/squishy-browser/squishy && -x root/usr/bin/squishy ]]
+grep -Fxq 'Exec=/usr/bin/squishy run %U' root/usr/share/applications/squishy-browser.desktop
+[[ -s root/usr/share/icons/hicolor/scalable/apps/squishy-browser.svg ]]
+grep -Fq 'profile squishy-browser /opt/squishy-browser/chrome ' root/usr/share/squishy-browser.apparmor
+if [[ -f /etc/apparmor.d/abi/4.0 && -x /sbin/apparmor_parser ]]; then
+  /sbin/apparmor_parser --skip-kernel-load --skip-cache root/usr/share/squishy-browser.apparmor
+fi
+for script in root/DEBIAN/{postinst,prerm}; do
+  sh -n "$script"
+done
+
+mkdir -p etc/{apt.conf.d,sources.list.d,trusted.gpg.d,preferences.d} state/lists/partial cache/archives/partial log
+export APT_CONFIG=$work/apt.conf
+cat > "$APT_CONFIG" <<CONFIG
+Dir::Etc "$work/etc";
+Dir::State "$work/state";
+Dir::State::status "$work/status";
+Dir::Cache "$work/cache";
+Dir::Cache::pkgcache "";
+Dir::Cache::srcpkgcache "";
+Dir::Log "$work/log";
+APT::Architecture "amd64";
+Acquire::Languages "none";
+CONFIG
+
+gpg --batch --passphrase '' --quick-gen-key 'Squishy test <test@example.invalid>' ed25519 cert 1d
+fingerprint=$(gpg --batch --with-colons --list-keys | awk -F: '$1=="fpr"{print $10}')
+gpg --batch --passphrase '' --quick-add-key "$fingerprint" ed25519 sign 1d
+"$release/apt-repo.sh" --out apt --fingerprint "$fingerprint" "$new" "$old"
+if "$release/apt-repo.sh" --out invalid --fingerprint "${fingerprint: -16}" "$old" 2> invalid.log; then
+  echo 'Accepted a short GPG key ID' >&2
+  exit 1
+fi
+if "$release/apt-repo.sh" --out invalid --fingerprint "$fingerprint" "$old" "$old" 2> invalid.log; then
+  echo 'Accepted duplicate package version' >&2
+  exit 1
+fi
+[[ ! -e invalid ]]
+
+sources=etc/sources.list.d/squishy-browser.sources
+sed -e "s|https://squishy.software/browser/apt/|file:$work/apt/|" \
+    -e "s|/etc/apt/keyrings/|$work/apt/|" apt/squishy-browser.sources > "$sources"
+grep -Fxq "URIs: file:$work/apt/" "$sources"
+grep -Fxq "Signed-By: $work/apt/squishy-browser.gpg" "$sources"
+awk -v RS='' -v ORS='\n\n' '$1!="Package:" || $2!="squishy-browser"' /var/lib/dpkg/status > base
+cp base status
+apt-get update --error-on=any
+apt-cache policy squishy-browser | grep -F "Candidate: $newer"
+apt-get -s install squishy-browser | grep -F "Inst squishy-browser ($newer "
+for version in "$older" "$newer"; do
+  apt-get download "squishy-browser=$version"
+done
+cmp "$old" "squishy-browser_${older}_amd64.deb"
+cmp "$new" "squishy-browser_${newer}_amd64.deb"
+
+simulate_installed() {
+  cp base status
+  dpkg-deb -f "$1" | sed '/^Package:/a Status: install ok installed' >> status
+}
+simulate_installed "$old"
+apt-get -s install --only-upgrade squishy-browser | grep -F "Inst squishy-browser [$older] ($newer "
+simulate_installed "$new"
+apt-get -s --allow-downgrades install "squishy-browser=$older" | grep -F "Inst squishy-browser [$newer] ($older "
+
+# Keep the file length and corrupt a byte covered by the signed package index.
+file=squishy-browser_${newer}_amd64.deb
+rm "$file"
+printf X | dd of="apt/pool/main/s/squishy-browser/$file" conv=notrunc status=none
+if apt-get download "squishy-browser=$newer" > invalid.log 2>&1; then
+  echo 'Accepted a modified package' >&2
+  exit 1
+fi
+grep -Fq 'Hash Sum mismatch' invalid.log || { cat invalid.log; exit 1; }
+
+# A modified signed index must fail even if a previous list was available.
+sed -i 's/^Label: Squishy Browser$/Label: Tampered/' apt/dists/stable/InRelease
+if apt-get update --error-on=any > invalid.log 2>&1; then
+  echo 'Accepted tampered APT metadata' >&2
+  exit 1
+fi
+grep -Eq 'BADSIG|invalid signature|signatures were invalid|Bad signature' invalid.log || { cat invalid.log; exit 1; }
+echo 'Debian package and signed APT upgrade and rollback tests passed'

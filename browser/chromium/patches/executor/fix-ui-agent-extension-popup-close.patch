@@ -1,0 +1,295 @@
+diff --git a/chrome/browser/ui/views/executor/BUILD.gn b/chrome/browser/ui/views/executor/BUILD.gn
+--- a/chrome/browser/ui/views/executor/BUILD.gn
++++ b/chrome/browser/ui/views/executor/BUILD.gn
+@@ -88,8 +88,10 @@ source_set("executor") {
+     "//chrome/browser/ui/tabs:tab_model",
+     "//chrome/browser/ui/tabs:tab_strip",
+     "//chrome/browser/ui/tabs:utils",
++    "//chrome/browser/ui/views/extensions:extension_popup",
+     "//chrome/browser/ui/views/frame:browser_view_header",
+     "//components/constrained_window",
++    "//components/input",
+     "//components/permissions",
+     "//components/sessions:session_id",
+     "//components/split_tabs",
+diff --git a/chrome/browser/ui/views/executor/ui_input_injector.mm b/chrome/browser/ui/views/executor/ui_input_injector.mm
+--- a/chrome/browser/ui/views/executor/ui_input_injector.mm
++++ b/chrome/browser/ui/views/executor/ui_input_injector.mm
+@@ -30,6 +30,12 @@
+ #include "chrome/browser/ui/views/executor/native_window_controls_mac.h"
+ #include "chrome/browser/ui/views/executor/view_tree.h"
+ #include "chrome/browser/ui/views/executor/widget_enumerator.h"
++#include "chrome/browser/ui/views/extensions/extension_popup.h"
++#include "components/input/native_web_keyboard_event.h"
++#include "components/tabs/public/tab_interface.h"
++#include "content/public/browser/render_frame_host.h"
++#include "content/public/browser/render_widget_host.h"
++#include "content/public/browser/web_contents.h"
+ #import "ui/base/cocoa/nsmenuitem_additions.h"
+ #include "ui/base/hit_test.h"
+ #include "ui/base/ime/input_method.h"
+@@ -46,6 +52,7 @@
+ #include "ui/views/bubble/bubble_dialog_delegate_view.h"
+ #include "ui/views/controls/menu/menu_controller.h"
+ #include "ui/views/controls/native/native_view_host.h"
++#include "ui/views/controls/webview/webview.h"
+ #include "ui/views/focus/focus_manager.h"
+ #include "ui/views/view.h"
+ #include "ui/views/view_utils.h"
+@@ -245,7 +252,8 @@ void CancelMenusOutside(views::Widget* widget) {
+ // A person's click elsewhere in the window deactivates an open bubble, and
+ // most bubbles close then. Bubbles an agent opened were never activated, so
+ // close them the same way when the agent clicks outside them, in another
+-// widget of the window.
++// widget of the window. An active bubble is the person's (agent input never
++// activates one), and they are using it: it stays.
+ //
+ // That includes the bubble's own anchor button. For a person the bubble
+ // closes on deactivation before the button sees the press, and the buttons
+@@ -264,18 +272,80 @@ void CloseBubblesOutside(views::Widget* widget) {
+   for (views::Widget* member : group->widgets) {
+     if (member == widget || member == group->root.get() ||
+         !member->IsVisible() || member->IsClosed() ||
+-        !member->widget_delegate()) {
++        !member->widget_delegate() || member->IsActive()) {
+       continue;
+     }
+     views::BubbleDialogDelegate* bubble =
+         member->widget_delegate()->AsBubbleDialogDelegate();
+-    if (!bubble || !bubble->ShouldCloseOnDeactivate()) {
++    if (!bubble) {
++      continue;
++    }
++    // An extension popup stays open on deactivation (the person may read it
++    // while working in another app); it closes when a widget of its own
++    // window becomes active, unless DevTools inspects it or a JS or security
++    // dialog needs it. A person's click here activates the clicked widget, so
++    // give the popup that notification. Agent input activates nothing, so it
++    // reaches no other observer. Only a popup the agent opened: one the
++    // person opened stays open while they work elsewhere, as in Chromium,
++    // where agent input closes nothing of theirs.
++    if (ExtensionPopup* popup = views::AsViewClass<ExtensionPopup>(
++            member->widget_delegate()->GetContentsView())) {
++      if (popup->opened_by_agent()) {
++        popup->OnWidgetTreeActivated(group->root, widget);
++      }
++      continue;
++    }
++    if (!bubble->ShouldCloseOnDeactivate()) {
+       continue;
+     }
+     member->CloseWithReason(views::Widget::ClosedReason::kLostFocus);
+   }
+ }
+ 
++// The page a widget shows (an extension popup, a WebUI bubble): the contents
++// of the first WebView under `view` that has any.
++content::WebContents* HostedPage(views::View* view) {
++  if (auto* web_view = views::AsViewClass<views::WebView>(view)) {
++    if (content::WebContents* contents = web_view->web_contents()) {
++      return contents;
++    }
++  }
++  for (views::View* child : view->children()) {
++    if (content::WebContents* contents = HostedPage(child)) {
++      return contents;
++    }
++  }
++  return nullptr;
++}
++
++// Sends a chord to a page as the person's key press would reach it: a raw key
++// down and a key up from the browser, not from DevTools, so a key the page
++// leaves unhandled goes on to the page's browser-side handler (an extension
++// popup closes on Escape there, ExtensionViewHost::HandleKeyboardEvent).
++// Playwright's page.keyboard cannot do that: DevTools marks its keys
++// skip_if_unhandled. Never to a tab: a tab tells the person's input from an
++// agent's by kFromDebugger (agent_input_attribution.h), which these events
++// lack. Returns whether the chord was sent.
++bool SendChordToPage(content::WebContents* contents, const KeyChord& chord) {
++  if (tabs::TabInterface::MaybeGetFromContents(contents)) {
++    return false;
++  }
++  content::RenderWidgetHost* host =
++      contents->GetPrimaryMainFrame()->GetRenderWidgetHost();
++  if (!host) {
++    return false;
++  }
++  const ui::KeyEvent down(ui::EventType::kKeyPressed, chord.key_code,
++                          chord.dom_code, chord.flags, chord.dom_key,
++                          NextEventTime());
++  host->ForwardKeyboardEvent(input::NativeWebKeyboardEvent(down));
++  const ui::KeyEvent up(ui::EventType::kKeyReleased, chord.key_code,
++                        chord.dom_code, chord.flags, chord.dom_key,
++                        NextEventTime());
++  host->ForwardKeyboardEvent(input::NativeWebKeyboardEvent(up));
++  return true;
++}
++
+ // Why a drag that starts on `view` must not be injected, if it must not.
+ std::optional<std::string> DragRefusalReason(views::View* view) {
+   static constexpr auto kTabStripClasses =
+@@ -716,12 +786,38 @@ KeyOutcome PressChord(const WidgetGroup& group, const std::string& key) {
+     }
+   }
+ 
++  // Escape in a bubble that shows a page (an extension popup) belongs to that
++  // page: a person who opened the popup has its page focused, the page sees
++  // the key, and if it leaves it unhandled the popup closes. The popup takes
++  // Escape away from views for that (ExtensionPopup::AddedToWidget), and an
++  // agent's popup was never focused, so nothing above handled it. Hand the
++  // key to the page the same way. The popup closes asynchronously.
++  if (outcome.handled_by == "none" && weak && weak.get() != group.root.get() &&
++      chord->key_code == ui::VKEY_ESCAPE && !chord->flags) {
++    if (content::WebContents* page = HostedPage(weak->GetRootView());
++        page && SendChordToPage(page, *chord)) {
++      outcome.handled_by = "focusedView";
++      outcome.hint = base::StrCat(
++          {"Sent to the page in ", RefForWidget(weak.get()),
++           " (targetId ", TargetIdForWebContents(page),
++           "); it closes unless the page handles Escape"});
++    }
++  }
++
+   if (outcome.handled_by == "none" && weak) {
+     views::FocusManager* weak_focus_manager = weak->GetFocusManager();
+     views::View* focused =
+         weak_focus_manager ? weak_focus_manager->GetFocusedView() : nullptr;
+-    const std::optional<std::string> focused_target =
++    std::optional<std::string> focused_target =
+         focused ? TargetIdForViewOrAncestor(focused) : std::nullopt;
++    // A bubble that shows a page (an agent's extension popup) has no focused
++    // view, since its page never took focus; a person's keys would go to
++    // that page.
++    if (!focused_target && weak.get() != group.root.get()) {
++      if (content::WebContents* page = HostedPage(weak->GetRootView())) {
++        focused_target = TargetIdForWebContents(page);
++      }
++    }
+     if (focused_target && weak.get() != group.root.get()) {
+       // A page inside browser UI (print preview, an extension popup):
+       // injected keys do not reach web content, page keys do.
+diff --git a/chrome/browser/ui/views/extensions/extension_action_delegate_desktop.cc b/chrome/browser/ui/views/extensions/extension_action_delegate_desktop.cc
+--- a/chrome/browser/ui/views/extensions/extension_action_delegate_desktop.cc
++++ b/chrome/browser/ui/views/extensions/extension_action_delegate_desktop.cc
+@@ -16,6 +16,7 @@
+ #include "chrome/browser/ui/views/extensions/extensions_container_views.h"
+ #include "extensions/common/api/extension_action/action_info.h"
+ #include "extensions/common/command.h"
++#include "ui/views/agent_input_scope.h"
+ #include "ui/views/view.h"
+ 
+ using extensions::ActionInfo;
+@@ -58,11 +59,23 @@ void ExtensionActionDelegateDesktop::DoTriggerPopup(
+   popup_host_observation_.Observe(popup_host_.get());
+   extensions_container_views_->SetPopupOwner(model_);
+ 
+-  extensions_container_views_->PopOutAction(
+-      model_->GetId(),
+-      base::BindOnce(&ExtensionActionDelegateDesktop::ShowPopup,
+-                     weak_factory_.GetWeakPtr(), std::move(host), show_action,
+-                     by_user, std::move(callback)));
++  base::OnceClosure show_popup = base::BindOnce(
++      &ExtensionActionDelegateDesktop::ShowPopup, weak_factory_.GetWeakPtr(),
++      std::move(host), show_action, by_user, std::move(callback));
++  // Executor Browser: the popup is created in a posted task (after the pop-out
++  // layout). When an automation agent's input triggered it, creating it is
++  // still that input, so the popup knows it is the agent's
++  // (ExtensionPopup::opened_by_agent()) also while the person uses the browser.
++  if (views::ScopedAgentInput::IsActive()) {
++    show_popup = base::BindOnce(
++        [](base::OnceClosure show) {
++          views::ScopedAgentInput agent_input;
++          std::move(show).Run();
++        },
++        std::move(show_popup));
++  }
++  extensions_container_views_->PopOutAction(model_->GetId(),
++                                            std::move(show_popup));
+ }
+ 
+ void ExtensionActionDelegateDesktop::ShowPopup(
+diff --git a/chrome/browser/ui/views/extensions/extension_popup.cc b/chrome/browser/ui/views/extensions/extension_popup.cc
+--- a/chrome/browser/ui/views/extensions/extension_popup.cc
++++ b/chrome/browser/ui/views/extensions/extension_popup.cc
+@@ -26,6 +26,7 @@
+ #include "ui/views/bubble/bubble_frame_view.h"
+ #include "ui/views/controls/native/native_view_host.h"
+ #include "ui/views/layout/fill_layout.h"
++#include "ui/views/agent_input_scope.h"
+ #include "ui/views/style/platform_style.h"
+ #include "ui/views/widget/widget.h"
+ #include "ui/views/window/dialog_client_view.h"
+@@ -41,6 +42,7 @@
+ 
+ #if BUILDFLAG(IS_MAC)
+ #include "base/message_loop/message_pump_apple.h"
++#include "ui/base/cocoa/appkit_utils.h"
+ #endif
+ 
+ constexpr gfx::Size ExtensionPopup::kMinSize;
+@@ -267,6 +269,11 @@ ExtensionPopup::ExtensionPopup(
+       shown_callback_(std::move(callback)),
+       deferred_close_weak_ptr_factory_(this) {
+   g_last_popup_for_testing = this;
++#if BUILDFLAG(IS_MAC)
++  // Executor Browser: the popup is created by the click (or command) that
++  // opens it, so an agent's is known here; it shows only once its page loads.
++  opened_by_agent_ = views::ScopedAgentInput::IsActive();
++#endif
+   SetButtons(static_cast<int>(ui::mojom::DialogButton::kNone));
+   set_use_round_corners(false);
+ 
+@@ -333,7 +340,25 @@ void ExtensionPopup::ShowBubble() {
+     return;
+   }
+ 
++#if BUILDFLAG(IS_MAC)
++  // Executor Browser: the popup shows once its page loads, after the agent's
++  // input. It is the agent's when an agent's input created it, or when it
++  // shows during or just after agent input while the app is in the
++  // background, as NativeWidgetMacNSWindowHost::SetVisibilityState decides.
++  // An agent's popup shows without activation also while the person uses the
++  // browser: it must not take their keyboard focus, and the agent's click
++  // elsewhere closes it (an active bubble is the person's).
++  opened_by_agent_ = opened_by_agent_ || views::ScopedAgentInput::IsActive() ||
++                     (views::ScopedAgentInput::IsActiveOrRecent() &&
++                      !ui::IsActiveApplication());
++  if (opened_by_agent_) {
++    GetWidget()->ShowInactive();
++  } else {
++    GetWidget()->Show();
++  }
++#else
+   GetWidget()->Show();
++#endif
+   withheld_from_view_.reset();
+ 
+   // Focus on the host contents when the bubble is first shown.
+diff --git a/chrome/browser/ui/views/extensions/extension_popup.h b/chrome/browser/ui/views/extensions/extension_popup.h
+--- a/chrome/browser/ui/views/extensions/extension_popup.h
++++ b/chrome/browser/ui/views/extensions/extension_popup.h
+@@ -114,6 +114,13 @@ class ExtensionPopup : public views::BubbleDialogDelegateView,
+   // Returns the most recently constructed popup. For testing only.
+   static ExtensionPopup* last_popup_for_testing();
+ 
++  // Executor Browser: whether an automation agent's input opened the popup
++  // (views::ScopedAgentInput). It is shown without activation, so it never
++  // sees the activation that closes a person's, and the agent's click
++  // elsewhere in the window closes it (ui_input_injector.mm). A popup the
++  // person opened is theirs: agent input never closes it.
++  bool opened_by_agent() const { return opened_by_agent_; }
++
+  private:
+   ExtensionPopup(BrowserWindowInterface* browser,
+                  std::unique_ptr<extensions::ExtensionViewHost> host,
+@@ -160,6 +167,9 @@ class ExtensionPopup : public views::BubbleDialogDelegateView,
+   // Action (as requested by the caller) to be done when the popup gets shown.
+   const PopupShowAction show_action_;
+ 
++  // See opened_by_agent(). Set when the popup is created and when it is shown.
++  bool opened_by_agent_ = false;
++
+   ShowPopupCallback shown_callback_;
+ 
+   base::ScopedObservation<views::Widget, views::WidgetObserver>

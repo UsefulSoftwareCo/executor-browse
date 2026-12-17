@@ -1,0 +1,94 @@
+diff --git a/chrome/browser/ui/views/executor/ui_input_injector.mm b/chrome/browser/ui/views/executor/ui_input_injector.mm
+--- a/chrome/browser/ui/views/executor/ui_input_injector.mm
++++ b/chrome/browser/ui/views/executor/ui_input_injector.mm
+@@ -19,6 +19,7 @@
+ #include "base/strings/string_number_conversions.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "base/time/time.h"
++#include "chrome/app/chrome_command_ids.h"
+ #include "chrome/browser/global_keyboard_shortcuts_mac.h"
+ #include "chrome/browser/ui/browser_commands.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+@@ -27,6 +28,7 @@
+ #include "chrome/browser/ui/views/executor/native_menu_tracker_mac.h"
+ #include "chrome/browser/ui/views/executor/view_tree.h"
+ #include "chrome/browser/ui/views/executor/widget_enumerator.h"
++#import "ui/base/cocoa/nsmenuitem_additions.h"
+ #include "ui/base/hit_test.h"
+ #include "ui/base/ime/input_method.h"
+ #include "ui/base/ime/text_input_client.h"
+@@ -340,6 +342,48 @@ bool IsWebViewFocused(views::Widget* widget) {
+   return focused && TargetIdForViewOrAncestor(focused).has_value();
+ }
+ 
++// The browser command of the first item in `menu` (or its submenus) whose key
++// equivalent `event` fires, whether or not the item is currently enabled.
++// Mirrors MenuCommandForKeyEvent in global_keyboard_shortcuts_mac.mm.
++int MainMenuItemCommandIgnoringValidation(NSMenu* menu, NSEvent* event) {
++  for (NSMenuItem* item in menu.itemArray) {
++    if (item.hasSubmenu) {
++      if (item.submenu == NSApp.servicesMenu) {
++        continue;
++      }
++      if (const int command =
++              MainMenuItemCommandIgnoringValidation(item.submenu, event);
++          command != NO_COMMAND) {
++        return command;
++      }
++      continue;
++    }
++    if (item.keyEquivalent.length == 0) {
++      continue;
++    }
++    // cr_firesForKeyEquivalentEvent: refuses disabled items. Lift that for the
++    // comparison only; the next menu update re-validates the item anyway.
++    const BOOL was_enabled = item.enabled;
++    item.enabled = YES;
++    const BOOL fires = [item cr_firesForKeyEquivalentEvent:event];
++    item.enabled = was_enabled;
++    if (!fires) {
++      continue;
++    }
++    if (item.action == @selector(commandDispatch:) && item.tag > 0) {
++      return static_cast<int>(item.tag);
++    }
++    if (item.action == @selector(performClose:)) {
++      return IDC_CLOSE_WINDOW;
++    }
++    if (item.action == @selector(terminate:)) {
++      return IDC_EXIT;
++    }
++    return NO_COMMAND;
++  }
++  return NO_COMMAND;
++}
++
+ // Browser shortcuts on macOS are main-menu key equivalents, plus a few that
+ // are not in the menu (such as Ctrl+Tab). AppKit resolves them in
+ // performKeyEquivalent: before keyDown: reaches views, so resolve an injected
+@@ -384,6 +428,16 @@ int MainMenuCommandForChord(const KeyChord& chord) {
+     charactersIgnoringModifiers:characters
+                       isARepeat:NO
+                         keyCode:static_cast<unsigned short>(mac_key_code)];
++  // CommandForKeyEvent validates the main menu first, and AppKit validates it
++  // against the key window. An agent's window is usually not key (the person
++  // is in another app or window), so items such as Print or Zoom are disabled
++  // there even though this window can run them. Match key equivalents without
++  // validation; the caller checks the command against this window's browser.
++  if (const int command = MainMenuItemCommandIgnoringValidation(
++          [NSApp mainMenu], event);
++      command != NO_COMMAND) {
++    return command;
++  }
+   CommandForKeyEventResult result = CommandForKeyEvent(event);
+   return result.found() ? result.chrome_command : NO_COMMAND;
+ }
+@@ -429,6 +483,8 @@ KeyOutcome PressChord(const WidgetGroup& group, const std::string& key) {
+     outcome.handled_by = "menu";
+   } else if (const int command = MainMenuCommandForChord(*chord);
+              command != NO_COMMAND &&
++             (!group.browser ||
++              chrome::IsCommandEnabled(group.browser, command)) &&
+              ExecuteWidgetCommand(group.root, command)) {
+     outcome.handled_by = "keyEquivalent";
+     const std::optional<std::string_view> name = CommandNameForId(command);

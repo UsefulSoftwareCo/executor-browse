@@ -1,0 +1,92 @@
+html[data-daylight] body,
+html[data-daylight] .screen {
+  position: relative;
+  isolation: isolate;
+  background: none;
+}
+html[data-daylight] .window {
+  background-color: color-mix(in srgb, #ffffff9c, #e1eaffcb var(--midnight));
+  border-color: color-mix(in srgb, #ffffffde, #ffffff63 var(--midnight));
+}
+html[data-daylight] header,
+html[data-daylight] .hero h1 {
+  color: var(--sky-ink);
+}
+html[data-daylight] .hero :is(.lead, #agent-hint) {
+  color: var(--sky-sub);
+}
+
+html:not([data-daylight]) .daylight {
+  display: none;
+}
+.daylight {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  pointer-events: none;
+  background: linear-gradient(var(--sky-top), var(--ground));
+}
+:root {
+  --ink: #152745;
+  --muted: #4b607a;
+  --panel: #ffffffd9;
+  --menu: #ffffff;
+  --rim: #ffffff;
+  --divider: #243f6a1c;
+  --action: #edf2fc;
+}
+#install, .features { color: var(--ink); }
+html[data-daylight] {
+  --twilight: calc(var(--sky-dusk) * 100%);
+  --midnight: calc(var(--sky-night) * 100%);
+  --horizon: color-mix(in srgb, #def3ff, #ffcfac var(--twilight));
+  --ground: color-mix(in srgb, #f6fbff, #fff9f3 var(--twilight));
+  --glow: color-mix(in srgb, var(--horizon), #ff94ab var(--midnight));
+  background: linear-gradient(var(--glow) 595px, var(--ground) 1120px) var(--ground);
+}
+html[data-night] {
+  --glow: color-mix(in srgb, #b877b4, #30437a var(--midnight));
+  --ground: #101831;
+  --ink: #f2f5ff;
+  --muted: #c2ceec;
+  --panel: #182545ed;
+  --menu: #1f2d50;
+  --rim: #ffffff24;
+  --divider: #e2ebff2b;
+  --action: #30416a;
+}
+body > .daylight {
+  height: 880px;
+  mask-image: linear-gradient(black 59%, transparent 88%);
+}
+body > .daylight::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  --shade-color: #181134;
+  background: radial-gradient(ellipse 58% 53% at 50% 22%, var(--shade-color) 47%, transparent),
+    linear-gradient(var(--shade-color) 36%, transparent 57%);
+  opacity: calc(1.22 * var(--sky-shade));
+}
+.screen > .daylight {
+  border-radius: inherit;
+}
+.daylight canvas:not([hidden]) {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+@media (max-width: 700px) {
+  html[data-daylight] {
+    background-image: linear-gradient(var(--glow) 480px, var(--ground) 980px);
+  }
+  body > .daylight {
+    height: 690px;
+  }
+  body > .daylight::after {
+    opacity: calc(1.54 * var(--sky-shade));
+    background: linear-gradient(var(--shade-color) 61%, transparent 78%);
+  }
+}

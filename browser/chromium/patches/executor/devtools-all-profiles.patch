@@ -1,0 +1,49 @@
+diff --git a/chrome/browser/devtools/devtools_browser_context_manager.cc b/chrome/browser/devtools/devtools_browser_context_manager.cc
+--- a/chrome/browser/devtools/devtools_browser_context_manager.cc
++++ b/chrome/browser/devtools/devtools_browser_context_manager.cc
+@@ -9,6 +9,7 @@
+ #include "base/no_destructor.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "build/build_config.h"
++#include "chrome/browser/browser_process.h"
+ #include "chrome/browser/profiles/profile_destroyer.h"
+ #include "chrome/browser/profiles/profile_manager.h"
+ #if BUILDFLAG(IS_ANDROID)
+@@ -65,15 +66,30 @@ DevToolsBrowserContextManager& DevToolsBrowserContextManager::GetInstance() {
+ 
+ Profile* DevToolsBrowserContextManager::GetProfileById(
+     const std::string& context_id) {
+-  Profile* default_profile =
+-      ProfileManager::GetLastUsedProfile()->GetOriginalProfile();
+-  if (context_id == default_profile->UniqueId()) {
+-    return default_profile;
+-  }
+   auto it = otr_profiles_.find(context_id);
+-  if (it == otr_profiles_.end())
++  if (it != otr_profiles_.end()) {
++    return it->second;
++  }
++  // Executor Browser: resolve every loaded profile the browser shows windows
++  // for, not only the last used one, so that Target.createTarget, download
++  // behavior, permissions and Storage.* work in any profile. Never loads a
++  // profile: an unloaded one has no context id yet.
++  if (Profile* last_used = ProfileManager::GetLastUsedProfileIfLoaded()) {
++    Profile* original = last_used->GetOriginalProfile();
++    if (context_id == original->UniqueId()) {
++      return original;
++    }
++  }
++  ProfileManager* profile_manager = g_browser_process->profile_manager();
++  if (!profile_manager) {
+     return nullptr;
+-  return it->second;
++  }
++  for (Profile* profile : profile_manager->GetLoadedProfiles()) {
++    if (profile->IsRegularProfile() && context_id == profile->UniqueId()) {
++      return profile;
++    }
++  }
++  return nullptr;
+ }
+ 
+ content::BrowserContext* DevToolsBrowserContextManager::CreateBrowserContext() {

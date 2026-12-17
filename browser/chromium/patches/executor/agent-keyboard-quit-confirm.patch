@@ -1,0 +1,213 @@
+diff --git a/chrome/browser/app_controller_mac.h b/chrome/browser/app_controller_mac.h
+--- a/chrome/browser/app_controller_mac.h
++++ b/chrome/browser/app_controller_mac.h
+@@ -92,6 +92,13 @@ typedef NS_ENUM(NSInteger, ConfirmQuitResult) {
+ // Run the quit confirmation panel if conditions are met and return the result.
+ - (ConfirmQuitResult)confirmQuitIfNeeded;
+ 
++// Executor Browser: the same confirmation for an agent's keyboard quit
++// (Meta+Q injected by the UI automation engine), whose key-down `event` is
++// built but never posted, so it is never [NSApp currentEvent]. With "Warn
++// Before Quitting" on, one press shows the "Hold ⌘Q to Quit" panel and aborts,
++// and a second press within a second confirms, as a double tap does.
++- (ConfirmQuitResult)confirmQuitForAgentKeyEvent:(NSEvent*)event;
++
+ // Indicate that the system is powering off or logging out.
+ - (void)willPowerOff:(NSNotification*)inNotification;
+ 
+diff --git a/chrome/browser/app_controller_mac.mm b/chrome/browser/app_controller_mac.mm
+--- a/chrome/browser/app_controller_mac.mm
++++ b/chrome/browser/app_controller_mac.mm
+@@ -1007,6 +1007,16 @@ class AppControllerProfileObserver : public ProfileAttributesStorage::Observer,
+ }
+ 
+ - (ConfirmQuitResult)confirmQuitIfNeeded {
++  return [self confirmQuitForKeyEvent:[NSApp currentEvent]];
++}
++
++- (ConfirmQuitResult)confirmQuitForAgentKeyEvent:(NSEvent*)event {
++  return [self confirmQuitForKeyEvent:event];
++}
++
++// The quit confirmation for the key press `event`: the event being
++// dispatched, or an agent's key that was never posted.
++- (ConfirmQuitResult)confirmQuitForKeyEvent:(NSEvent*)event {
+   // If there are no windows, quit immediately.
+   if (!GetLastActiveBrowserWindowInterfaceWithAnyProfile() &&
+       !AppWindowRegistryUtil::IsAppWindowVisibleInAnyProfile(0)) {
+@@ -1020,7 +1030,6 @@ class AppControllerProfileObserver : public ProfileAttributesStorage::Observer,
+     return ConfirmQuitResultNotPrompted;
+   }
+ 
+-  NSEvent* event = [NSApp currentEvent];
+   // Run only for keyboard-initiated quits.
+   if (!event || CommandForKeyEvent(event).chrome_command != IDC_EXIT) {
+     return ConfirmQuitResultNotPrompted;
+diff --git a/chrome/browser/ui/views/executor/BUILD.gn b/chrome/browser/ui/views/executor/BUILD.gn
+--- a/chrome/browser/ui/views/executor/BUILD.gn
++++ b/chrome/browser/ui/views/executor/BUILD.gn
+@@ -64,6 +64,7 @@ source_set("executor") {
+     ":command_names",
+     "//base",
+     "//chrome/app:command_ids",
++    "//chrome/browser:app_controller_mac",
+     "//chrome/browser:browser_process",
+     "//chrome/browser:global_keyboard_shortcuts_mac",
+ 
+diff --git a/chrome/browser/ui/views/executor/ui_input_injector.mm b/chrome/browser/ui/views/executor/ui_input_injector.mm
+--- a/chrome/browser/ui/views/executor/ui_input_injector.mm
++++ b/chrome/browser/ui/views/executor/ui_input_injector.mm
+@@ -20,6 +20,7 @@
+ #include "base/strings/utf_string_conversions.h"
+ #include "base/time/time.h"
+ #include "chrome/app/chrome_command_ids.h"
++#import "chrome/browser/app_controller_mac.h"
+ #include "chrome/browser/global_keyboard_shortcuts_mac.h"
+ #include "chrome/browser/ui/browser_commands.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+@@ -448,6 +449,45 @@ int MainMenuItemCommandIgnoringValidation(NSMenu* menu, NSEvent* event) {
+   return NO_COMMAND;
+ }
+ 
++// The key-down NSEvent AppKit would deliver for `chord` (it is never
++// posted), or nil if the key has no Mac key code.
++NSEvent* KeyDownEventForChord(const KeyChord& chord) {
++  NSEventModifierFlags modifiers = 0;
++  if (chord.flags & ui::EF_COMMAND_DOWN) {
++    modifiers |= NSEventModifierFlagCommand;
++  }
++  if (chord.flags & ui::EF_SHIFT_DOWN) {
++    modifiers |= NSEventModifierFlagShift;
++  }
++  if (chord.flags & ui::EF_ALT_DOWN) {
++    modifiers |= NSEventModifierFlagOption;
++  }
++  if (chord.flags & ui::EF_CONTROL_DOWN) {
++    modifiers |= NSEventModifierFlagControl;
++  }
++  unichar shifted = 0;
++  unichar unshifted = 0;
++  const int mac_key_code = ui::MacKeyCodeForWindowsKeyCode(
++      chord.key_code, modifiers, &shifted, &unshifted);
++  if (mac_key_code < 0) {
++    return nil;
++  }
++  const unichar character =
++      (chord.flags & ui::EF_SHIFT_DOWN) ? shifted : unshifted;
++  NSString* characters =
++      character ? [NSString stringWithCharacters:&character length:1] : @"";
++  return [NSEvent keyEventWithType:NSEventTypeKeyDown
++                          location:NSZeroPoint
++                     modifierFlags:modifiers
++                         timestamp:0
++                      windowNumber:0
++                           context:nil
++                        characters:characters
++       charactersIgnoringModifiers:characters
++                         isARepeat:NO
++                           keyCode:static_cast<unsigned short>(mac_key_code)];
++}
++
+ // Browser shortcuts on macOS are main-menu key equivalents, plus a few that
+ // are not in the menu (such as Ctrl+Tab). AppKit resolves them in
+ // performKeyEquivalent: before keyDown: reaches views, so resolve an injected
+@@ -474,41 +514,10 @@ int MainMenuCommandForChord(const KeyChord& chord, bool for_browser) {
+       }
+     }
+   }
+-  NSEventModifierFlags modifiers = 0;
+-  if (chord.flags & ui::EF_COMMAND_DOWN) {
+-    modifiers |= NSEventModifierFlagCommand;
+-  }
+-  if (chord.flags & ui::EF_SHIFT_DOWN) {
+-    modifiers |= NSEventModifierFlagShift;
+-  }
+-  if (chord.flags & ui::EF_ALT_DOWN) {
+-    modifiers |= NSEventModifierFlagOption;
+-  }
+-  if (chord.flags & ui::EF_CONTROL_DOWN) {
+-    modifiers |= NSEventModifierFlagControl;
+-  }
+-  unichar shifted = 0;
+-  unichar unshifted = 0;
+-  const int mac_key_code = ui::MacKeyCodeForWindowsKeyCode(
+-      chord.key_code, modifiers, &shifted, &unshifted);
+-  if (mac_key_code < 0) {
++  NSEvent* event = KeyDownEventForChord(chord);
++  if (!event) {
+     return NO_COMMAND;
+   }
+-  const unichar character =
+-      (chord.flags & ui::EF_SHIFT_DOWN) ? shifted : unshifted;
+-  NSString* characters =
+-      character ? [NSString stringWithCharacters:&character length:1] : @"";
+-  NSEvent* event =
+-      [NSEvent keyEventWithType:NSEventTypeKeyDown
+-                       location:NSZeroPoint
+-                  modifierFlags:modifiers
+-                      timestamp:0
+-                   windowNumber:0
+-                        context:nil
+-                     characters:characters
+-    charactersIgnoringModifiers:characters
+-                      isARepeat:NO
+-                        keyCode:static_cast<unsigned short>(mac_key_code)];
+   // CommandForKeyEvent validates the main menu first, and AppKit validates it
+   // against the key window. An agent's window is usually not key (the person
+   // is in another app or window), so items such as Print or Zoom are disabled
+@@ -533,6 +542,37 @@ int MainMenuCommandForChord(const KeyChord& chord, bool for_browser) {
+   return NO_COMMAND;
+ }
+ 
++// Runs the command of a key equivalent as the key press would. Quit by
++// keyboard is confirmed first, as for a person: with "Warn Before Quitting"
++// on, the first press shows the "Hold ⌘Q to Quit" panel and does not quit; a
++// second one within a second quits, as a double tap does (an agent cannot
++// hold a key). Returns false if the command did not run; sets `hint` when it
++// was held back.
++bool RunKeyEquivalentCommand(const WidgetGroup& group,
++                             const KeyChord& chord,
++                             int command,
++                             std::optional<std::string>& hint) {
++  if (command == IDC_EXIT) {
++    NSEvent* event = KeyDownEventForChord(chord);
++    if (event && [AppController.sharedController
++                     confirmQuitForAgentKeyEvent:event] ==
++                     ConfirmQuitResultAborted) {
++      hint =
++          "Quit by keyboard needs confirmation, as for a person: the \"Hold "
++          "⌘Q to Quit\" panel is showing. Press Meta+Q again within a second "
++          "to quit, or runCommand IDC_EXIT, which quits as choosing Quit in "
++          "the menu does";
++      return true;
++    }
++    // The confirmation runs a nested loop in which `group.root` can close.
++    // Quitting needs no window: run what IDC_EXIT runs
++    // (BrowserCommandController).
++    chrome::Exit();
++    return true;
++  }
++  return ExecuteWidgetCommand(group.root, command);
++}
++
+ KeyOutcome PressChord(const WidgetGroup& group, const std::string& key) {
+   KeyOutcome outcome;
+   outcome.key = key;
+@@ -644,11 +684,13 @@ KeyOutcome PressChord(const WidgetGroup& group, const std::string& key) {
+              command != NO_COMMAND &&
+              (!group.browser || command == IDC_MINIMIZE_WINDOW ||
+               chrome::IsCommandEnabled(group.browser, command)) &&
+-             ExecuteWidgetCommand(group.root, command)) {
++             RunKeyEquivalentCommand(group, *chord, command, outcome.hint)) {
+     outcome.handled_by = "keyEquivalent";
+-    const std::optional<std::string_view> name = CommandNameForId(command);
+-    outcome.hint = base::StrCat(
+-        {"ran ", name ? std::string(*name) : base::NumberToString(command)});
++    if (!outcome.hint) {
++      const std::optional<std::string_view> name = CommandNameForId(command);
++      outcome.hint = base::StrCat(
++          {"ran ", name ? std::string(*name) : base::NumberToString(command)});
++    }
+   } else if (ui::InputMethod* input_method =
+                  weak ? weak->GetInputMethod() : nullptr) {
+     std::ignore = input_method->DispatchKeyEvent(&press);

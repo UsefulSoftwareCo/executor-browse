@@ -1,0 +1,11 @@
+diff --git a/chrome/BUILD.gn b/chrome/BUILD.gn
+--- a/chrome/BUILD.gn
++++ b/chrome/BUILD.gn
+@@ -1395,7 +1395,6 @@ if (is_win) {
+       ":swiftshader_binaries",
+       ":widevine_cdm_library",
+       "//chrome/browser/web_applications/isolated_web_apps/key_distribution/preload:component_bundle",
+-      "//components/privacy_sandbox/privacy_sandbox_attestations/preload:component_bundle",
+     ]
+ 
+     if (is_chrome_branded) {

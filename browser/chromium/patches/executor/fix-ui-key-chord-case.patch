@@ -1,0 +1,35 @@
+diff --git a/chrome/browser/ui/views/executor/key_parser.cc b/chrome/browser/ui/views/executor/key_parser.cc
+--- a/chrome/browser/ui/views/executor/key_parser.cc
++++ b/chrome/browser/ui/views/executor/key_parser.cc
+@@ -31,9 +31,11 @@ int ModifierFlag(std::string_view name) {
+   if (name == "Alt" || name == "Option") {
+     return ui::EF_ALT_DOWN;
+   }
+-  if (name == "Meta" || name == "Cmd" || name == "Command" ||
+-      name == "ControlOrMeta") {
++  if (name == "ControlOrMeta") {
++    return ui::EF_PLATFORM_ACCELERATOR;
++  }
++  if (name == "Meta" || name == "Cmd" || name == "Command") {
+     return ui::EF_COMMAND_DOWN;
+   }
+   return 0;
+ }
+@@ -146,7 +148,16 @@ base::expected<KeyChord, std::string> ParseKeyChord(std::string_view text) {
+   // Single printable character ("a", "A", "1", "/", "\u00e9").
+   const std::u16string key16 = base::UTF8ToUTF16(key);
+   if (key16.size() == 1) {
+-    ResolveCharacter(key16[0], chord);
++    char16_t c = key16[0];
++    // In a shortcut a letter names the key, whatever its case: "Meta+T" is
++    // Cmd+T, as listCommands reports it, and only an explicit "Shift+" adds
++    // Shift. A lone "T" still types an uppercase T.
++    if ((chord.flags &
++         (ui::EF_COMMAND_DOWN | ui::EF_CONTROL_DOWN | ui::EF_ALT_DOWN)) &&
++        c >= u'A' && c <= u'Z') {
++      c = c - u'A' + u'a';
++    }
++    ResolveCharacter(c, chord);
+     // "Shift+a" types "A", as on a real keyboard.
+     if (chord.dom_code != ui::DomCode::NONE &&
+         (chord.flags & ui::EF_SHIFT_DOWN)) {

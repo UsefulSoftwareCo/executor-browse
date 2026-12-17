@@ -1,0 +1,1465 @@
+diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1522,6 +1522,11 @@ source_set("core") {
+     deps += [ "//chrome/browser/ui/views/squishy_shell" ]
+   }
+ 
++  # The Squishy sync client (--malleable-sync-url).
++  if (is_mac || is_linux || is_win) {
++    deps += [ "//chrome/browser/executor/squishy_sync" ]
++  }
++
+   if (is_mac) {
+     sources += [
+       "app_controller_mac.mm",
+diff --git a/chrome/browser/after_startup_task_utils.cc b/chrome/browser/after_startup_task_utils.cc
+--- a/chrome/browser/after_startup_task_utils.cc
++++ b/chrome/browser/after_startup_task_utils.cc
+@@ -416,6 +416,11 @@ void AfterStartupTaskUtils::SetBrowserStartupIsCompleteForTesting(
+   ::SetBrowserStartupIsComplete(reason);
+ }
+ 
++void AfterStartupTaskUtils::OnSquishySyncCaughtUp() {
++  ::SetBrowserStartupIsComplete(
++      StartupIsCompleteReason::kSquishySyncCaughtUp);
++}
++
+ void AfterStartupTaskUtils::SetBrowserStartupIsComplete(
+     StartupIsCompleteReason reason) {
+   ::SetBrowserStartupIsComplete(reason);
+diff --git a/chrome/browser/after_startup_task_utils.h b/chrome/browser/after_startup_task_utils.h
+--- a/chrome/browser/after_startup_task_utils.h
++++ b/chrome/browser/after_startup_task_utils.h
+@@ -40,7 +40,8 @@ enum class StartupIsCompleteReason {
+   kVisiblePageLoadingFinished = 7,
+   kVisiblePageLoadingTimedOut = 8,
+   kNoVisiblePageFound = 9,
+-  kMaxValue = kNoVisiblePageFound,
++  kSquishySyncCaughtUp = 10,
++  kMaxValue = kSquishySyncCaughtUp,
+ };
+ // LINT.ThenChange(//tools/metrics/histograms/metadata/startup/enums.xml:StartupIsCompleteReason)
+ 
+@@ -112,6 +113,12 @@ class AfterStartupTaskUtils {
+   // PostTask() API instead.
+   static bool IsBrowserStartupComplete();
+ 
++  // Malleable: a headless sync device has caught up with its hub. Nothing on
++  // it is visible, so without this its BEST_EFFORT work (writing the
++  // Bookmarks file the hub's tree was applied to, for one) waits for a page to
++  // finish loading or for the failsafe timeout.
++  static void OnSquishySyncCaughtUp();
++
+   // For use by unit tests where we don't have normal content loading
+   // infrastructure and thus BeginMonitoringStartupCompletion() is unsuitable.
+   static void SetBrowserStartupIsCompleteForTesting(
+diff --git a/chrome/browser/chrome_browser_main.cc b/chrome/browser/chrome_browser_main.cc
+--- a/chrome/browser/chrome_browser_main.cc
++++ b/chrome/browser/chrome_browser_main.cc
+@@ -242,6 +242,10 @@
+ #include "chrome/browser/ui/views/squishy_shell/squishy_shell_main_extra_parts.h"
+ #endif
+ 
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++#include "chrome/browser/executor/squishy_sync/squishy_sync_main_extra_parts.h"
++#endif
++
+ #if (BUILDFLAG(IS_MAC) && defined(ARCH_CPU_X86_64)) || \
+     BUILDFLAG(CHROME_FOR_TESTING)
+ #include "base/logging.h"
+@@ -834,6 +838,11 @@ std::unique_ptr<content::BrowserMainParts> ChromeBrowserMainParts::Create(
+       std::make_unique<squishy_shell::SquishyShellMainExtraParts>());
+ #endif
+ 
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++  main_parts->AddParts(
++      std::make_unique<squishy_sync::SquishySyncMainExtraParts>());
++#endif
++
+ #if BUILDFLAG(IS_CHROMEOS)
+   // TODO(jamescook): Combine with `ChromeBrowserMainPartsAsh`.
+   main_parts->AddParts(std::make_unique<ChromeBrowserMainExtraPartsAsh>());
+diff --git a/chrome/browser/chrome_content_browser_client_navigation_throttles.cc b/chrome/browser/chrome_content_browser_client_navigation_throttles.cc
+--- a/chrome/browser/chrome_content_browser_client_navigation_throttles.cc
++++ b/chrome/browser/chrome_content_browser_client_navigation_throttles.cc
+@@ -172,6 +172,11 @@
+ #include "chrome/browser/mac/auth_session_request.h"
+ #endif  // BUILDFLAG(IS_MAC)
+ 
++// Malleable: the sync client's oauthFlow command (squishy_sync).
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++#include "chrome/browser/executor/squishy_sync/oauth_flow.h"
++#endif  // BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++
+ #if BUILDFLAG(ENABLE_OFFLINE_PAGES)
+ #include "chrome/browser/offline_pages/offline_page_navigation_throttle.h"
+ #endif  // BUILDFLAG(ENABLE_OFFLINE_PAGES)
+@@ -298,6 +303,12 @@ void CreateAndAddChromeThrottlesForNavigation(
+     // NavigationThrottleRegistry::AddThrottle().
+     page_load_metrics::MetricsNavigationThrottle::CreateAndAdd(registry);
+ 
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++    // Cancels an oauthFlow tab's redirect to its loopback callback. First
++    // after metrics, so no other throttle can defer or reroute it first.
++    squishy_sync::MaybeAddOAuthCallbackThrottle(registry);
++#endif
++
+     // Appends the X-Geo header to the navigation request if needed.
+     if (auto throttle =
+             GeolocationNavigationThrottle::MaybeCreateThrottleFor(registry)) {
+diff --git a/chrome/browser/devtools/executor_protocol.pdl b/chrome/browser/devtools/executor_protocol.pdl
+--- a/chrome/browser/devtools/executor_protocol.pdl
++++ b/chrome/browser/devtools/executor_protocol.pdl
+@@ -679,7 +679,7 @@ experimental domain Executor
+   # (at most 20); Authorization is dropped on a cross-origin one. The browser
+   # sets Cookie, Host and the Sec-* headers: a request naming them, or
+   # Cookie2, Proxy-* or User-Agent, fails. Set-Cookie and Set-Cookie2 are
+-  # never in the returned headers. The body is capped at 16 MiB, the request
++  # never in the returned headers. The body is capped at 5 MiB, the request
+   # at 60 s.
+   command contextFetch
+     parameters
+@@ -699,6 +699,29 @@ experimental domain Executor
+       # Base64 response body.
+       binary body
+ 
++  # "context-storage". Async. Every localStorage item of `origin` (an http(s)
++  # origin exactly as URL.origin prints it, no trailing slash) in the
++  # context's StoragePartition, read through the partition's storage
++  # service: no tab needed.
++  command getContextStorage
++    parameters
++      string contextId
++      string origin
++      optional string profileDir
++    returns
++      # Keys to string values.
++      object items
++
++  # "context-storage". Async. Replaces every localStorage item of `origin`
++  # in the context's StoragePartition with `items` (keys to string values).
++  # Open pages of the origin get storage events.
++  command setContextStorage
++    parameters
++      string contextId
++      string origin
++      object items
++      optional string profileDir
++
+   # M2. Membership for existing tabs (borrow = kind borrowed; popup join =
+   # opened).
+   command addSessionTab
+diff --git a/chrome/browser/devtools/inspector_protocol_config.json b/chrome/browser/devtools/inspector_protocol_config.json
+--- a/chrome/browser/devtools/inspector_protocol_config.json
++++ b/chrome/browser/devtools/inspector_protocol_config.json
+@@ -72,7 +72,7 @@
+             },
+             {
+                 "domain": "Executor",
+-                "async": [ "screenshot", "click", "dispatchMouseEvent", "pressKeys", "insertText", "runCommand", "loadProfile", "createTab", "setNativeControlValue", "answerFileDialog", "loadUnpackedExtension", "reloadExtension", "getContextCookies", "setContextCookies", "deleteContextCookies", "contextFetch" ]
++                "async": [ "screenshot", "click", "dispatchMouseEvent", "pressKeys", "insertText", "runCommand", "loadProfile", "createTab", "setNativeControlValue", "answerFileDialog", "loadUnpackedExtension", "reloadExtension", "getContextCookies", "setContextCookies", "deleteContextCookies", "contextFetch", "getContextStorage", "setContextStorage" ]
+             }
+         ]
+     },
+diff --git a/chrome/browser/ui/views/bookmarks/bookmark_bar_view.cc b/chrome/browser/ui/views/bookmarks/bookmark_bar_view.cc
+--- a/chrome/browser/ui/views/bookmarks/bookmark_bar_view.cc
++++ b/chrome/browser/ui/views/bookmarks/bookmark_bar_view.cc
+@@ -1291,8 +1291,15 @@ void BookmarkBarView::BookmarkParentFolderChildrenReordered(
+   if (folder.as_permanent_folder() != PermanentFolderType::kBookmarkBarNode) {
+     return;  // We only care about reordering of the bookmark bar node.
+   }
+
++  if (extensive_bookmarks_changes_ongoing_) {
++    // As for moves and additions, let the final layout create only those
++    // buttons that fit instead of building a view for every synced bookmark.
++    needs_layout_update_after_extensive_changes_ = true;
++    return;
++  }
++
+   // Remove the existing buttons.
+   RemoveAllBookmarkButtons();
+
+   // Create the new buttons.
+diff --git a/chrome/browser/ui/views/executor/BUILD.gn b/chrome/browser/ui/views/executor/BUILD.gn
+--- a/chrome/browser/ui/views/executor/BUILD.gn
++++ b/chrome/browser/ui/views/executor/BUILD.gn
+@@ -4,149 +4,215 @@
+ 
+ import("//build/config/ui.gni")
+ 
+-# The UI automation engine behind the `Executor` CDP domain: windows, the
+-# native view tree, compositor-readback screenshots, in-process input,
+-# commands, native menus and the tab model. macOS only in v1.
+-assert(is_mac)
+ assert(toolkit_views)
+ 
+-# IDC_* name <-> id table, generated from chrome_command_ids.h at build time
+-# so that it follows the header across Chromium and Helium rebases.
+-action("command_names") {
+-  script = "gen_command_names.py"
+-  inputs = [ "//chrome/app/chrome_command_ids.h" ]
+-  outputs = [ "$target_gen_dir/command_names.inc" ]
+-  args = [
+-    rebase_path(inputs[0], root_build_dir),
+-    rebase_path(outputs[0], root_build_dir),
+-  ]
+-}
+-
+-source_set("executor") {
+-  public = [ "executor_browser_main_extra_parts.h" ]
+-
++# The context helpers the Squishy sync client
++# (//chrome/browser/executor/squishy_sync) shares with the Executor domain:
++# tabs by CDP target id, a context's cookies and HTTP requests, and loaded
++# profiles. No AppKit, so they build on Linux as well as macOS.
++source_set("context_helpers") {
+   sources = [
+-    "agent_file_dialogs.cc",
+-    "agent_file_dialogs.h",
+-    "agent_selection_tracker.cc",
+-    "agent_selection_tracker.h",
+-    "agent_tabs.cc",
+-    "agent_tabs.h",
+-    "agent_ui_dispatch_mac.h",
+-    "agent_ui_dispatch_mac.mm",
+-    "command_names.cc",
+-    "command_names.h",
+     "context_network.cc",
+     "context_network.h",
+-    "executor_browser_main_extra_parts.cc",
+-    "executor_handler.cc",
+-    "executor_handler.h",
+-    "executor_handler_contexts.cc",
+-    "executor_handler_extensions.cc",
+-    "executor_handler_file_dialogs.cc",
+-    "key_parser.cc",
+-    "key_parser.h",
+-    "native_menu_tracker_mac.h",
+-    "native_menu_tracker_mac.mm",
+-    "native_window_controls_mac.h",
+-    "native_window_controls_mac.mm",
+     "profiles.cc",
+     "profiles.h",
+-    "tab_model.cc",
+-    "tab_model.h",
+-    "unpacked_extensions.cc",
+-    "unpacked_extensions.h",
+-    "ui_input_injector.h",
+-    "ui_input_injector.mm",
+-    "view_tree.cc",
+-    "view_tree.h",
+-    "widget_capture.cc",
+-    "widget_capture.h",
+-    "widget_enumerator.h",
+-    "widget_enumerator_mac.mm",
++    "tab_targets.cc",
++    "tab_targets.h",
+   ]
+-  sources += get_target_outputs(":command_names")
+-
+-  public_deps = [ "//chrome/browser:main_extra_parts" ]
+ 
+-  deps = [
+-    ":command_names",
++  public_deps = [
+     "//base",
+-    "//chrome/app:command_ids",
+-    "//chrome/browser:app_controller_mac",
+-    "//chrome/browser:browser_process",
+-    "//chrome/browser:global_keyboard_shortcuts_mac",
+-    "//chrome/common:constants",
+ 
+-    # The generated protocol/executor.h (Executor::Backend, Frontend,
+-    # Dispatcher and types). Its visibility must include this directory.
++    # The generated protocol/executor.h (ContextCookie and Profile types).
++    # Its visibility must include this directory.
+     "//chrome/browser/devtools:protocol_generated_sources",
+-    "//chrome/browser/executor:agent_registry",
+-    "//chrome/browser/executor:api",
+-    "//chrome/browser/executor:context_partition",
+-    "//chrome/browser/executor:virtual_menus",
+-    "//chrome/browser/extensions",
+     "//chrome/browser/profiles:profile",
+     "//chrome/browser/profiles:profile_manager",
+     "//chrome/browser/profiles:profile_util",
+-    "//chrome/browser/ui:browser_commands",
+-    "//chrome/browser/ui:browser_tab_strip",
+-    "//chrome/browser/ui:browser_tab_strip_tracker",
++  ]
++
++  deps = [
++    "//chrome/browser:browser_process",
++    "//chrome/browser/executor:context_partition",
++    "//chrome/browser/executor/squishy_sync:context_storage",
+     "//chrome/browser/ui/browser_window",
+-    "//chrome/browser/ui/browser_window:create_browser_window",
+-    "//chrome/browser/ui/select_file_policy",
+-    "//chrome/browser/ui/tabs",
+-    "//chrome/browser/ui/tabs:tab_enums",
+-    "//chrome/browser/ui/tabs:tab_group",
+-    "//chrome/browser/ui/tabs:tab_model",
+-    "//chrome/browser/ui/tabs:tab_strip",
+-    "//chrome/browser/ui/tabs:utils",
+-    "//chrome/browser/ui/views/extensions:extension_popup",
+-    "//chrome/browser/ui/views/frame:browser_view_header",
+-    "//components/constrained_window",
+-    "//components/input",
+-    "//components/permissions",
+-    "//components/prefs",
+-    "//components/remote_cocoa/common:mojo",
+-    "//components/sessions:session_id",
+-    "//components/split_tabs",
+-    "//components/tab_groups",
+     "//components/tabs:public",
+-    "//components/viz/common",
+     "//content/public/browser",
+-    "//extensions/browser",
+-    "//extensions/common",
+     "//net",
+     "//net/traffic_annotation",
+     "//services/network/public/cpp",
+     "//services/network/public/mojom",
+-    "//skia",
+-    "//third_party/inspector_protocol:crdtp",
+-    "//ui/accessibility:ax_base",
+-    "//ui/accessibility:ax_enums_mojo",
++    "//url",
++  ]
++}
++
++# The key chord parser and unpacked-extension loader the Squishy shell
++# (//chrome/browser/ui/views/squishy_shell) shares with the Executor domain.
++# No AppKit, so they build on Linux as well as macOS.
++source_set("shell_helpers") {
++  sources = [
++    "key_parser.cc",
++    "key_parser.h",
++    "unpacked_extensions.cc",
++    "unpacked_extensions.h",
++  ]
++
++  public_deps = [
++    "//base",
+     "//ui/base",
+-    "//ui/base:hit_test",
+-    "//ui/base:types",
+-    "//ui/base/ime",
+-    "//ui/base/interaction",
+-    "//ui/base/metadata",
+-    "//ui/base/mojom",
+-    "//ui/compositor",
++  ]
++
++  deps = [
++    ":context_helpers",
++    "//chrome/browser/extensions",
++    "//chrome/browser/profiles:profile",
++    "//chrome/common:constants",
++    "//components/prefs",
++    "//extensions/browser",
++    "//extensions/common",
+     "//ui/events",
+     "//ui/events:dom_keycode_converter",
+     "//ui/events:events_base",
+-    "//ui/gfx",
+-    "//ui/gfx/codec",
+-    "//ui/gfx/geometry",
+-    "//ui/menus",
+-    "//ui/shell_dialogs",
+-    "//ui/views",
+-    "//ui/views/controls/webview",
+-    "//url",
+   ]
++}
+ 
+-  frameworks = [
+-    "AppKit.framework",
+-    "CoreFoundation.framework",
+-  ]
++# The UI automation engine behind the `Executor` CDP domain: windows, the
++# native view tree, compositor-readback screenshots, in-process input,
++# commands, native menus and the tab model. macOS only in v1.
++if (is_mac) {
++  # IDC_* name <-> id table, generated from chrome_command_ids.h at build time
++  # so that it follows the header across Chromium and Helium rebases.
++  action("command_names") {
++    script = "gen_command_names.py"
++    inputs = [ "//chrome/app/chrome_command_ids.h" ]
++    outputs = [ "$target_gen_dir/command_names.inc" ]
++    args = [
++      rebase_path(inputs[0], root_build_dir),
++      rebase_path(outputs[0], root_build_dir),
++    ]
++  }
++
++  source_set("executor") {
++    public = [ "executor_browser_main_extra_parts.h" ]
++
++    sources = [
++      "agent_file_dialogs.cc",
++      "agent_file_dialogs.h",
++      "agent_selection_tracker.cc",
++      "agent_selection_tracker.h",
++      "agent_tabs.cc",
++      "agent_tabs.h",
++      "agent_ui_dispatch_mac.h",
++      "agent_ui_dispatch_mac.mm",
++      "command_names.cc",
++      "command_names.h",
++      "executor_browser_main_extra_parts.cc",
++      "executor_handler.cc",
++      "executor_handler.h",
++      "executor_handler_contexts.cc",
++      "executor_handler_extensions.cc",
++      "executor_handler_file_dialogs.cc",
++      "native_menu_tracker_mac.h",
++      "native_menu_tracker_mac.mm",
++      "native_window_controls_mac.h",
++      "native_window_controls_mac.mm",
++      "tab_model.cc",
++      "tab_model.h",
++      "ui_input_injector.h",
++      "ui_input_injector.mm",
++      "view_tree.cc",
++      "view_tree.h",
++      "widget_capture.cc",
++      "widget_capture.h",
++      "widget_enumerator.h",
++      "widget_enumerator_mac.mm",
++    ]
++    sources += get_target_outputs(":command_names")
++
++    public_deps = [ "//chrome/browser:main_extra_parts" ]
++
++    deps = [
++      ":command_names",
++      ":context_helpers",
++      ":shell_helpers",
++      "//base",
++      "//chrome/app:command_ids",
++      "//chrome/browser:app_controller_mac",
++      "//chrome/browser:browser_process",
++      "//chrome/browser:global_keyboard_shortcuts_mac",
++      "//chrome/common:constants",
++
++      # The generated protocol/executor.h (Executor::Backend, Frontend,
++      # Dispatcher and types). Its visibility must include this directory.
++      "//chrome/browser/devtools:protocol_generated_sources",
++      "//chrome/browser/executor:agent_registry",
++      "//chrome/browser/executor:api",
++      "//chrome/browser/executor:context_partition",
++      "//chrome/browser/executor:virtual_menus",
++      "//chrome/browser/executor/squishy_sync:context_storage",
++      "//chrome/browser/extensions",
++      "//chrome/browser/profiles:profile",
++      "//chrome/browser/profiles:profile_manager",
++      "//chrome/browser/profiles:profile_util",
++      "//chrome/browser/ui:browser_commands",
++      "//chrome/browser/ui:browser_tab_strip",
++      "//chrome/browser/ui:browser_tab_strip_tracker",
++      "//chrome/browser/ui/browser_window",
++      "//chrome/browser/ui/browser_window:create_browser_window",
++      "//chrome/browser/ui/select_file_policy",
++      "//chrome/browser/ui/tabs",
++      "//chrome/browser/ui/tabs:tab_enums",
++      "//chrome/browser/ui/tabs:tab_group",
++      "//chrome/browser/ui/tabs:tab_model",
++      "//chrome/browser/ui/tabs:tab_strip",
++      "//chrome/browser/ui/tabs:utils",
++      "//chrome/browser/ui/views/extensions:extension_popup",
++      "//chrome/browser/ui/views/frame:browser_view_header",
++      "//components/constrained_window",
++      "//components/input",
++      "//components/permissions",
++      "//components/prefs",
++      "//components/remote_cocoa/common:mojo",
++      "//components/sessions:session_id",
++      "//components/split_tabs",
++      "//components/tab_groups",
++      "//components/tabs:public",
++      "//components/viz/common",
++      "//content/public/browser",
++      "//extensions/browser",
++      "//extensions/common",
++      "//net",
++      "//net/traffic_annotation",
++      "//services/network/public/cpp",
++      "//services/network/public/mojom",
++      "//skia",
++      "//third_party/inspector_protocol:crdtp",
++      "//ui/accessibility:ax_base",
++      "//ui/accessibility:ax_enums_mojo",
++      "//ui/base",
++      "//ui/base:hit_test",
++      "//ui/base:types",
++      "//ui/base/ime",
++      "//ui/base/interaction",
++      "//ui/base/metadata",
++      "//ui/base/mojom",
++      "//ui/compositor",
++      "//ui/events",
++      "//ui/events:dom_keycode_converter",
++      "//ui/events:events_base",
++      "//ui/gfx",
++      "//ui/gfx/codec",
++      "//ui/gfx/geometry",
++      "//ui/menus",
++      "//ui/shell_dialogs",
++      "//ui/views",
++      "//ui/views/controls/webview",
++      "//url",
++    ]
++
++    frameworks = [
++      "AppKit.framework",
++      "CoreFoundation.framework",
++    ]
++  }
+ }
+diff --git a/chrome/browser/ui/views/executor/agent_tabs.cc b/chrome/browser/ui/views/executor/agent_tabs.cc
+--- a/chrome/browser/ui/views/executor/agent_tabs.cc
++++ b/chrome/browser/ui/views/executor/agent_tabs.cc
+@@ -200,33 +200,6 @@ CreateTabRequest::CreateTabRequest(CreateTabRequest&&) = default;
+ CreateTabRequest& CreateTabRequest::operator=(CreateTabRequest&&) = default;
+ CreateTabRequest::~CreateTabRequest() = default;
+ 
+-base::expected<tabs::TabInterface*, std::string> FindTabByTargetId(
+-    const std::string& target_id) {
+-  scoped_refptr<content::DevToolsAgentHost> host =
+-      content::DevToolsAgentHost::GetForId(target_id);
+-  if (!host) {
+-    return base::unexpected(base::StrCat({"No target ", target_id}));
+-  }
+-  const std::string type = host->GetType();
+-  content::WebContents* contents = host->GetWebContents();
+-  tabs::TabInterface* tab =
+-      (type == content::DevToolsAgentHost::kTypePage ||
+-       type == content::DevToolsAgentHost::kTypeTab) &&
+-              contents
+-          ? tabs::TabInterface::MaybeGetFromContents(contents)
+-          : nullptr;
+-  if (!tab) {
+-    return base::unexpected(
+-        base::StrCat({"Target ", target_id, " is not a browser tab"}));
+-  }
+-  return tab;
+-}
+-
+-std::string PageTargetIdForTab(tabs::TabInterface* tab) {
+-  return content::DevToolsAgentHost::GetOrCreateFor(tab->GetContents())
+-      ->GetId();
+-}
+-
+ void CreateAgentTab(CreateTabRequest request, CreateTabCallback callback) {
+   GURL url(url::kAboutBlankURL);
+   if (request.url && !request.url->empty()) {
+diff --git a/chrome/browser/ui/views/executor/agent_tabs.h b/chrome/browser/ui/views/executor/agent_tabs.h
+--- a/chrome/browser/ui/views/executor/agent_tabs.h
++++ b/chrome/browser/ui/views/executor/agent_tabs.h
+@@ -10,6 +10,7 @@
+ 
+ #include "base/functional/callback.h"
+ #include "base/types/expected.h"
++#include "chrome/browser/ui/views/executor/tab_targets.h"
+ 
+ namespace tabs {
+ class TabInterface;
+@@ -17,15 +18,6 @@ class TabInterface;
+ 
+ namespace executor {
+ 
+-// The tab of a CDP page target (main-frame host) or tab target, as
+-// getTabModel, Target.* and Playwright report them. Fails for unknown ids and
+-// for targets that are not tabs (workers, frames, extension pages, DevTools).
+-base::expected<tabs::TabInterface*, std::string> FindTabByTargetId(
+-    const std::string& target_id);
+-
+-// The page targetId of `tab` (its main-frame host).
+-std::string PageTargetIdForTab(tabs::TabInterface* tab);
+-
+ // Executor.createTab.
+ struct CreateTabRequest {
+   CreateTabRequest();
+diff --git a/chrome/browser/ui/views/executor/context_network.cc b/chrome/browser/ui/views/executor/context_network.cc
+--- a/chrome/browser/ui/views/executor/context_network.cc
++++ b/chrome/browser/ui/views/executor/context_network.cc
+@@ -16,6 +16,7 @@
+ #include "base/strings/string_util.h"
+ #include "base/time/time.h"
+ #include "chrome/browser/executor/context_partition.h"
++#include "chrome/browser/executor/squishy_sync/context_storage.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/profiles/profile_manager.h"
+ #include "chrome/browser/ui/views/executor/profiles.h"
+@@ -48,7 +49,9 @@ namespace {
+ using protocol::Executor::ContextCookie;
+ using protocol::Executor::ContextCookieParam;
+ 
+-constexpr size_t kMaxFetchBodyBytes = 16 * 1024 * 1024;
++// DownloadToString() refuses (DCHECKs) a larger cap.
++constexpr size_t kMaxFetchBodyBytes =
++    network::SimpleURLLoader::kMaxBoundedStringDownloadSize;
+ constexpr base::TimeDelta kFetchTimeout = base::Seconds(60);
+ 
+ constexpr net::NetworkTrafficAnnotationTag kContextFetchTrafficAnnotation =
+@@ -482,9 +485,17 @@ void ContextFetch(Profile* profile,
+   loader->SetOnRedirectCallback(
+       base::BindRepeating(&DropAuthorizationCrossOrigin));
+ 
++  // A context id, or (from the sync client) "default", the profile's own
++  // partition.
++  content::StoragePartition* partition =
++      squishy_sync::GetSyncContextPartition(profile, request.context_id);
++  if (!partition) {
++    std::move(callback).Run(base::unexpected(std::string(
++        "contextId must be \"default\" or a lowercase UUID v4")));
++    return;
++  }
+   scoped_refptr<network::SharedURLLoaderFactory> factory =
+-      GetContextStoragePartition(profile, request.context_id)
+-          ->GetURLLoaderFactoryForBrowserProcess();
++      partition->GetURLLoaderFactoryForBrowserProcess();
+   network::SimpleURLLoader* raw_loader = loader.get();
+   // The loader owns the callback that owns it until it completes; the
+   // timeout bounds that. Deleting it from its callback is allowed.
+diff --git a/chrome/browser/ui/views/executor/executor_handler.cc b/chrome/browser/ui/views/executor/executor_handler.cc
+--- a/chrome/browser/ui/views/executor/executor_handler.cc
++++ b/chrome/browser/ui/views/executor/executor_handler.cc
+@@ -68,7 +68,7 @@ constexpr char kProtocolVersion[] = "1.4";
+ constexpr const char* kFeatures[] = {
+     "ui",     "tabs",        "profiles",       "sessions", "downloads",
+     "agents", "permissions", "nativeSurfaces", "fileDialogs", "extensions",
+-    "contexts"};
++    "contexts", "context-storage"};
+ 
+ // A menu the agent opened takes no mouse capture and no key monitor, so the
+ // person cannot dismiss it with Escape or a click elsewhere in the window. It
+diff --git a/chrome/browser/ui/views/executor/executor_handler.h b/chrome/browser/ui/views/executor/executor_handler.h
+--- a/chrome/browser/ui/views/executor/executor_handler.h
++++ b/chrome/browser/ui/views/executor/executor_handler.h
+@@ -161,6 +161,17 @@ class ExecutorHandler : public DomainHandler,
+       std::optional<protocol::Binary> body,
+       std::optional<std::string> profile_dir,
+       std::unique_ptr<ContextFetchCallback> callback) override;
++  void GetContextStorage(
++      const std::string& context_id,
++      const std::string& origin,
++      std::optional<std::string> profile_dir,
++      std::unique_ptr<GetContextStorageCallback> callback) override;
++  void SetContextStorage(
++      const std::string& context_id,
++      const std::string& origin,
++      std::unique_ptr<base::DictValue> items,
++      std::optional<std::string> profile_dir,
++      std::unique_ptr<SetContextStorageCallback> callback) override;
+   protocol::Response AddSessionTab(const std::string& session_id,
+                                    const std::string& target_id,
+                                    const std::string& kind) override;
+diff --git a/chrome/browser/ui/views/executor/executor_handler_contexts.cc b/chrome/browser/ui/views/executor/executor_handler_contexts.cc
+--- a/chrome/browser/ui/views/executor/executor_handler_contexts.cc
++++ b/chrome/browser/ui/views/executor/executor_handler_contexts.cc
+@@ -3,10 +3,11 @@
+ // found in the LICENSE file.
+ 
+ // The `Executor` domain's contexts ("contexts"): ExecutorHandler's
+-// SetWindowContext, Get/Set/DeleteContextCookies and ContextFetch. A context
+-// is a StoragePartition of the profile (chrome/browser/executor/
+-// context_partition.h); the work is in agent_tabs.{h,cc} and
+-// context_network.{h,cc}.
++// SetWindowContext, Get/Set/DeleteContextCookies and ContextFetch, and
++// ("context-storage") Get/SetContextStorage. A context is a StoragePartition
++// of the profile (chrome/browser/executor/context_partition.h); the work is
++// in agent_tabs.{h,cc}, context_network.{h,cc} and
++// chrome/browser/executor/squishy_sync/context_storage.{h,cc}.
+ 
+ #include <memory>
+ #include <optional>
+@@ -18,6 +19,7 @@
+ #include "base/types/expected.h"
+ #include "chrome/browser/devtools/protocol/executor.h"
+ #include "chrome/browser/executor/context_partition.h"
++#include "chrome/browser/executor/squishy_sync/context_storage.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/views/executor/agent_tabs.h"
+ #include "chrome/browser/ui/views/executor/context_network.h"
+@@ -95,6 +97,28 @@ void SendFetched(std::unique_ptr<Backend::ContextFetchCallback> callback,
+                         protocol::Binary::fromString(std::move(response->body)));
+ }
+ 
++void SendStorage(std::unique_ptr<Backend::GetContextStorageCallback> callback,
++                 base::expected<squishy_sync::StorageItems, std::string> items) {
++  if (!items.has_value()) {
++    callback->sendFailure(Response::ServerError(items.error()));
++    return;
++  }
++  auto dict = std::make_unique<base::DictValue>();
++  for (auto& [key, value] : *items) {
++    dict->Set(key, std::move(value));
++  }
++  callback->sendSuccess(std::move(dict));
++}
++
++void SendStorageSet(std::unique_ptr<Backend::SetContextStorageCallback> callback,
++                    base::expected<void, std::string> done) {
++  if (!done.has_value()) {
++    callback->sendFailure(Response::ServerError(done.error()));
++    return;
++  }
++  callback->sendSuccess();
++}
++
+ }  // namespace
+ 
+ Response ExecutorHandler::SetWindowContext(
+@@ -197,4 +221,60 @@ void ExecutorHandler::ContextFetch(
+                          base::BindOnce(&SendFetched, std::move(callback)));
+ }
+ 
++void ExecutorHandler::GetContextStorage(
++    const std::string& context_id,
++    const std::string& origin,
++    std::optional<std::string> profile_dir,
++    std::unique_ptr<GetContextStorageCallback> callback) {
++  base::expected<Profile*, Response> profile =
++      ResolveContext(context_id, profile_dir);
++  if (!profile.has_value()) {
++    callback->sendFailure(std::move(profile.error()));
++    return;
++  }
++  base::expected<url::Origin, std::string> parsed =
++      squishy_sync::ParseStorageOrigin(origin);
++  if (!parsed.has_value()) {
++    callback->sendFailure(Response::InvalidParams(parsed.error()));
++    return;
++  }
++  squishy_sync::GetOriginStorage(
++      *profile, context_id, *parsed,
++      base::BindOnce(&SendStorage, std::move(callback)));
++}
++
++void ExecutorHandler::SetContextStorage(
++    const std::string& context_id,
++    const std::string& origin,
++    std::unique_ptr<base::DictValue> items,
++    std::optional<std::string> profile_dir,
++    std::unique_ptr<SetContextStorageCallback> callback) {
++  base::expected<Profile*, Response> profile =
++      ResolveContext(context_id, profile_dir);
++  if (!profile.has_value()) {
++    callback->sendFailure(std::move(profile.error()));
++    return;
++  }
++  base::expected<url::Origin, std::string> parsed =
++      squishy_sync::ParseStorageOrigin(origin);
++  if (!parsed.has_value()) {
++    callback->sendFailure(Response::InvalidParams(parsed.error()));
++    return;
++  }
++  squishy_sync::StorageItems entries;
++  if (items) {
++    for (const auto [key, value] : *items) {
++      if (!value.is_string()) {
++        callback->sendFailure(Response::InvalidParams(
++            "items values must be strings ('" + key + "' is not)"));
++        return;
++      }
++      entries.emplace(key, value.GetString());
++    }
++  }
++  squishy_sync::SetOriginStorage(
++      *profile, context_id, *parsed, std::move(entries),
++      base::BindOnce(&SendStorageSet, std::move(callback)));
++}
++
+ }  // namespace executor
+diff --git a/components/bookmarks/browser/bookmark_model.cc b/components/bookmarks/browser/bookmark_model.cc
+--- a/components/bookmarks/browser/bookmark_model.cc
++++ b/components/bookmarks/browser/bookmark_model.cc
+@@ -1221,6 +1221,15 @@ void BookmarkModel::LoadEmptyForTest() {
+   CHECK(loaded_);
+ }
+ 
++void BookmarkModel::CommitPendingWrite() {
++  if (local_or_syncable_store_) {
++    local_or_syncable_store_->SaveNowIfScheduled();
++  }
++  if (account_store_) {
++    account_store_->SaveNowIfScheduled();
++  }
++}
++
+ void BookmarkModel::CommitPendingWriteForTest() {
+   if (local_or_syncable_store_) {
+     local_or_syncable_store_->SaveNowIfScheduledForTesting();  // IN-TEST
+diff --git a/components/bookmarks/browser/bookmark_model.h b/components/bookmarks/browser/bookmark_model.h
+--- a/components/bookmarks/browser/bookmark_model.h
++++ b/components/bookmarks/browser/bookmark_model.h
+@@ -456,6 +456,11 @@ class BookmarkModel : public BookmarkUndoProvider,
+   // cleanly first.
+   void CommitPendingWriteForTest();
+ 
++  // Malleable: if a write to disk is scheduled, starts it now instead of after
++  // the save delay. The sync client calls this once it applied a tree from its
++  // hub, before it records the hub's revision as applied.
++  void CommitPendingWrite();
++
+   // Returns whether pending writes are pending/scheduled.
+   bool LocalOrSyncableStorageHasPendingWriteForTest() const;
+   bool AccountStorageHasPendingWriteForTest() const;
+diff --git a/components/bookmarks/browser/bookmark_storage.h b/components/bookmarks/browser/bookmark_storage.h
+--- a/components/bookmarks/browser/bookmark_storage.h
++++ b/components/bookmarks/browser/bookmark_storage.h
+@@ -103,6 +103,10 @@ class BookmarkStorage
+   // If there is a pending write, performs it immediately.
+   void SaveNowIfScheduledForTesting();
+ 
++  // Malleable: if there is a pending write, performs it immediately
++  // (BookmarkModel::CommitPendingWrite()).
++  void SaveNowIfScheduled();
++
+   // Saves the given `json_content` to the clear text or encrypted file right
+   // away based on `encryption_type`. The 'json_content' should be a clear text
+   // JSON string coming from a bookmarks file that was properly loaded. It will
+@@ -134,9 +138,6 @@ class BookmarkStorage
+     BACKUP_ATTEMPTED
+   };
+ 
+-  // If there is a pending write, it performs it immediately.
+-  void SaveNowIfScheduled();
+-
+   // If primary file is encrypted, return the clear text file path and vice
+   // versa.
+   base::FilePath GetSecondaryFilePath() const;
+diff --git a/components/history/core/browser/expire_history_backend.cc b/components/history/core/browser/expire_history_backend.cc
+--- a/components/history/core/browser/expire_history_backend.cc
++++ b/components/history/core/browser/expire_history_backend.cc
+@@ -589,20 +589,18 @@
+     // archiving). This includes 404 visits (see crbug.com/430618428 for
+     // context).
+     VisitRow last_visit;
+-    if (main_db_->GetMostRecentVisitForURL(
+-            url_row.id(), &last_visit, VisitQuery404sPolicy::kInclude404s)) {
+-      url_row.set_last_visit(last_visit.visit_time);
+-    } else {
+-      url_row.set_last_visit(base::Time());
+-    }
++    const bool has_visits = main_db_->GetMostRecentVisitForURL(
++        url_row.id(), &last_visit, VisitQuery404sPolicy::kInclude404s);
+ 
+     // Don't delete URLs with visits still in the DB, or pinned.
+     bool is_pinned =
+         (backend_client_ && backend_client_->IsPinnedURL(url_row.url()));
+-    if (!is_pinned && url_row.last_visit().is_null()) {
+-      // Not pinned and no more visits. Nuke the url.
++    if (!is_pinned && !has_visits) {
++      // Preserve the original visit time in the deletion notification, as
++      // DeleteURLs does. Sync must not erase a newer visit on another device.
+       DeleteOneURL(url_row, is_pinned, effects);
+     } else {
++      url_row.set_last_visit(has_visits ? last_visit.visit_time : base::Time());
+       // NOTE: The calls to std::max() below are a backstop, but they should
+       // never actually be needed unless the database is corrupt (I think).
+       url_row.set_visit_count(
+diff --git a/components/history/core/browser/history_backend.cc b/components/history/core/browser/history_backend.cc
+--- a/components/history/core/browser/history_backend.cc
++++ b/components/history/core/browser/history_backend.cc
+@@ -506,12 +506,10 @@
+   posted_history_db_task_.Cancel();
+ }
+ 
+-#if BUILDFLAG(IS_IOS)
+ void HistoryBackend::PersistState() {
+   TRACE_EVENT0("browser", "HistoryBackend::PersistState");
+   Commit();
+ }
+-#endif
+ 
+ void HistoryBackend::ClearCachedDataForContextID(ContextID context_id) {
+   TRACE_EVENT0("browser", "HistoryBackend::ClearCachedDataForContextID");
+@@ -1006,6 +1004,21 @@
+     return;
+   }
+ 
++  // A reconnect can replay an already committed batch when shutdown
++  // preceded its cursor write. Squishy sync carries the latest visit per
++  // URL. Keep a newer row and enrich a matching visit without duplicating it.
++  if (request.visit_source == SOURCE_SYNCED) {
++    URLRow row;
++    if (db_->GetRowForURL(request.url, &row) &&
++        row.last_visit() >= request.time) {
++      if (row.last_visit() == request.time && request.title &&
++          row.title() != *request.title) {
++        SetPageTitle(request.url, *request.title);
++      }
++      return;
++    }
++  }
++
+   // Will be filled with the visit ID of the last addition.
+   VisitID last_visit_id = tracker_.GetLastVisit(
+       request.context_id, request.nav_entry_id, request.referrer);
+@@ -1035,7 +1048,10 @@
+   // change the transition to TYPED so that the omnibox will learn that this is
+   // a known host.
+   const bool has_redirects = request.redirects.size() > 1;
+-  if (ui::PageTransitionIsMainFrame(request_transition) &&
++  // Replaying history is not typing a host. Repeatedly looking up all
++  // earlier visits to an intranet host is quadratic during initial sync.
++  if (request.visit_source != SOURCE_SYNCED &&
++      ui::PageTransitionIsMainFrame(request_transition) &&
+       !ui::PageTransitionCoreTypeIs(request_transition,
+                                     ui::PAGE_TRANSITION_TYPED) &&
+       !is_keyword_generated) {
+diff --git a/components/history/core/browser/history_backend.h b/components/history/core/browser/history_backend.h
+--- a/components/history/core/browser/history_backend.h
++++ b/components/history/core/browser/history_backend.h
+@@ -260,11 +260,8 @@
+   // actually be deleted.
+   void Closing();
+ 
+-#if BUILDFLAG(IS_IOS)
+-  // Persists any in-flight state, without actually shutting down the history
+-  // system. This is intended for use when the application is backgrounded.
++  // Persist in-flight state before backgrounding or saving a sync cursor.
+   void PersistState();
+-#endif
+ 
+   void ClearCachedDataForContextID(ContextID context_id);
+ 
+diff --git a/components/services/storage/privileged/mojom/indexed_db_control.mojom b/components/services/storage/privileged/mojom/indexed_db_control.mojom
+--- a/components/services/storage/privileged/mojom/indexed_db_control.mojom
++++ b/components/services/storage/privileged/mojom/indexed_db_control.mojom
+@@ -26,7 +26,10 @@ interface IndexedDBObserver {
+   OnIndexedDBListChanged(storage.mojom.BucketLocator bucket_locator);
+ 
+   // This function is called when the content of a particular object store
+-  // for a particular `bucket_locator` has been modified.
++  // for a particular `bucket_locator` has been modified. An empty
++  // `object_store_name` means the database's schema changed (a committed
++  // upgrade) or the database was deleted; empty names in both mean every
++  // database of the bucket was deleted.
+   OnIndexedDBContentChanged(storage.mojom.BucketLocator bucket_locator,
+                             mojo_base.mojom.String16 database_name,
+                             mojo_base.mojom.String16 object_store_name);
+@@ -38,6 +41,19 @@ interface IndexedDBObserver {
+ // Currently this is consumed and implemented in the browser process, but the
+ // implementation will eventually live in the storage service which may run
+ // out-of-process.
++// The outcome of IndexedDBControl.SnapshotBucketFiles().
++enum IndexedDBSnapshotStatus {
++  // The bucket's files were copied.
++  kOk,
++  // The storage key has no IndexedDB data (no default bucket, or no files).
++  kNoData,
++  // Connections are open or blobs are being read, and `force_close` was
++  // false: nothing was closed or copied.
++  kBusy,
++  // Copying failed; `destination` may hold a partial copy.
++  kFailed,
++};
++
+ interface IndexedDBControl {
+   // Binds an IDBFactory for the given bucket. If the bucket locator refers to
+   // the default bucket, its ID may be invalid.
+@@ -84,6 +100,32 @@ interface IndexedDBControl {
+   // See StoragePolicyUpdate.
+   ApplyPolicyUpdates(array<StoragePolicyUpdate> policy_updates);
+ 
++  // Copies every file of the first-party default bucket of `storage_key`
++  // into `destination` (which must not exist yet), as `leveldb/`, `blob/` and
++  // `sqlite/` subdirectories, for syncing the bucket to another device. The
++  // copy is consistent: it runs on the bucket's own sequence after its
++  // backing store is closed, so no transaction, compaction or blob write
++  // interleaves. When connections are open (or blobs being read), nothing
++  // happens and `kBusy` is returned, unless `force_close`, which closes them
++  // first as ForceClose() does. Immutable files (LevelDB tables, blob files)
++  // are hard links where the file system allows it.
++  SnapshotBucketFiles(blink.mojom.StorageKey storage_key,
++                      mojo_base.mojom.FilePath destination,
++                      bool force_close)
++      => (IndexedDBSnapshotStatus status);
++
++  // Replaces every file of the first-party default bucket of `storage_key`
++  // with the `leveldb/`, `blob/` and `sqlite/` subdirectories of `source`
++  // (as SnapshotBucketFiles() wrote them; missing ones are removed), after
++  // force-closing its connections, on the bucket's own sequence. The bucket
++  // is created first when `create_bucket` and it does not exist yet (a
++  // storage key this profile never used); otherwise a missing bucket is left
++  // alone. `source` is consumed. IndexedDBObserver is not notified.
++  ReplaceBucketFiles(blink.mojom.StorageKey storage_key,
++                     mojo_base.mojom.FilePath source,
++                     bool create_bucket)
++      => (bool success);
++
+   // Binds the testing interface for extra functionality only available in
+   // tests.
+   BindTestInterfaceForTesting(pending_receiver<IndexedDBControlTest> receiver);
+diff --git a/content/browser/indexed_db/indexed_db_context_impl.cc b/content/browser/indexed_db/indexed_db_context_impl.cc
+--- a/content/browser/indexed_db/indexed_db_context_impl.cc
++++ b/content/browser/indexed_db/indexed_db_context_impl.cc
+@@ -51,6 +51,7 @@
+ #include "components/services/storage/public/cpp/buckets/bucket_info.h"
+ #include "components/services/storage/public/cpp/buckets/bucket_init_params.h"
+ #include "components/services/storage/public/cpp/buckets/bucket_locator.h"
++#include "components/services/storage/public/cpp/buckets/constants.h"
+ #include "components/services/storage/public/cpp/constants.h"
+ #include "components/services/storage/public/cpp/quota_error_or.h"
+ #include "components/services/storage/public/mojom/quota_client.mojom.h"
+@@ -471,6 +472,9 @@ void IndexedDBContextImpl::DidForceCloseForDeleteBucketData(
+   }
+ 
+   NotifyOfBucketModification(bucket_locator);
++  // Every database of the bucket is gone: a content change (Squishy sync).
++  NotifyIndexedDBContentChanged(bucket_locator, std::u16string(),
++                                std::u16string());
+   bool success =
+       !std::ranges::any_of(GetStoragePaths(bucket_locator), &base::PathExists);
+   if (success) {
+@@ -680,6 +684,99 @@ void IndexedDBContextImpl::AddObserver(
+           weak_factory_.GetWeakPtr(), std::move(observer)));
+ }
+ 
++void IndexedDBContextImpl::SnapshotBucketFiles(
++    const blink::StorageKey& storage_key,
++    const base::FilePath& destination,
++    bool force_close,
++    SnapshotBucketFilesCallback callback) {
++  if (in_memory() || !storage_key.IsFirstPartyContext()) {
++    std::move(callback).Run(storage::mojom::IndexedDBSnapshotStatus::kNoData);
++    return;
++  }
++  // Looked up, never created: a storage key with no bucket has no data.
++  quota_manager_proxy_->GetBucketByNameUnsafe(
++      storage_key, storage::kDefaultBucketName, idb_task_runner_,
++      base::BindOnce(&IndexedDBContextImpl::ContinueSnapshotBucketFiles,
++                     weak_factory_.GetWeakPtr(), destination, force_close,
++                     std::move(callback)));
++}
++
++void IndexedDBContextImpl::ContinueSnapshotBucketFiles(
++    base::FilePath destination,
++    bool force_close,
++    SnapshotBucketFilesCallback callback,
++    storage::QuotaErrorOr<storage::BucketInfo> bucket_info) {
++  if (!bucket_info.has_value()) {
++    std::move(callback).Run(storage::mojom::IndexedDBSnapshotStatus::kNoData);
++    return;
++  }
++  // The copy runs on the bucket's sequence, behind whatever it is doing.
++  EnsureBucketContext(*bucket_info);
++  bucket_contexts_.find(bucket_info->ToBucketLocator())
++      ->second.AsyncCall(&BucketContext::SnapshotFiles)
++      .WithArgs(std::move(destination), force_close)
++      .Then(std::move(callback));
++}
++
++void IndexedDBContextImpl::ReplaceBucketFiles(
++    const blink::StorageKey& storage_key,
++    const base::FilePath& source,
++    bool create_bucket,
++    ReplaceBucketFilesCallback callback) {
++  if (in_memory() || !storage_key.IsFirstPartyContext()) {
++    std::move(callback).Run(false);
++    return;
++  }
++  auto next = base::BindOnce(&IndexedDBContextImpl::ContinueReplaceBucketFiles,
++                             weak_factory_.GetWeakPtr(), source, create_bucket,
++                             std::move(callback));
++  if (create_bucket) {
++    // A storage key this profile never used gets its default bucket here,
++    // exactly as its first indexedDB.open() would create it.
++    quota_manager_proxy_->UpdateOrCreateBucket(
++        storage::BucketInitParams::ForDefaultBucket(storage_key),
++        idb_task_runner_, std::move(next));
++  } else {
++    quota_manager_proxy_->GetBucketByNameUnsafe(
++        storage_key, storage::kDefaultBucketName, idb_task_runner_,
++        std::move(next));
++  }
++}
++
++void IndexedDBContextImpl::ContinueReplaceBucketFiles(
++    base::FilePath source,
++    bool create_bucket,
++    ReplaceBucketFilesCallback callback,
++    storage::QuotaErrorOr<storage::BucketInfo> bucket_info) {
++  if (!bucket_info.has_value()) {
++    // Nothing to clear when there is no bucket and none was asked for.
++    std::move(callback).Run(!create_bucket);
++    return;
++  }
++  EnsureBucketContext(*bucket_info);
++  const storage::BucketLocator bucket_locator = bucket_info->ToBucketLocator();
++  bucket_contexts_.find(bucket_locator)
++      ->second.AsyncCall(&BucketContext::ReplaceFiles)
++      .WithArgs(std::move(source))
++      .Then(base::BindOnce(&IndexedDBContextImpl::DidReplaceBucketFiles,
++                           weak_factory_.GetWeakPtr(), bucket_locator,
++                           std::move(callback)));
++}
++
++void IndexedDBContextImpl::DidReplaceBucketFiles(
++    const storage::BucketLocator& bucket_locator,
++    ReplaceBucketFilesCallback callback,
++    bool success) {
++  // The bucket's usage changed. Unlike NotifyOfBucketModification(),
++  // observers are not told: no page wrote, the sync client did.
++  bucket_size_map_.erase(bucket_locator);
++  quota_manager_proxy_->NotifyBucketModified(
++      storage::QuotaClientType::kIndexedDatabase, bucket_locator,
++      /*delta=*/std::nullopt, base::Time::Now(),
++      base::SequencedTaskRunner::GetCurrentDefault(), base::DoNothing());
++  std::move(callback).Run(success);
++}
++
+ void IndexedDBContextImpl::GetBaseDataPathForTesting(
+     GetBaseDataPathForTestingCallback callback) {
+   std::move(callback).Run(GetLegacyDataPath());
+diff --git a/content/browser/indexed_db/indexed_db_context_impl.h b/content/browser/indexed_db/indexed_db_context_impl.h
+--- a/content/browser/indexed_db/indexed_db_context_impl.h
++++ b/content/browser/indexed_db/indexed_db_context_impl.h
+@@ -102,6 +102,14 @@ class CONTENT_EXPORT IndexedDBContextImpl
+       override;
+   void AddObserver(
+       mojo::PendingRemote<storage::mojom::IndexedDBObserver> observer) override;
++  void SnapshotBucketFiles(const blink::StorageKey& storage_key,
++                           const base::FilePath& destination,
++                           bool force_close,
++                           SnapshotBucketFilesCallback callback) override;
++  void ReplaceBucketFiles(const blink::StorageKey& storage_key,
++                          const base::FilePath& source,
++                          bool create_bucket,
++                          ReplaceBucketFilesCallback callback) override;
+ 
+   base::FilePath GetFilePathForTesting(
+       const storage::BucketLocator& bucket_locator,
+@@ -228,6 +236,22 @@ class CONTENT_EXPORT IndexedDBContextImpl
+       GetAllBucketsDetailsCallback callback,
+       std::vector<storage::QuotaErrorOr<storage::BucketInfo>> bucket_infos);
+ 
++  // Squishy sync: SnapshotBucketFiles() and ReplaceBucketFiles() once the
++  // quota manager found (or created) the bucket.
++  void ContinueSnapshotBucketFiles(
++      base::FilePath destination,
++      bool force_close,
++      SnapshotBucketFilesCallback callback,
++      storage::QuotaErrorOr<storage::BucketInfo> bucket_info);
++  void ContinueReplaceBucketFiles(
++      base::FilePath source,
++      bool create_bucket,
++      ReplaceBucketFilesCallback callback,
++      storage::QuotaErrorOr<storage::BucketInfo> bucket_info);
++  void DidReplaceBucketFiles(const storage::BucketLocator& bucket_locator,
++                             ReplaceBucketFilesCallback callback,
++                             bool success);
++
+   size_t GetOpenBucketCountForTesting() const;
+ 
+   // Finishes filling in `info` with data relevant to idb-internals and passes
+diff --git a/content/browser/indexed_db/instance/bucket_context.cc b/content/browser/indexed_db/instance/bucket_context.cc
+--- a/content/browser/indexed_db/instance/bucket_context.cc
++++ b/content/browser/indexed_db/instance/bucket_context.cc
+@@ -80,6 +80,10 @@
+ #include "base/win/windows_types.h"
+ #endif
+ 
++#if BUILDFLAG(IS_POSIX)
++#include <unistd.h>
++#endif
++
+ namespace content::indexed_db {
+ namespace {
+ 
+@@ -215,6 +219,64 @@ struct GetBucketSpaceRequestWrapper {
+   base::TimeTicks start_time = base::TimeTicks::Now();
+ };
+ 
++// Squishy sync: files a snapshot may share with the live bucket by hard
++// link because they are never rewritten once written (LevelDB tables and
++// IndexedDB blob files; a LevelDB file number is never reused).
++bool IsImmutableSyncFile(std::string_view role, const base::FilePath& path) {
++  return role == "blob" ||
++         (role == "leveldb" &&
++          (path.MatchesFinalExtension(FILE_PATH_LITERAL(".ldb")) ||
++           path.MatchesFinalExtension(FILE_PATH_LITERAL(".sst"))));
++}
++
++// LevelDB's lock file and info logs belong to one open of the database.
++bool IsLocalOnlySyncFile(std::string_view role, const base::FilePath& path) {
++  const base::FilePath::StringType name = path.BaseName().value();
++  return role == "leveldb" &&
++         (name == FILE_PATH_LITERAL("LOCK") ||
++          name == FILE_PATH_LITERAL("LOG") ||
++          name == FILE_PATH_LITERAL("LOG.old"));
++}
++
++bool LinkOrCopySyncFile(const base::FilePath& from,
++                        const base::FilePath& to,
++                        bool immutable) {
++#if BUILDFLAG(IS_POSIX)
++  if (immutable && link(from.value().c_str(), to.value().c_str()) == 0) {
++    return true;
++  }
++#endif
++  return base::CopyFile(from, to);
++}
++
++// Copies the files under `from` (if it exists) to `to`, counting them in
++// `copied`.
++bool CopySyncDirectory(std::string_view role,
++                       const base::FilePath& from,
++                       const base::FilePath& to,
++                       size_t& copied) {
++  if (!base::DirectoryExists(from)) {
++    return true;
++  }
++  base::FileEnumerator files(from, /*recursive=*/true,
++                             base::FileEnumerator::FILES);
++  for (base::FilePath path = files.Next(); !path.empty(); path = files.Next()) {
++    base::FilePath target = to;
++    if (!from.AppendRelativePath(path, &target)) {
++      return false;
++    }
++    if (IsLocalOnlySyncFile(role, path)) {
++      continue;
++    }
++    if (!base::CreateDirectory(target.DirName()) ||
++        !LinkOrCopySyncFile(path, target, IsImmutableSyncFile(role, path))) {
++      return false;
++    }
++    ++copied;
++  }
++  return true;
++}
++
+ DatabaseError CreateDefaultError() {
+   return DatabaseError(
+       blink::mojom::IDBException::kUnknownError,
+@@ -375,6 +437,98 @@ void BucketContext::ForceClose(bool doom) {
+   DoForceClose(doom, doom ? "Force close delete origin" : "Unknown");
+ }
+ 
++std::array<std::pair<std::string_view, base::FilePath>, 3>
++BucketContext::SyncedDirectories() {
++  return {{
++      {"leveldb", data_path_.Append(GetLevelDBFileName(bucket_locator()))},
++      {"blob", data_path_.Append(GetBlobStoreFileName(bucket_locator()))},
++      {"sqlite", data_path_.Append(GetSqliteDbDirectory(bucket_locator()))},
++  }};
++}
++
++storage::mojom::IndexedDBSnapshotStatus BucketContext::SnapshotFiles(
++    const base::FilePath& destination,
++    bool force_close) {
++  using Status = storage::mojom::IndexedDBSnapshotStatus;
++  if (in_memory() || !ShouldUseLegacyFilePath(bucket_locator())) {
++    return Status::kFailed;
++  }
++  const bool idle =
++      databases_.empty() &&
++      (!backing_store() || backing_store()->CanOpportunisticallyClose());
++  if (!idle && !force_close) {
++    return Status::kBusy;
++  }
++  // Closes the connections (only when forced) and the backing store, whose
++  // destruction waits for its files to be written: they are quiesced now.
++  DoForceClose(/*doom=*/false,
++               "The database was closed to sync it with another device.");
++  if (!base::CreateDirectory(destination)) {
++    return Status::kFailed;
++  }
++  size_t copied = 0;
++  for (const auto& [role, path] : SyncedDirectories()) {
++    if (!CopySyncDirectory(role, path, destination.AppendASCII(role),
++                           copied)) {
++      return Status::kFailed;
++    }
++  }
++  return copied > 0 ? Status::kOk : Status::kNoData;
++}
++
++bool BucketContext::ReplaceFiles(const base::FilePath& source) {
++  if (in_memory() || !ShouldUseLegacyFilePath(bucket_locator())) {
++    return false;
++  }
++  DoForceClose(/*doom=*/false,
++               "The database was replaced by a newer copy from another "
++               "device.");
++  // Every current directory moves aside first, then the staged ones move
++  // in; if any step fails, what moved is put back, so the bucket is never
++  // left with a mix of the two.
++  const auto directories = SyncedDirectories();
++  std::vector<std::pair<base::FilePath, base::FilePath>> moved_aside;
++  std::vector<base::FilePath> moved_in;
++  bool success = true;
++  for (const auto& [role, path] : directories) {
++    const base::FilePath aside =
++        path.AddExtensionASCII("malleable-sync-previous");
++    base::DeletePathRecursively(aside);
++    if (base::PathExists(path)) {
++      if (!base::Move(path, aside)) {
++        success = false;
++        break;
++      }
++      moved_aside.emplace_back(path, aside);
++    }
++  }
++  for (const auto& [role, path] : directories) {
++    const base::FilePath staged = source.AppendASCII(role);
++    if (!success || !base::PathExists(staged)) {
++      continue;
++    }
++    // A partition that never stored IndexedDB has no directory for it yet.
++    if (!base::CreateDirectory(path.DirName()) || !base::Move(staged, path)) {
++      success = false;
++      break;
++    }
++    moved_in.push_back(path);
++  }
++  if (!success) {
++    for (const base::FilePath& path : moved_in) {
++      base::DeletePathRecursively(path);
++    }
++    for (const auto& [path, aside] : moved_aside) {
++      base::Move(aside, path);
++    }
++    return false;
++  }
++  for (const auto& [path, aside] : moved_aside) {
++    base::DeletePathRecursively(aside);
++  }
++  return true;
++}
++
+ void BucketContext::DoForceClose(bool doom, const std::string& message) {
+   CHECK_EQ(message, SanitizeErrorMessage(message), base::NotFatalUntil::M158);
+ 
+@@ -884,11 +1038,14 @@ void BucketContext::DeleteDatabase(
+           "The database is deleted.");
+     }
+   }
+-  database->ScheduleDeleteDatabase(std::move(factory_client),
+-                                   /*on_deletion_complete=*/
+-                                   base::BindOnce(delegate().on_files_written,
+-                                                  /*flushed=*/true),
+-                                   timer.Elapsed());
++  // A deleted database is a content change too (Squishy sync).
++  database->ScheduleDeleteDatabase(
++      std::move(factory_client),
++      /*on_deletion_complete=*/
++      base::BindOnce(delegate().on_files_written, /*flushed=*/true)
++          .Then(base::BindOnce(delegate().on_content_changed, name,
++                               std::u16string())),
++      timer.Elapsed());
+ }
+ 
+ storage::mojom::IdbBucketMetadataPtr BucketContext::FillInMetadata(
+diff --git a/content/browser/indexed_db/instance/bucket_context.h b/content/browser/indexed_db/instance/bucket_context.h
+--- a/content/browser/indexed_db/instance/bucket_context.h
++++ b/content/browser/indexed_db/instance/bucket_context.h
+@@ -7,11 +7,14 @@
+ 
+ #include <stdint.h>
+ 
++#include <array>
+ #include <memory>
+ #include <optional>
+ #include <queue>
+ #include <string>
++#include <string_view>
+ #include <tuple>
++#include <utility>
+ 
+ #include "base/auto_reset.h"
+ #include "base/containers/flat_map.h"
+@@ -26,6 +29,7 @@
+ #include "base/trace_event/memory_dump_provider.h"
+ #include "components/services/storage/indexed_db/locks/partitioned_lock_manager.h"
+ #include "components/services/storage/privileged/cpp/bucket_client_info.h"
++#include "components/services/storage/privileged/mojom/indexed_db_control.mojom-shared.h"
+ #include "components/services/storage/privileged/mojom/indexed_db_control_test.mojom.h"
+ #include "components/services/storage/privileged/mojom/indexed_db_internals_types.mojom.h"
+ #include "components/services/storage/public/cpp/buckets/bucket_info.h"
+@@ -214,6 +218,15 @@ class CONTENT_EXPORT BucketContext
+   // prevent races, `on_ready_for_destruction` is NOT called in this case.
+   void ForceClose(bool doom);
+ 
++  // Squishy sync, for first-party default buckets on disk: see
++  // storage.mojom.IndexedDBControl's SnapshotBucketFiles() and
++  // ReplaceBucketFiles(). Both run here, on the bucket's sequence, so no
++  // open, transaction or blob write of the bucket interleaves with them.
++  storage::mojom::IndexedDBSnapshotStatus SnapshotFiles(
++      const base::FilePath& destination,
++      bool force_close);
++  bool ReplaceFiles(const base::FilePath& source);
++
+   // Starts capturing state data for indexeddb-internals. The data will be
+   // returned the next time `StopMetadataRecording()` is invoked.
+   void StartMetadataRecording();
+@@ -367,6 +380,11 @@ class CONTENT_EXPORT BucketContext
+ 
+   void DoForceClose(bool doom, const std::string& message);
+ 
++  // Squishy sync: the bucket's directories by the portable names a
++  // snapshot uses for them ("leveldb", "blob", "sqlite").
++  std::array<std::pair<std::string_view, base::FilePath>, 3>
++  SyncedDirectories();
++
+   Database* CreateAndAddDatabase(const std::u16string& name);
+ 
+   // Returns true if the backing store can be closed (no references, no blobs,
+diff --git a/content/browser/indexed_db/instance/transaction.cc b/content/browser/indexed_db/instance/transaction.cc
+--- a/content/browser/indexed_db/instance/transaction.cc
++++ b/content/browser/indexed_db/instance/transaction.cc
+@@ -1007,6 +1007,13 @@ Status Transaction::CommitPhaseTwo() {
+           durability_ == blink::mojom::IDBTransactionDurability::Strict;
+       bucket_context_->delegate().on_files_written.Run(did_sync);
+     }
++    // A committed upgrade changed the database's schema (object stores,
++    // indexes, version), which is content too: tell observers (Malleable
++    // sync), as puts, deletes and clears do per object store.
++    if (mode() == blink::mojom::IDBTransactionMode::VersionChange) {
++      bucket_context_->delegate().on_content_changed.Run(
++          connection_->database()->name(), std::u16string());
++    }
+ 
+     {
+       TRACE_EVENT1("IndexedDB",
+diff --git a/tools/metrics/histograms/metadata/startup/enums.xml b/tools/metrics/histograms/metadata/startup/enums.xml
+--- a/tools/metrics/histograms/metadata/startup/enums.xml
++++ b/tools/metrics/histograms/metadata/startup/enums.xml
+@@ -175,6 +175,7 @@ chromium-metrics-reviews@google.com.
+   <int value="7" label="VisiblePageLoaded"/>
+   <int value="8" label="VisiblePageLoadingTimedOut"/>
+   <int value="9" label="NoVisiblePageFound"/>
++  <int value="10" label="SquishySyncCaughtUp"/>
+ </enum>
+ 
+ <!-- LINT.ThenChange(//chrome/browser/after_startup_task_utils.h:StartupIsCompleteReason) -->
+diff --git a/chrome/browser/chrome_browser_main_posix.cc b/chrome/browser/chrome_browser_main_posix.cc
+--- a/chrome/browser/chrome_browser_main_posix.cc
++++ b/chrome/browser/chrome_browser_main_posix.cc
+@@ -15,6 +15,7 @@
+ 
+ #include "base/allocator/partition_alloc_support.h"
+ #include "base/check_op.h"
++#include "base/command_line.h"
+ #include "base/compiler_specific.h"
+ #include "base/functional/bind.h"
+ #include "base/notreached.h"
+@@ -98,6 +99,14 @@
+         Exit();
+         break;
+       case SIGTERM:
++        // A headless Squishy service receives SIGTERM on a normal stop or
++        // upgrade. Let the profile flush its outstanding writes before exit.
++        if (base::CommandLine::ForCurrentProcess()->HasSwitch("headless") &&
++            base::CommandLine::ForCurrentProcess()->HasSwitch(
++                "squishy-local-backend")) {
++          chrome::ExitIgnoreUnloadHandlers();
++          break;
++        }
+         // SIGTERM is usually sent instead of SIGKILL to gracefully shutdown
+         // processes.  But most systems use it as a shutdown warning, so
+         // conservatively assume that the session is ending. On macOS, launchd

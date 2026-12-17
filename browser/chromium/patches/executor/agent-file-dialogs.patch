@@ -1,0 +1,1985 @@
+diff --git a/chrome/browser/devtools/executor_protocol.pdl b/chrome/browser/devtools/executor_protocol.pdl
+--- a/chrome/browser/devtools/executor_protocol.pdl
++++ b/chrome/browser/devtools/executor_protocol.pdl
+@@ -307,6 +307,57 @@ experimental domain Executor
+       # Agent-tab downloads go to <downloadPath>/<guid> (Playwright layout).
+       optional string downloadPath
+ 
++  # ======================= file dialogs ("fileDialogs") =======================
++  # A file or folder dialog the browser opened (ui::SelectFileDialog: Load
++  # unpacked, Save Page As, Import bookmarks, the downloads location, Save as
++  # PDF, File System Access pickers) that agent input caused. No
++  # NSOpenPanel/NSSavePanel is shown for it: it waits for answerFileDialog.
++  # Dialogs the person causes stay native panels. A page's <input type=file>
++  # in a session tab never gets here: Page.setInterceptFileChooserDialog
++  # intercepts it in the renderer.
++  type FileDialogFilter extends object
++    properties
++      # Extensions without the dot ("html", "htm").
++      array of string extensions
++      optional string description
++
++  type FileDialog extends object
++    properties
++      string dialogId
++      enum kind
++        openFile
++        openFiles
++        folder
++        uploadFolder
++        existingFolder
++        saveFile
++      # Empty: the platform's default title.
++      string title
++      optional string defaultPath
++      array of FileDialogFilter filters
++      # 1-based index of the preselected filter; 0 for none.
++      integer filterIndex
++      # An "All Files" choice besides the filters.
++      boolean allFiles
++      # Added to a saved file name that has no extension, unless a file type
++      # with extensions is chosen (its first extension then).
++      optional string defaultExtension
++      # agentTab: the dialog is for a tab an agent session holds while it
++      # works (opened by it, while a tool call of the session runs or within
++      # 5 s after one; borrowed, while a tool call runs). agentInput: agent
++      # input to the browser UI happened just before.
++      enum cause
++        agentTab
++        agentInput
++      # With cause agentTab: the session of the dialog's tab. Absent with
++      # agentInput, whichever session's browser-UI input it was.
++      optional string sessionId
++      # The tab the dialog is for (Save as PDF: the printed tab).
++      optional Target.TargetID targetId
++      optional WindowId windowId
++      # The page that asked.
++      optional string url
++
+   # ======================= commands =======================
+   # M1. Feature probe; stock browsers answer -32601.
+   command getInfo
+@@ -556,6 +607,29 @@ experimental domain Executor
+       array of string mcpUrls
+       string token
+ 
++  # "fileDialogs". Async. select: the dialog's caller receives `paths`
++  # (absolute; one unless kind is openFiles). Open kinds need existing files,
++  # existingFolder and uploadFolder an existing directory; folder creates a
++  # missing one; saveFile needs an existing parent directory and adds the
++  # chosen file type's first extension (else defaultExtension) to a name
++  # without an extension. What the caller remembers for the person's next
++  # dialog (its folder, its file type) is not updated from this answer.
++  # cancel: as the panel's Cancel. showNative: hands the dialog to the person
++  # as the native panel.
++  command answerFileDialog
++    parameters
++      string dialogId
++      enum action
++        select
++        cancel
++        showNative
++      optional array of string paths
++      # select: 1-based filter (file type); default: the dialog's filterIndex.
++      optional integer filterIndex
++    returns
++      # What the dialog's caller received; empty unless select.
++      array of string paths
++
+   # ======================= events =======================
+   # M2 (settings page End), M3 (sidebar End session).
+   event endSessionRequested
+@@ -598,3 +672,20 @@ experimental domain Executor
+   # M2. Settings › Agents "Regenerate": rotate the token, then push the new
+   # one with setServerInfo. Sent only to the session that pushed the info.
+   event regenerateTokenRequested
++
++  # "fileDialogs". A dialog agent input caused is waiting (see FileDialog).
++  event fileDialogOpened
++    parameters
++      FileDialog dialog
++
++  # "fileDialogs". answered, cancelled, shownNative: answerFileDialog.
++  # abandoned: its caller went away (its tab or page closed). When the last
++  # Executor session goes away, waiting dialogs are cancelled.
++  event fileDialogClosed
++    parameters
++      string dialogId
++      enum reason
++        answered
++        cancelled
++        shownNative
++        abandoned
+diff --git a/chrome/browser/devtools/inspector_protocol_config.json b/chrome/browser/devtools/inspector_protocol_config.json
+--- a/chrome/browser/devtools/inspector_protocol_config.json
++++ b/chrome/browser/devtools/inspector_protocol_config.json
+@@ -72,7 +72,7 @@
+             },
+             {
+                 "domain": "Executor",
+-                "async": [ "screenshot", "click", "dispatchMouseEvent", "pressKeys", "insertText", "runCommand", "loadProfile", "createTab", "setNativeControlValue" ]
++                "async": [ "screenshot", "click", "dispatchMouseEvent", "pressKeys", "insertText", "runCommand", "loadProfile", "createTab", "setNativeControlValue", "answerFileDialog" ]
+             }
+         ]
+     },
+diff --git a/chrome/browser/download/download_target_determiner.cc b/chrome/browser/download/download_target_determiner.cc
+--- a/chrome/browser/download/download_target_determiner.cc
++++ b/chrome/browser/download/download_target_determiner.cc
+@@ -50,6 +50,7 @@
+ #include "third_party/blink/public/common/mime_util/mime_util.h"
+ #include "ui/base/l10n/l10n_util.h"
+ #include "ui/base/page_transition_types.h"
++#include "ui/shell_dialogs/agent_file_dialog_answer.h"
+ #include "ui/shell_dialogs/selected_file_info.h"
+ #include "url/origin.h"
+ 
+@@ -754,7 +755,10 @@ void DownloadTargetDeterminer::RequestConfirmationDone(
+     download_prefs_->SetSaveFilePath(virtual_path_.DirName());
+   }
+ #else
+-  download_prefs_->SetSaveFilePath(virtual_path_.DirName());
++  // An agent's answer is not the person's save folder (Executor).
++  if (!ui::ScopedAgentFileDialogAnswer::IsActive()) {
++    download_prefs_->SetSaveFilePath(virtual_path_.DirName());
++  }
+ #endif
+   DoLoop();
+ }
+diff --git a/chrome/browser/download/save_package_file_picker.cc b/chrome/browser/download/save_package_file_picker.cc
+--- a/chrome/browser/download/save_package_file_picker.cc
++++ b/chrome/browser/download/save_package_file_picker.cc
+@@ -35,6 +35,7 @@
+ #include "content/public/browser/save_page_type.h"
+ #include "content/public/browser/web_contents.h"
+ #include "ui/base/l10n/l10n_util.h"
++#include "ui/shell_dialogs/agent_file_dialog_answer.h"
+ #include "ui/shell_dialogs/selected_file_info.h"
+ 
+ using content::RenderProcessHost;
+@@ -271,8 +272,10 @@ void SavePackageFilePicker::FileSelected(const ui::SelectedFileInfo& file,
+ #else
+     DCHECK_LT(index, static_cast<int>(save_types_.size()));
+     save_type = save_types_[index];
++    // An agent's answer is not the person's preferred format (Executor).
+     if (select_file_dialog_ &&
+-        select_file_dialog_->HasMultipleFileTypeChoices()) {
++        select_file_dialog_->HasMultipleFileTypeChoices() &&
++        !ui::ScopedAgentFileDialogAnswer::IsActive()) {
+       download_prefs_->SetSaveFileType(save_type);
+     }
+ #endif
+@@ -289,7 +292,10 @@ void SavePackageFilePicker::FileSelected(const ui::SelectedFileInfo& file,
+     download_prefs_->SetSaveFilePath(path.DirName());
+   }
+ #else
+-  download_prefs_->SetSaveFilePath(path.DirName());
++  // An agent's answer is not the person's save folder (Executor).
++  if (!ui::ScopedAgentFileDialogAnswer::IsActive()) {
++    download_prefs_->SetSaveFilePath(path.DirName());
++  }
+ #endif
+ 
+   content::SavePackagePathPickedParams params;
+diff --git a/chrome/browser/executor/agent_input_attribution.cc b/chrome/browser/executor/agent_input_attribution.cc
+--- a/chrome/browser/executor/agent_input_attribution.cc
++++ b/chrome/browser/executor/agent_input_attribution.cc
+@@ -103,10 +103,18 @@ class InputAttribution
+   // Whether the person sent the latest activating input event, within
+   // `max_age` of now when given.
+   bool LatestIsPersons(std::optional<base::TimeDelta> max_age) const {
+-    if (!latest_from_person_) {
+-      return false;
++    return PersonsLatestTime(max_age).has_value();
++  }
++
++  // The time of the latest activating input event when the person sent it,
++  // within `max_age` of now when given.
++  std::optional<base::TimeTicks> PersonsLatestTime(
++      std::optional<base::TimeDelta> max_age) const {
++    if (!latest_from_person_ ||
++        (max_age && base::TimeTicks::Now() - latest_time_ >= *max_age)) {
++      return std::nullopt;
+     }
+-    return !max_age || base::TimeTicks::Now() - latest_time_ < *max_age;
++    return latest_time_;
+   }
+ 
+   // content::WebContentsObserver:
+@@ -151,9 +159,14 @@ void TrackInputAttribution(content::WebContents* contents) {
+ }
+ 
+ bool IsCausedByPersonInput(content::WebContents* contents) {
++  return PersonInputTime(contents).has_value();
++}
++
++std::optional<base::TimeTicks> PersonInputTime(content::WebContents* contents) {
+   const InputAttribution* attribution = AttributionOf(contents);
+-  return attribution &&
+-         attribution->LatestIsPersons(blink::kActivationLifespan);
++  return attribution
++             ? attribution->PersonsLatestTime(blink::kActivationLifespan)
++             : std::nullopt;
+ }
+ 
+ bool IsAgentCausedOpen(content::WebContents* source, bool from_context_menu) {
+diff --git a/chrome/browser/executor/agent_input_attribution.h b/chrome/browser/executor/agent_input_attribution.h
+--- a/chrome/browser/executor/agent_input_attribution.h
++++ b/chrome/browser/executor/agent_input_attribution.h
+@@ -5,6 +5,10 @@
+ #ifndef CHROME_BROWSER_EXECUTOR_AGENT_INPUT_ATTRIBUTION_H_
+ #define CHROME_BROWSER_EXECUTOR_AGENT_INPUT_ATTRIBUTION_H_
+ 
++#include <optional>
++
++#include "base/time/time.h"
++
+ namespace content {
+ class WebContents;
+ }  // namespace content
+@@ -54,6 +58,11 @@ void TrackInputAttribution(content::WebContents* contents);
+ // within blink::kActivationLifespan. False for null or untracked contents.
+ bool IsCausedByPersonInput(content::WebContents* contents);
+ 
++// When IsCausedByPersonInput(contents): the time of that input event, so a
++// caller can tell whether agent input to the browser UI came after it.
++// Otherwise nullopt.
++std::optional<base::TimeTicks> PersonInputTime(content::WebContents* contents);
++
+ // Whether an open from `source` (a popup, or a link or context menu item that
+ // opens a new tab or window) is an agent's: `source` is an agent-opened tab
+ // and the person's own input did not cause the open. A context menu item
+diff --git a/chrome/browser/executor/agent_registry.cc b/chrome/browser/executor/agent_registry.cc
+--- a/chrome/browser/executor/agent_registry.cc
++++ b/chrome/browser/executor/agent_registry.cc
+@@ -68,6 +68,9 @@ void AgentRegistry::UpsertSession(AgentSessionState state, const void* owner) {
+   if (inserted) {
+     it->second.serial = next_serial_++;
+   }
++  if (it->second.state.working && !state.working) {
++    it->second.stopped_working = base::TimeTicks::Now();
++  }
+   it->second.state = std::move(state);
+   it->second.owner = owner;
+   NotifySessionsChanged();
+@@ -115,6 +118,19 @@ const AgentSessionState* AgentRegistry::FindSession(
+   return it == sessions_.end() ? nullptr : &it->second.state;
+ }
+ 
++bool AgentRegistry::WorkedWithin(const std::string& session_id,
++                                 base::TimeDelta grace) const {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  auto it = sessions_.find(session_id);
++  if (it == sessions_.end()) {
++    return false;
++  }
++  const Session& session = it->second;
++  return session.state.working ||
++         (!session.stopped_working.is_null() &&
++          base::TimeTicks::Now() - session.stopped_working < grace);
++}
++
+ std::vector<const AgentSessionState*> AgentRegistry::GetSessions() const {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+   std::vector<const Session*> ordered;
+diff --git a/chrome/browser/executor/agent_registry.h b/chrome/browser/executor/agent_registry.h
+--- a/chrome/browser/executor/agent_registry.h
++++ b/chrome/browser/executor/agent_registry.h
+@@ -19,6 +19,7 @@
+ #include "base/observer_list.h"
+ #include "base/observer_list_types.h"
+ #include "base/sequence_checker.h"
++#include "base/time/time.h"
+ #include "components/tabs/public/tab_interface.h"
+ #include "third_party/skia/include/core/SkColor.h"
+ 
+@@ -156,6 +157,10 @@ class AgentRegistry {
+   // cannot lose the person's data. No-op for an unknown id.
+   void RemoveSession(const std::string& session_id);
+   const AgentSessionState* FindSession(const std::string& session_id) const;
++  // Whether a tool call of the session is in flight, or the last one ended
++  // less than `grace` ago. False for an unknown session.
++  bool WorkedWithin(const std::string& session_id,
++                    base::TimeDelta grace) const;
+   // In creation order.
+   std::vector<const AgentSessionState*> GetSessions() const;
+   bool HasSessions() const { return !sessions_.empty(); }
+@@ -249,6 +254,9 @@ class AgentRegistry {
+     const void* owner = nullptr;
+     // Creation order.
+     uint64_t serial = 0;
++    // When `state.working` last turned false (a tool call ended); null
++    // before that. For WorkedWithin().
++    base::TimeTicks stopped_working;
+     std::optional<AgentAttention> attention;
+   };
+ 
+diff --git a/chrome/browser/extensions/api/developer_private/developer_private_api.cc b/chrome/browser/extensions/api/developer_private/developer_private_api.cc
+--- a/chrome/browser/extensions/api/developer_private/developer_private_api.cc
++++ b/chrome/browser/extensions/api/developer_private/developer_private_api.cc
+@@ -20,6 +20,7 @@
+ #include "extensions/browser/warning_service_factory.h"
+ #include "extensions/buildflags/buildflags.h"
+ #include "ui/base/clipboard/file_info.h"
++#include "ui/shell_dialogs/agent_file_dialog_answer.h"
+ 
+ #if BUILDFLAG(ENABLE_EXTENSIONS)
+ #include "chrome/browser/ui/toolbar/toolbar_actions_model_factory.h"
+@@ -108,7 +109,11 @@ DeveloperPrivateAPI::UnpackedRetryId DeveloperPrivateAPI::AddUnpackedPath(
+     content::WebContents* web_contents,
+     const base::FilePath& path) {
+   DCHECK(web_contents);
+-  last_unpacked_directory_ = path;
++  // An agent's answer to the folder dialog is not where the person's next
++  // Load unpacked starts (Executor).
++  if (!ui::ScopedAgentFileDialogAnswer::IsActive()) {
++    last_unpacked_directory_ = path;
++  }
+   WebContentsData* data = GetOrCreateWebContentsData(web_contents);
+   IdToPathMap& paths = data->allowed_unpacked_paths;
+   auto existing =
+diff --git a/chrome/browser/file_select_helper.cc b/chrome/browser/file_select_helper.cc
+--- a/chrome/browser/file_select_helper.cc
++++ b/chrome/browser/file_select_helper.cc
+@@ -32,6 +32,7 @@
+ #include "components/enterprise/buildflags/buildflags.h"
+ #include "components/enterprise/common/proto/connectors.pb.h"
+ #include "components/tabs/public/tab_interface.h"
++#include "content/public/browser/agent_file_chooser.h"
+ #include "content/public/browser/browser_task_traits.h"
+ #include "content/public/browser/browser_thread.h"
+ #include "content/public/browser/file_select_listener.h"
+@@ -44,6 +45,7 @@
+ #include "net/base/mime_util.h"
+ #include "ui/base/l10n/l10n_util.h"
+ #include "ui/base/models/dialog_model.h"
++#include "ui/shell_dialogs/agent_file_dialog_answer.h"
+ #include "ui/shell_dialogs/selected_file_info.h"
+ 
+ #if BUILDFLAG(IS_CHROMEOS)
+@@ -127,7 +129,10 @@ FileSelectHelper::~FileSelectHelper() {
+ 
+ void FileSelectHelper::FileSelected(const ui::SelectedFileInfo& file,
+                                     int /* index */) {
+-  if (IsValidProfile(profile_)) {
++  // An agent's answer is not where the person's next chooser starts
++  // (Executor).
++  if (IsValidProfile(profile_) &&
++      !ui::ScopedAgentFileDialogAnswer::IsActive()) {
+     base::FilePath path = file.file_path;
+     if (dialog_mode_ != FileChooserParams::Mode::kUploadFolder)
+       path = path.DirName();
+@@ -160,7 +165,8 @@ void FileSelectHelper::FileSelected(const ui::SelectedFileInfo& file,
+ 
+ void FileSelectHelper::MultiFilesSelected(
+     const std::vector<ui::SelectedFileInfo>& files) {
+-  if (!files.empty() && IsValidProfile(profile_)) {
++  if (!files.empty() && IsValidProfile(profile_) &&
++      !ui::ScopedAgentFileDialogAnswer::IsActive()) {
+     base::FilePath path = files[0].file_path;
+     if (dialog_mode_ != FileChooserParams::Mode::kUploadFolder)
+       path = path.DirName();
+@@ -697,9 +703,13 @@ void FileSelectHelper::RunFileChooserOnUIThread(
+   // when the request came from a background tab and when the user switched
+   // tabs during the asynchronous work above. Cancel the request instead; the
+   // page sees this as a `cancel` event on the input.
++  // Executor Browser: an agent's chooser runs in its background tab, where
++  // the agent answers it without a panel (content/public/browser/
++  // agent_file_chooser.h).
+   tabs::TabInterface* tab =
+       tabs::TabInterface::MaybeGetFromContents(web_contents_);
+-  if (tab && !tab->IsActivated()) {
++  if (tab && !tab->IsActivated() &&
++      !content::IsAgentFileChooser(web_contents_)) {
+     RunFileChooserEnd();
+     return;
+   }
+diff --git a/chrome/browser/ui/browser_select_file_dialog_controller.cc b/chrome/browser/ui/browser_select_file_dialog_controller.cc
+--- a/chrome/browser/ui/browser_select_file_dialog_controller.cc
++++ b/chrome/browser/ui/browser_select_file_dialog_controller.cc
+@@ -20,6 +20,7 @@
+ #include "ui/base/base_window.h"
+ #include "ui/base/page_transition_types.h"
+ #include "ui/base/window_open_disposition.h"
++#include "ui/shell_dialogs/agent_file_dialog_answer.h"
+ #include "ui/shell_dialogs/selected_file_info.h"
+ #include "url/gurl.h"
+ 
+@@ -86,7 +87,11 @@ void BrowserSelectFileDialogController::FileSelected(
+   // data such as |file_info| and |params| could be owned by the dialog.
+   scoped_refptr<ui::SelectFileDialog> dialog = std::move(select_file_dialog_);
+ 
+-  profile_->set_last_selected_directory(file_info.file_path.DirName());
++  // An agent's answer is not where the person's next dialog starts
++  // (Executor).
++  if (!ui::ScopedAgentFileDialogAnswer::IsActive()) {
++    profile_->set_last_selected_directory(file_info.file_path.DirName());
++  }
+ 
+   const GURL url =
+       file_info.url.value_or(net::FilePathToFileURL(file_info.local_path));
+diff --git a/chrome/browser/ui/views/executor/BUILD.gn b/chrome/browser/ui/views/executor/BUILD.gn
+--- a/chrome/browser/ui/views/executor/BUILD.gn
++++ b/chrome/browser/ui/views/executor/BUILD.gn
+@@ -26,6 +26,8 @@ source_set("executor") {
+   public = [ "executor_browser_main_extra_parts.h" ]
+ 
+   sources = [
++    "agent_file_dialogs.cc",
++    "agent_file_dialogs.h",
+     "agent_selection_tracker.cc",
+     "agent_selection_tracker.h",
+     "agent_tabs.cc",
+@@ -37,6 +39,7 @@ source_set("executor") {
+     "executor_browser_main_extra_parts.cc",
+     "executor_handler.cc",
+     "executor_handler.h",
++    "executor_handler_file_dialogs.cc",
+     "key_parser.cc",
+     "key_parser.h",
+     "native_menu_tracker_mac.h",
+@@ -82,6 +85,7 @@ source_set("executor") {
+     "//chrome/browser/ui:browser_tab_strip_tracker",
+     "//chrome/browser/ui/browser_window",
+     "//chrome/browser/ui/browser_window:create_browser_window",
++    "//chrome/browser/ui/select_file_policy",
+     "//chrome/browser/ui/tabs",
+     "//chrome/browser/ui/tabs:tab_enums",
+     "//chrome/browser/ui/tabs:tab_group",
+@@ -93,6 +97,7 @@ source_set("executor") {
+     "//components/constrained_window",
+     "//components/input",
+     "//components/permissions",
++    "//components/remote_cocoa/common:mojo",
+     "//components/sessions:session_id",
+     "//components/split_tabs",
+     "//components/tab_groups",
+@@ -118,6 +123,7 @@ source_set("executor") {
+     "//ui/gfx/codec",
+     "//ui/gfx/geometry",
+     "//ui/menus",
++    "//ui/shell_dialogs",
+     "//ui/views",
+     "//ui/views/controls/webview",
+     "//url",
+diff --git a/chrome/browser/ui/views/executor/agent_file_dialogs.cc b/chrome/browser/ui/views/executor/agent_file_dialogs.cc
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/ui/views/executor/agent_file_dialogs.cc
+@@ -0,0 +1,663 @@
++// Copyright 2026 The Executor Browser Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/views/executor/agent_file_dialogs.h"
++
++#include <algorithm>
++#include <tuple>
++#include <utility>
++
++#include "base/check.h"
++#include "base/files/file_util.h"
++#include "base/functional/bind.h"
++#include "base/location.h"
++#include "base/memory/scoped_refptr.h"
++#include "base/strings/strcat.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/task/sequenced_task_runner.h"
++#include "base/task/thread_pool.h"
++#include "base/time/time.h"
++#include "chrome/browser/executor/agent_input_attribution.h"
++#include "chrome/browser/executor/agent_registry.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/select_file_policy/chrome_select_file_policy.h"
++#include "chrome/browser/ui/views/executor/agent_tabs.h"
++#include "components/sessions/core/session_id.h"
++#include "components/tabs/public/tab_interface.h"
++#include "content/public/browser/agent_file_chooser.h"
++#include "content/public/browser/web_contents.h"
++#include "content/public/browser/web_contents_observer.h"
++#include "ui/shell_dialogs/agent_file_dialog_answer.h"
++#include "ui/shell_dialogs/select_file_dialog_factory.h"
++#include "ui/shell_dialogs/select_file_dialog_mac.h"
++#include "ui/shell_dialogs/select_file_policy.h"
++#include "ui/shell_dialogs/selected_file_info.h"
++#include "ui/views/agent_input_scope.h"
++
++namespace executor {
++
++namespace {
++
++using Type = ui::SelectFileDialog::Type;
++
++// How long after a tool call of its session ends a dialog for an agent-opened
++// tab is still the agent's: the life of the user activation (5 s,
++// blink::kActivationLifespan on desktop) that the agent's last input to the
++// page granted, which a page needs to open a file chooser or picker. Later the
++// session is idle and its tab is the person's to use (the menu bar's Save Page
++// As, Cmd+O): its dialogs are theirs.
++constexpr base::TimeDelta kAfterCallGrace = base::Seconds(5);
++
++class AgentSelectFileDialogFactory : public ui::SelectFileDialogFactory {
++ public:
++  AgentSelectFileDialogFactory() = default;
++  AgentSelectFileDialogFactory(const AgentSelectFileDialogFactory&) = delete;
++  AgentSelectFileDialogFactory& operator=(const AgentSelectFileDialogFactory&) =
++      delete;
++  ~AgentSelectFileDialogFactory() override = default;
++
++  // ui::SelectFileDialogFactory:
++  ui::SelectFileDialog* Create(
++      ui::SelectFileDialog::Listener* listener,
++      std::unique_ptr<ui::SelectFilePolicy> policy) override {
++    return new AgentSelectFileDialog(listener, std::move(policy));
++  }
++};
++
++struct Attribution {
++  FileDialogCause cause = FileDialogCause::kAgentInput;
++  std::optional<std::string> session_id;
++};
++
++// The tab a dialog is for. Inner contents (a PDF viewer, a <webview>) belong
++// to their outermost tab.
++tabs::TabInterface* TabFor(content::WebContents* source) {
++  return source ? tabs::TabInterface::MaybeGetFromContents(
++                      source->GetOutermostWebContents())
++                : nullptr;
++}
++
++// Whether agent input caused a dialog for `tab` (null: not for a tab). With
++// no agent session nothing can be an agent's. The person's own recent input
++// to the tab makes its dialog theirs, as it makes the tab's popups theirs
++// (agent_input_attribution.h, FEEDBACK.md #3), unless agent input to the
++// browser UI came after it: running now, or ended after it within its grace
++// period (an agent's command or menu item for a tab the person had just
++// clicked in, whose dialog opens in a posted task).
++std::optional<Attribution> Attribute(tabs::TabInterface* tab) {
++  AgentRegistry& registry = AgentRegistry::Get();
++  if (!registry.HasSessions()) {
++    return std::nullopt;
++  }
++  const bool agent_ui_input = views::ScopedAgentInput::IsActiveOrRecent();
++  if (tab) {
++    const std::optional<base::TimeTicks> person_input =
++        PersonInputTime(tab->GetContents());
++    if (person_input &&
++        !(agent_ui_input &&
++          views::ScopedAgentInput::LastActiveTime() >= *person_input)) {
++      return std::nullopt;
++    }
++  }
++  const AgentTabEntry* entry =
++      tab ? registry.FindTab(tab->GetHandle()) : nullptr;
++  // An opened tab's dialog is its session's while the session works, or just
++  // after (kAfterCallGrace). A borrowed tab is the person's own: its dialog
++  // is the agent's only while a tool call of that session runs.
++  if (entry &&
++      registry.WorkedWithin(entry->session_id,
++                            entry->kind == AgentTabKind::kOpened
++                                ? kAfterCallGrace
++                                : base::TimeDelta())) {
++    Attribution attribution;
++    attribution.cause = FileDialogCause::kAgentTab;
++    attribution.session_id = entry->session_id;
++    return attribution;
++  }
++  if (agent_ui_input) {
++    // No session named, also for a session's tab: the input may be another
++    // session's, and the agent server knows whose browser-UI input came last.
++    Attribution attribution;
++    attribution.cause = FileDialogCause::kAgentInput;
++    return attribution;
++  }
++  return std::nullopt;
++}
++
++std::string NoSuchDialog(const std::string& id) {
++  return base::StrCat({"No file dialog '", id,
++                       "' is waiting (it was answered, or its page closed)"});
++}
++
++std::string Quoted(const base::FilePath& path) {
++  return base::StrCat({"'", path.AsUTF8Unsafe(), "'"});
++}
++
++// The checks the native panel makes by construction (it only offers paths
++// that fit the dialog), on a blocking task. `extension` is added to a saved
++// file's name that has none.
++base::expected<std::vector<base::FilePath>, std::string> CheckPaths(
++    Type type,
++    base::FilePath::StringType extension,
++    std::vector<base::FilePath> paths) {
++  for (base::FilePath& path : paths) {
++    switch (type) {
++      case ui::SelectFileDialog::SELECT_OPEN_FILE:
++      case ui::SelectFileDialog::SELECT_OPEN_MULTI_FILE:
++        if (!base::PathExists(path)) {
++          return base::unexpected(base::StrCat({"No file at ", Quoted(path)}));
++        }
++        if (base::DirectoryExists(path)) {
++          return base::unexpected(base::StrCat(
++              {Quoted(path), " is a directory; this dialog opens files"}));
++        }
++        break;
++      case ui::SelectFileDialog::SELECT_EXISTING_FOLDER:
++      case ui::SelectFileDialog::SELECT_UPLOAD_FOLDER:
++        if (!base::DirectoryExists(path)) {
++          return base::unexpected(
++              base::StrCat({"No directory at ", Quoted(path)}));
++        }
++        break;
++      case ui::SelectFileDialog::SELECT_FOLDER:
++        // As the panel's New Folder button.
++        if (base::PathExists(path) && !base::DirectoryExists(path)) {
++          return base::unexpected(base::StrCat(
++              {Quoted(path), " is a file; this dialog chooses a folder"}));
++        }
++        if (!base::CreateDirectory(path)) {
++          return base::unexpected(
++              base::StrCat({"Could not create the directory ", Quoted(path)}));
++        }
++        break;
++      case ui::SelectFileDialog::SELECT_SAVEAS_FILE:
++        if (path.Extension().empty() && !extension.empty()) {
++          path = path.AddExtension(extension);
++        }
++        if (base::DirectoryExists(path)) {
++          return base::unexpected(base::StrCat(
++              {Quoted(path), " is a directory; give a file name to save as"}));
++        }
++        if (!base::DirectoryExists(path.DirName())) {
++          return base::unexpected(base::StrCat(
++              {"No directory ", Quoted(path.DirName()), " to save in"}));
++        }
++        break;
++      case ui::SelectFileDialog::SELECT_NONE:
++        return base::unexpected(std::string("This dialog takes no path"));
++    }
++  }
++  return paths;
++}
++
++}  // namespace
++
++class AgentFileDialogs::SourceWatch : public content::WebContentsObserver {
++ public:
++  SourceWatch(content::WebContents* contents, base::OnceClosure on_destroyed)
++      : content::WebContentsObserver(contents),
++        on_destroyed_(std::move(on_destroyed)) {}
++  SourceWatch(const SourceWatch&) = delete;
++  SourceWatch& operator=(const SourceWatch&) = delete;
++  ~SourceWatch() override = default;
++
++  // content::WebContentsObserver:
++  void WebContentsDestroyed() override {
++    // Posted: this runs in the WebContents' destructor, and cancelling runs
++    // the dialog's caller. A caller tied to the contents (a page's file
++    // chooser) has abandoned the dialog by then.
++    if (on_destroyed_) {
++      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++          FROM_HERE, std::move(on_destroyed_));
++    }
++  }
++
++ private:
++  base::OnceClosure on_destroyed_;
++};
++
++// ---- AgentFileDialog ----
++
++AgentFileDialog::AgentFileDialog() = default;
++AgentFileDialog::AgentFileDialog(const AgentFileDialog&) = default;
++AgentFileDialog& AgentFileDialog::operator=(const AgentFileDialog&) = default;
++AgentFileDialog::AgentFileDialog(AgentFileDialog&&) = default;
++AgentFileDialog& AgentFileDialog::operator=(AgentFileDialog&&) = default;
++AgentFileDialog::~AgentFileDialog() = default;
++
++// ---- AgentFileDialogs ----
++
++AgentFileDialogs::Entry::Entry() = default;
++AgentFileDialogs::Entry::Entry(Entry&&) = default;
++AgentFileDialogs::Entry& AgentFileDialogs::Entry::operator=(Entry&&) = default;
++AgentFileDialogs::Entry::~Entry() = default;
++
++AgentFileDialogs::AgentFileDialogs() = default;
++AgentFileDialogs::~AgentFileDialogs() = default;
++
++// static
++AgentFileDialogs& AgentFileDialogs::Get() {
++  static base::NoDestructor<AgentFileDialogs> instance;
++  return *instance;
++}
++
++// static
++void AgentFileDialogs::InstallFactory() {
++  ui::SelectFileDialog::SetFactory(
++      std::make_unique<AgentSelectFileDialogFactory>());
++  content::SetAgentFileChooserPolicy(
++      base::BindRepeating([](content::WebContents* contents) {
++        return AgentFileDialogs::Get().WouldKeep(contents);
++      }));
++}
++
++void AgentFileDialogs::AddObserver(Observer* observer) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  observers_.AddObserver(observer);
++}
++
++void AgentFileDialogs::RemoveObserver(Observer* observer) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  observers_.RemoveObserver(observer);
++  if (!observers_.empty() || dialogs_.empty() ||
++      !base::SequencedTaskRunner::HasCurrentDefault()) {
++    return;
++  }
++  std::vector<std::string> ids;
++  for (const auto& [id, entry] : dialogs_) {
++    ids.push_back(id);
++  }
++  // Posted: this runs while a DevTools session is torn down, and cancelling
++  // runs the dialogs' callers.
++  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++      FROM_HERE, base::BindOnce(&AgentFileDialogs::CancelDialogs,
++                                weak_factory_.GetWeakPtr(), std::move(ids)));
++}
++
++void AgentFileDialogs::CancelDialogs(std::vector<std::string> ids) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  for (const std::string& id : ids) {
++    // Already answered or abandoned ones are gone; that is fine.
++    std::ignore = Cancel(id);
++  }
++}
++
++void AgentFileDialogs::OnSourceGone(const std::string& id) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  std::optional<Entry> entry = Take(id, "abandoned");
++  if (entry && entry->owner) {
++    entry->owner->CompleteWithCancel(id);
++  }
++}
++
++std::vector<const AgentFileDialog*> AgentFileDialogs::List() const {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  std::vector<const Entry*> entries;
++  for (const auto& [id, entry] : dialogs_) {
++    entries.push_back(&entry);
++  }
++  std::ranges::sort(entries, {}, &Entry::serial);
++  std::vector<const AgentFileDialog*> result;
++  for (const Entry* entry : entries) {
++    result.push_back(&entry->dialog);
++  }
++  return result;
++}
++
++bool AgentFileDialogs::WouldKeep(content::WebContents* source) const {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  return !observers_.empty() && Attribute(TabFor(source)).has_value();
++}
++
++std::optional<std::string> AgentFileDialogs::Offer(
++    base::WeakPtr<AgentSelectFileDialog> owner,
++    AgentFileDialog dialog,
++    content::WebContents* source) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  if (observers_.empty() || dialog.type == ui::SelectFileDialog::SELECT_NONE) {
++    return std::nullopt;
++  }
++  tabs::TabInterface* tab = TabFor(source);
++  std::optional<Attribution> attribution = Attribute(tab);
++  if (!attribution) {
++    return std::nullopt;
++  }
++
++  const uint64_t serial = next_id_++;
++  dialog.id = base::StrCat({"fd", base::NumberToString(serial)});
++  dialog.cause = attribution->cause;
++  dialog.session_id = std::move(attribution->session_id);
++  if (tab) {
++    dialog.target_id = PageTargetIdForTab(tab);
++    if (BrowserWindowInterface* browser = tab->GetBrowserWindowInterface()) {
++      dialog.window_id = browser->GetSessionID().id();
++    }
++    if (dialog.url.is_empty() && tab->GetContents()) {
++      dialog.url = tab->GetContents()->GetLastCommittedURL();
++    }
++  } else if (source && dialog.url.is_empty()) {
++    dialog.url = source->GetLastCommittedURL();
++  }
++
++  const std::string id = dialog.id;
++  Entry entry;
++  entry.dialog = std::move(dialog);
++  entry.owner = std::move(owner);
++  entry.serial = serial;
++  if (source) {
++    entry.source_watch = std::make_unique<SourceWatch>(
++        source, base::BindOnce(&AgentFileDialogs::OnSourceGone,
++                               weak_factory_.GetWeakPtr(), id));
++  }
++  auto [it, inserted] = dialogs_.emplace(id, std::move(entry));
++  DCHECK(inserted);
++  for (Observer& observer : observers_) {
++    observer.OnFileDialogOpened(it->second.dialog);
++  }
++  return id;
++}
++
++void AgentFileDialogs::Abandon(const std::string& id) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  std::ignore = Take(id, "abandoned");
++}
++
++std::optional<AgentFileDialogs::Entry> AgentFileDialogs::Take(
++    const std::string& id,
++    std::string_view reason) {
++  auto it = dialogs_.find(id);
++  if (it == dialogs_.end()) {
++    return std::nullopt;
++  }
++  Entry entry = std::move(it->second);
++  dialogs_.erase(it);
++  for (Observer& observer : observers_) {
++    observer.OnFileDialogClosed(id, reason);
++  }
++  return entry;
++}
++
++void AgentFileDialogs::Select(const std::string& id,
++                              std::vector<base::FilePath> paths,
++                              std::optional<int> filter_index,
++                              SelectCallback callback) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  auto it = dialogs_.find(id);
++  if (it == dialogs_.end()) {
++    std::move(callback).Run(base::unexpected(NoSuchDialog(id)));
++    return;
++  }
++  const AgentFileDialog& dialog = it->second.dialog;
++  if (paths.empty()) {
++    std::move(callback).Run(
++        base::unexpected(std::string("select needs a path")));
++    return;
++  }
++  if (paths.size() > 1 &&
++      dialog.type != ui::SelectFileDialog::SELECT_OPEN_MULTI_FILE) {
++    std::move(callback).Run(base::unexpected(
++        base::StrCat({"This dialog takes one path, not ",
++                      base::NumberToString(paths.size())})));
++    return;
++  }
++  for (const base::FilePath& path : paths) {
++    if (!path.IsAbsolute() || path.ReferencesParent()) {
++      std::move(callback).Run(base::unexpected(base::StrCat(
++          {"Paths must be absolute, without '..': ", Quoted(path)})));
++      return;
++    }
++  }
++  if (filter_index) {
++    const int count =
++        dialog.file_types
++            ? static_cast<int>(dialog.file_types->extensions.size())
++            : 0;
++    if (*filter_index < 1 || *filter_index > count) {
++      std::move(callback).Run(base::unexpected(
++          count == 0
++              ? std::string("This dialog has no file types; omit filterIndex")
++              : base::StrCat({"filterIndex must be 1 to ",
++                              base::NumberToString(count)})));
++      return;
++    }
++  }
++  // The native panel names a saved file with the chosen file type's
++  // extension.
++  base::FilePath::StringType extension = dialog.default_extension;
++  if (filter_index) {
++    // Checked above: the dialog has file types, and this is one of them.
++    const std::vector<base::FilePath::StringType>& chosen =
++        dialog.file_types->extensions[*filter_index - 1];
++    if (!chosen.empty()) {
++      extension = chosen.front();
++    }
++  }
++  base::ThreadPool::PostTaskAndReplyWithResult(
++      FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_BLOCKING},
++      base::BindOnce(&CheckPaths, dialog.type, std::move(extension),
++                     std::move(paths)),
++      base::BindOnce(&AgentFileDialogs::OnPathsChecked,
++                     weak_factory_.GetWeakPtr(), id, filter_index,
++                     std::move(callback)));
++}
++
++void AgentFileDialogs::OnPathsChecked(
++    const std::string& id,
++    std::optional<int> filter_index,
++    SelectCallback callback,
++    base::expected<std::vector<base::FilePath>, std::string> checked) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  if (!checked.has_value()) {
++    std::move(callback).Run(base::unexpected(std::move(checked).error()));
++    return;
++  }
++  // It may have closed while the paths were checked.
++  std::optional<Entry> entry = Take(id, "answered");
++  if (!entry) {
++    std::move(callback).Run(base::unexpected(NoSuchDialog(id)));
++    return;
++  }
++  int file_type_index = filter_index.value_or(entry->dialog.file_type_index);
++  if (file_type_index == 0 && entry->dialog.file_types &&
++      !entry->dialog.file_types->extensions.empty()) {
++    // The panel always reports the file type it showed, the first by default.
++    file_type_index = 1;
++  }
++  std::vector<base::FilePath> paths = std::move(checked).value();
++  if (entry->owner) {
++    entry->owner->CompleteWithFiles(id, paths, file_type_index);
++  }
++  std::move(callback).Run(std::move(paths));
++}
++
++base::expected<void, std::string> AgentFileDialogs::Cancel(
++    const std::string& id) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  std::optional<Entry> entry = Take(id, "cancelled");
++  if (!entry) {
++    return base::unexpected(NoSuchDialog(id));
++  }
++  if (entry->owner) {
++    entry->owner->CompleteWithCancel(id);
++  }
++  return base::ok();
++}
++
++base::expected<void, std::string> AgentFileDialogs::ShowNative(
++    const std::string& id) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  std::optional<Entry> entry = Take(id, "shownNative");
++  if (!entry) {
++    return base::unexpected(NoSuchDialog(id));
++  }
++  if (entry->owner) {
++    entry->owner->CompleteWithNativePanel(id);
++  }
++  return base::ok();
++}
++
++// ---- AgentSelectFileDialog ----
++
++AgentSelectFileDialog::Request::Request() = default;
++AgentSelectFileDialog::Request::Request(Request&&) = default;
++AgentSelectFileDialog::Request& AgentSelectFileDialog::Request::operator=(
++    Request&&) = default;
++AgentSelectFileDialog::Request::~Request() = default;
++
++AgentSelectFileDialog::AgentSelectFileDialog(
++    Listener* listener,
++    std::unique_ptr<ui::SelectFilePolicy> policy)
++    : ui::SelectFileDialog(listener, std::move(policy)) {}
++
++AgentSelectFileDialog::~AgentSelectFileDialog() {
++  weak_factory_.InvalidateWeakPtrs();
++  std::map<std::string, Request> pending;
++  pending.swap(agent_requests_);
++  for (const auto& [id, request] : pending) {
++    AgentFileDialogs::Get().Abandon(id);
++    // As the native panel does when its dialog goes away while it shows.
++    if (listener_) {
++      listener_->FileSelectionCanceled();
++    }
++  }
++}
++
++bool AgentSelectFileDialog::IsRunning(gfx::NativeWindow owning_window) const {
++  for (const auto& [id, request] : agent_requests_) {
++    if (request.owning_window == owning_window) {
++      return true;
++    }
++  }
++  return native_ && native_->IsRunning(owning_window);
++}
++
++void AgentSelectFileDialog::ListenerDestroyed() {
++  listener_ = nullptr;
++  if (native_) {
++    native_->ListenerDestroyed();
++  }
++  // Nobody waits for these answers any more.
++  std::map<std::string, Request> abandoned;
++  abandoned.swap(agent_requests_);
++  for (const auto& [id, request] : abandoned) {
++    AgentFileDialogs::Get().Abandon(id);
++  }
++}
++
++void AgentSelectFileDialog::SelectFileImpl(
++    Type type,
++    const std::u16string& title,
++    const base::FilePath& default_path,
++    const FileTypeInfo* file_types,
++    int file_type_index,
++    const base::FilePath::StringType& default_extension,
++    gfx::NativeWindow owning_window,
++    const GURL* caller) {
++  // As the native panel computes it.
++  has_multiple_file_type_choices_ =
++      file_types ? file_types->extensions.size() > 1 : true;
++
++  Request request;
++  request.type = type;
++  request.title = title;
++  request.default_path = default_path;
++  if (file_types) {
++    request.file_types = *file_types;
++  }
++  request.file_type_index = file_type_index;
++  request.default_extension = default_extension;
++  request.owning_window = owning_window;
++  if (caller) {
++    request.caller = *caller;
++  }
++
++  AgentFileDialog dialog;
++  dialog.type = type;
++  dialog.title = title;
++  dialog.default_path = default_path;
++  dialog.file_types = request.file_types;
++  dialog.file_type_index = file_type_index;
++  dialog.default_extension = default_extension;
++  if (caller) {
++    dialog.url = *caller;
++  }
++  std::optional<std::string> id = AgentFileDialogs::Get().Offer(
++      weak_factory_.GetWeakPtr(), std::move(dialog),
++      ChromeSelectFilePolicy::GetSourceContents(select_file_policy()));
++  if (!id) {
++    ShowNativePanel(request);
++    return;
++  }
++  agent_requests_.emplace(*id, std::move(request));
++}
++
++bool AgentSelectFileDialog::HasMultipleFileTypeChoicesImpl() {
++  return has_multiple_file_type_choices_;
++}
++
++void AgentSelectFileDialog::ShowNativePanel(const Request& request) {
++  if (!listener_) {
++    return;
++  }
++  if (!native_) {
++    // The policy was checked by this dialog's own SelectFile().
++    native_ = base::MakeRefCounted<ui::SelectFileDialogImpl>(listener_.get(),
++                                                             nullptr);
++  }
++  native_->SelectFile(
++      request.type, request.title, request.default_path,
++      request.file_types ? &*request.file_types : nullptr,
++      request.file_type_index, request.default_extension,
++      request.owning_window, request.caller ? &*request.caller : nullptr);
++}
++
++void AgentSelectFileDialog::CompleteWithFiles(
++    const std::string& id,
++    const std::vector<base::FilePath>& paths,
++    int file_type_index) {
++  auto it = agent_requests_.find(id);
++  if (it == agent_requests_.end()) {
++    return;
++  }
++  const Type type = it->second.type;
++  agent_requests_.erase(it);
++  if (!listener_ || paths.empty()) {
++    return;
++  }
++  // The listener may drop its last reference to this dialog.
++  scoped_refptr<AgentSelectFileDialog> keep_alive(this);
++  // The agent's answer: what the listener remembers stays the person's.
++  ui::ScopedAgentFileDialogAnswer agent_answer;
++  if (type == SELECT_OPEN_MULTI_FILE) {
++    std::vector<ui::SelectedFileInfo> files;
++    files.reserve(paths.size());
++    for (const base::FilePath& path : paths) {
++      files.emplace_back(path);
++    }
++    listener_->MultiFilesSelected(files);
++    return;
++  }
++  listener_->FileSelected(ui::SelectedFileInfo(paths.front()),
++                          file_type_index);
++}
++
++void AgentSelectFileDialog::CompleteWithCancel(const std::string& id) {
++  if (!agent_requests_.erase(id) || !listener_) {
++    return;
++  }
++  scoped_refptr<AgentSelectFileDialog> keep_alive(this);
++  listener_->FileSelectionCanceled();
++}
++
++void AgentSelectFileDialog::CompleteWithNativePanel(const std::string& id) {
++  auto it = agent_requests_.find(id);
++  if (it == agent_requests_.end()) {
++    return;
++  }
++  Request request = std::move(it->second);
++  agent_requests_.erase(it);
++  ShowNativePanel(request);
++}
++
++}  // namespace executor
+diff --git a/chrome/browser/ui/views/executor/agent_file_dialogs.h b/chrome/browser/ui/views/executor/agent_file_dialogs.h
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/ui/views/executor/agent_file_dialogs.h
+@@ -0,0 +1,287 @@
++// Copyright 2026 The Executor Browser Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_VIEWS_EXECUTOR_AGENT_FILE_DIALOGS_H_
++#define CHROME_BROWSER_UI_VIEWS_EXECUTOR_AGENT_FILE_DIALOGS_H_
++
++#include <cstdint>
++#include <map>
++#include <memory>
++#include <optional>
++#include <string>
++#include <string_view>
++#include <vector>
++
++#include "base/files/file_path.h"
++#include "base/functional/callback.h"
++#include "base/memory/weak_ptr.h"
++#include "base/no_destructor.h"
++#include "base/observer_list.h"
++#include "base/observer_list_types.h"
++#include "base/sequence_checker.h"
++#include "base/types/expected.h"
++#include "ui/shell_dialogs/select_file_dialog.h"
++#include "url/gurl.h"
++
++namespace content {
++class WebContents;
++}  // namespace content
++
++namespace executor {
++
++class AgentSelectFileDialog;
++
++// Why a file dialog went to an agent instead of an NSOpenPanel/NSSavePanel.
++// Neither applies when the person's own input to the tab caused the dialog
++// (executor::IsCausedByPersonInput), unless agent input to the browser UI came
++// after that input (running now, or ended after it within its grace period).
++enum class FileDialogCause {
++  // The dialog is for a tab an agent session holds while the session works:
++  // one it opened, while a tool call of the session runs or within 5 s after
++  // one ended (the life of the user activation its last input granted); or
++  // one it borrowed, while a tool call runs (the rule agent downloads follow,
++  // AgentRegistry::DownloadDirFor). An idle session's tabs are used by the
++  // person, so their dialogs are the person's.
++  kAgentTab,
++  // Agent input to the browser UI happened just before
++  // (views::ScopedAgentInput, with its grace period for work that finishes in
++  // a posted task, such as Save Page As choosing its default path). The
++  // dialog names no session: the agent server gives it to the session whose
++  // browser-UI input came last.
++  kAgentInput,
++};
++
++// A file or folder dialog waiting for an agent's answer (Executor.FileDialog).
++struct AgentFileDialog {
++  AgentFileDialog();
++  AgentFileDialog(const AgentFileDialog&);
++  AgentFileDialog& operator=(const AgentFileDialog&);
++  AgentFileDialog(AgentFileDialog&&);
++  AgentFileDialog& operator=(AgentFileDialog&&);
++  ~AgentFileDialog();
++
++  std::string id;
++  ui::SelectFileDialog::Type type = ui::SelectFileDialog::SELECT_OPEN_FILE;
++  std::u16string title;
++  base::FilePath default_path;
++  // Absent when the caller passed no file types.
++  std::optional<ui::SelectFileDialog::FileTypeInfo> file_types;
++  // 1-based, 0 for none (SelectFileDialog::SelectFile's file_type_index).
++  int file_type_index = 0;
++  base::FilePath::StringType default_extension;
++  FileDialogCause cause = FileDialogCause::kAgentInput;
++  // kAgentTab: the session whose tab the dialog is for. Absent for
++  // kAgentInput.
++  std::optional<std::string> session_id;
++  // Page target and window of the tab the dialog is for.
++  std::optional<std::string> target_id;
++  std::optional<int> window_id;
++  // The page that asked: the dialog caller's URL, else its tab's.
++  GURL url;
++};
++
++// The file dialogs that agent input caused, waiting for their agent. UI
++// thread only.
++//
++// InstallFactory() makes every ui::SelectFileDialog the browser creates an
++// AgentSelectFileDialog. When one is shown, it asks Offer(): if an Executor
++// client listens (an enabled Executor domain session, i.e. the agent server)
++// and agent input caused the dialog (FileDialogCause), the dialog is kept
++// here, observers hear OnFileDialogOpened(), and no native panel appears
++// until an agent answers it with Select(), Cancel() or ShowNative(). Every
++// other dialog (the person's) is the native panel, unchanged.
++//
++// When the last observer goes away (the agent server exited or restarted),
++// the dialogs still waiting are cancelled, as if the person had pressed
++// Cancel, so their callers never wait forever. So is a dialog whose tab or
++// page goes away (reason "abandoned"): a native panel, a sheet on the window,
++// would have kept the person from closing it, and some callers (Save Page As)
++// outlive their tab.
++//
++// The listener of a dialog answered with Select() hears it inside
++// ui::ScopedAgentFileDialogAnswer, so what it remembers for the person's
++// next dialog (Save Page As's folder and format, Load unpacked's folder, a
++// page's file chooser's folder) stays theirs.
++class AgentFileDialogs {
++ public:
++  class Observer : public base::CheckedObserver {
++   public:
++    virtual void OnFileDialogOpened(const AgentFileDialog& dialog) = 0;
++    // `reason`: "answered", "cancelled", "shownNative" (an agent answered
++    // it), or "abandoned" (its caller went away: the tab or page closed).
++    virtual void OnFileDialogClosed(const std::string& id,
++                                    std::string_view reason) = 0;
++  };
++
++  // The paths the dialog's caller received, or an error for the agent.
++  using SelectCallback = base::OnceCallback<void(
++      base::expected<std::vector<base::FilePath>, std::string>)>;
++
++  static AgentFileDialogs& Get();
++
++  // Sets the ui::SelectFileDialog factory, and the content layer's policy for
++  // file choosers of background tabs (content/public/browser/
++  // agent_file_chooser.h): one runs when it would wait for an agent
++  // (WouldKeep()). Call once, on the UI thread, before any dialog is created.
++  static void InstallFactory();
++
++  AgentFileDialogs(const AgentFileDialogs&) = delete;
++  AgentFileDialogs& operator=(const AgentFileDialogs&) = delete;
++
++  void AddObserver(Observer* observer);
++  void RemoveObserver(Observer* observer);
++
++  // Every dialog waiting for an agent, oldest first.
++  std::vector<const AgentFileDialog*> List() const;
++
++  // Whether a dialog for `source` shown now would wait for an agent, as
++  // Offer() decides. Stock Chromium cancels a page's file chooser in a
++  // background tab; one an agent's input caused runs, since no panel shows.
++  bool WouldKeep(content::WebContents* source) const;
++
++  // Answers dialog `id` with `paths` (Executor.answerFileDialog select). They
++  // must be absolute; one unless the dialog takes several files. Open dialogs
++  // need existing files, existingFolder and uploadFolder an existing
++  // directory; a folder dialog creates a missing directory; a save dialog
++  // needs an existing parent directory and adds an extension to a name
++  // without one: the first of the chosen file type's, else the dialog's
++  // default extension. `filter_index` (1-based) picks a file type; default:
++  // the dialog's. The checks run on a blocking task, so `callback` runs
++  // later; the dialog's caller gets the paths just before it.
++  void Select(const std::string& id,
++              std::vector<base::FilePath> paths,
++              std::optional<int> filter_index,
++              SelectCallback callback);
++  // As the panel's Cancel.
++  base::expected<void, std::string> Cancel(const std::string& id);
++  // Hands the dialog to the person: the native panel opens with the dialog's
++  // own parameters.
++  base::expected<void, std::string> ShowNative(const std::string& id);
++
++  // For AgentSelectFileDialog: keeps `dialog` for an agent when agent input
++  // caused it and an observer listens, and returns its id (observers have
++  // heard OnFileDialogOpened by then). `source` is the WebContents the dialog
++  // is for, or null.
++  std::optional<std::string> Offer(base::WeakPtr<AgentSelectFileDialog> owner,
++                                   AgentFileDialog dialog,
++                                   content::WebContents* source);
++  // For AgentSelectFileDialog: its caller went away before an answer.
++  void Abandon(const std::string& id);
++
++ private:
++  friend class base::NoDestructor<AgentFileDialogs>;
++
++  // Abandons a dialog when the WebContents it is for is destroyed.
++  class SourceWatch;
++
++  struct Entry {
++    Entry();
++    Entry(Entry&&);
++    Entry& operator=(Entry&&);
++    ~Entry();
++
++    AgentFileDialog dialog;
++    base::WeakPtr<AgentSelectFileDialog> owner;
++    // Offer order, for List().
++    uint64_t serial = 0;
++    // Null when the dialog is for no WebContents.
++    std::unique_ptr<SourceWatch> source_watch;
++  };
++
++  AgentFileDialogs();
++  ~AgentFileDialogs();
++
++  // Removes `id` and tells observers why. Returns its entry.
++  std::optional<Entry> Take(const std::string& id, std::string_view reason);
++  // The last observer went away while `ids` waited: cancel those still
++  // waiting. A later observer was never told about them, so none can answer.
++  void CancelDialogs(std::vector<std::string> ids);
++  // The WebContents dialog `id` was for is gone: cancel it for its caller,
++  // reason "abandoned".
++  void OnSourceGone(const std::string& id);
++  void OnPathsChecked(
++      const std::string& id,
++      std::optional<int> filter_index,
++      SelectCallback callback,
++      base::expected<std::vector<base::FilePath>, std::string> checked);
++
++  SEQUENCE_CHECKER(sequence_checker_);
++
++  std::map<std::string, Entry> dialogs_;
++  uint64_t next_id_ = 1;
++  base::ObserverList<Observer> observers_;
++  base::WeakPtrFactory<AgentFileDialogs> weak_factory_{this};
++};
++
++// The ui::SelectFileDialog behind every browser file dialog once
++// AgentFileDialogs::InstallFactory() ran. A dialog agent input caused waits
++// in AgentFileDialogs for its agent; any other dialog is the platform's native
++// panel (ui::SelectFileDialogImpl), with the same listener and parameters.
++class AgentSelectFileDialog : public ui::SelectFileDialog {
++ public:
++  AgentSelectFileDialog(Listener* listener,
++                        std::unique_ptr<ui::SelectFilePolicy> policy);
++  AgentSelectFileDialog(const AgentSelectFileDialog&) = delete;
++  AgentSelectFileDialog& operator=(const AgentSelectFileDialog&) = delete;
++
++  // ui::BaseShellDialog:
++  bool IsRunning(gfx::NativeWindow owning_window) const override;
++  void ListenerDestroyed() override;
++
++  // For AgentFileDialogs: completes request `id` the way the panel would.
++  void CompleteWithFiles(const std::string& id,
++                         const std::vector<base::FilePath>& paths,
++                         int file_type_index);
++  void CompleteWithCancel(const std::string& id);
++  void CompleteWithNativePanel(const std::string& id);
++
++ protected:
++  ~AgentSelectFileDialog() override;
++
++  // ui::SelectFileDialog:
++  void SelectFileImpl(Type type,
++                      const std::u16string& title,
++                      const base::FilePath& default_path,
++                      const FileTypeInfo* file_types,
++                      int file_type_index,
++                      const base::FilePath::StringType& default_extension,
++                      gfx::NativeWindow owning_window,
++                      const GURL* caller) override;
++
++ private:
++  // The parameters of one SelectFile() call that waits for an agent, kept to
++  // show the native panel if the agent hands it to the person.
++  struct Request {
++    Request();
++    Request(Request&&);
++    Request& operator=(Request&&);
++    ~Request();
++
++    Type type = SELECT_OPEN_FILE;
++    std::u16string title;
++    base::FilePath default_path;
++    std::optional<FileTypeInfo> file_types;
++    int file_type_index = 0;
++    base::FilePath::StringType default_extension;
++    // Weak; compared by IsRunning() and passed to the native panel.
++    gfx::NativeWindow owning_window;
++    std::optional<GURL> caller;
++  };
++
++  // ui::SelectFileDialog:
++  bool HasMultipleFileTypeChoicesImpl() override;
++
++  void ShowNativePanel(const Request& request);
++
++  // Requests waiting for an agent, by AgentFileDialogs id.
++  std::map<std::string, Request> agent_requests_;
++  // The native panel, created when the first dialog goes to the person.
++  scoped_refptr<ui::SelectFileDialog> native_;
++  bool has_multiple_file_type_choices_ = false;
++  base::WeakPtrFactory<AgentSelectFileDialog> weak_factory_{this};
++};
++
++}  // namespace executor
++
++#endif  // CHROME_BROWSER_UI_VIEWS_EXECUTOR_AGENT_FILE_DIALOGS_H_
+diff --git a/chrome/browser/ui/views/executor/executor_browser_main_extra_parts.cc b/chrome/browser/ui/views/executor/executor_browser_main_extra_parts.cc
+--- a/chrome/browser/ui/views/executor/executor_browser_main_extra_parts.cc
++++ b/chrome/browser/ui/views/executor/executor_browser_main_extra_parts.cc
+@@ -4,8 +4,10 @@
+ 
+ #include "chrome/browser/ui/views/executor/executor_browser_main_extra_parts.h"
+ 
++#include "base/command_line.h"
+ #include "chrome/browser/executor/executor_domain_factory.h"
+ #include "chrome/browser/executor/native_escape.h"
++#include "chrome/browser/ui/views/executor/agent_file_dialogs.h"
+ #include "chrome/browser/ui/views/executor/agent_selection_tracker.h"
+ #include "chrome/browser/ui/views/executor/agent_ui_dispatch_mac.h"
+ #include "chrome/browser/ui/views/executor/executor_handler.h"
+@@ -23,6 +25,12 @@ void ExecutorBrowserMainExtraParts::PreProfileInit() {
+   // Observe NSMenu tracking from the start, so menus opened before the first
+   // Executor session are still listed.
+   executor::StartNativeMenuTracking();
++  // File dialogs agent input causes wait for the agent instead of showing
++  // NSOpenPanel/NSSavePanel. Headless mode keeps its own factory (set just
++  // before this), which cancels every dialog.
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch("headless")) {
++    executor::AgentFileDialogs::InstallFactory();
++  }
+ }
+ 
+ void ExecutorBrowserMainExtraParts::PostBrowserStart() {
+diff --git a/chrome/browser/ui/views/executor/executor_handler.cc b/chrome/browser/ui/views/executor/executor_handler.cc
+--- a/chrome/browser/ui/views/executor/executor_handler.cc
++++ b/chrome/browser/ui/views/executor/executor_handler.cc
+@@ -56,9 +56,9 @@ using Backend = protocol::Executor::Backend;
+ constexpr char kProtocolVersion[] = "1.3";
+ // Feature groups this build implements; the agent server probes them to
+ // detect partial builds.
+-constexpr const char* kFeatures[] = {"ui",          "tabs",      "profiles",
+-                                     "sessions",    "downloads", "agents",
+-                                     "permissions", "nativeSurfaces"};
++constexpr const char* kFeatures[] = {
++    "ui",     "tabs",        "profiles",       "sessions", "downloads",
++    "agents", "permissions", "nativeSurfaces", "fileDialogs"};
+ 
+ // A menu the agent opened takes no mouse capture and no key monitor, so the
+ // person cannot dismiss it with Escape or a click elsewhere in the window. It
+@@ -386,6 +386,9 @@ Response ExecutorHandler::GetInfo(
+ 
+ Response ExecutorHandler::Enable() {
+   enabled_ = true;
++  if (!file_dialogs_observation_.IsObserving()) {
++    file_dialogs_observation_.Observe(&AgentFileDialogs::Get());
++  }
+   if (!profiles_watcher_) {
+     profiles_watcher_ = std::make_unique<ProfilesWatcher>(base::BindRepeating(
+         &ExecutorHandler::OnProfilesChanged, base::Unretained(this)));
+@@ -395,6 +398,7 @@ Response ExecutorHandler::Enable() {
+ 
+ Response ExecutorHandler::Disable() {
+   enabled_ = false;
++  file_dialogs_observation_.Reset();
+   profiles_watcher_.reset();
+   return Response::Success();
+ }
+diff --git a/chrome/browser/ui/views/executor/executor_handler.h b/chrome/browser/ui/views/executor/executor_handler.h
+--- a/chrome/browser/ui/views/executor/executor_handler.h
++++ b/chrome/browser/ui/views/executor/executor_handler.h
+@@ -8,6 +8,7 @@
+ #include <memory>
+ #include <optional>
+ #include <string>
++#include <string_view>
+ 
+ #include "base/callback_list.h"
+ #include "base/memory/raw_ptr.h"
+@@ -15,6 +16,7 @@
+ #include "chrome/browser/devtools/protocol/executor.h"
+ #include "chrome/browser/executor/agent_registry.h"
+ #include "chrome/browser/executor/executor_domain_factory.h"
++#include "chrome/browser/ui/views/executor/agent_file_dialogs.h"
+ #include "ui/views/controls/menu/menu_controller.h"
+ 
+ namespace content {
+@@ -42,7 +44,8 @@ class ProfilesWatcher;
+ // enabled.
+ class ExecutorHandler : public DomainHandler,
+                         public protocol::Executor::Backend,
+-                        public AgentRegistry::Observer {
++                        public AgentRegistry::Observer,
++                        public AgentFileDialogs::Observer {
+  public:
+   ExecutorHandler(protocol::UberDispatcher* dispatcher,
+                   const content::DevToolsAgentHostClient* owner);
+@@ -158,6 +161,19 @@ class ExecutorHandler : public DomainHandler,
+                           AttentionClearReason reason) override;
+   void OnEndSessionRequested(const std::string& session_id) override;
+ 
++  // File dialogs agent input caused ("fileDialogs"), in
++  // executor_handler_file_dialogs.cc.
++  void AnswerFileDialog(
++      const std::string& dialog_id,
++      const std::string& action,
++      std::unique_ptr<protocol::Array<std::string>> paths,
++      std::optional<int> filter_index,
++      std::unique_ptr<AnswerFileDialogCallback> callback) override;
++  // AgentFileDialogs::Observer:
++  void OnFileDialogOpened(const AgentFileDialog& dialog) override;
++  void OnFileDialogClosed(const std::string& id,
++                          std::string_view reason) override;
++
+  private:
+   void OnProfilesChanged();
+   // AgentServerInfo regeneration request (settings page "Regenerate").
+@@ -177,6 +193,10 @@ class ExecutorHandler : public DomainHandler,
+   std::unique_ptr<ProfilesWatcher> profiles_watcher_;
+   base::CallbackListSubscription regeneration_subscription_;
+   base::CallbackListSubscription agent_menu_closed_subscription_;
++  // While enabled: file dialogs agent input causes wait for this session's
++  // client instead of showing native panels.
++  base::ScopedObservation<AgentFileDialogs, AgentFileDialogs::Observer>
++      file_dialogs_observation_{this};
+ };
+ 
+ // Matches executor::DomainHandlerFactory; registered at PreProfileInit.
+diff --git a/chrome/browser/ui/views/executor/executor_handler_file_dialogs.cc b/chrome/browser/ui/views/executor/executor_handler_file_dialogs.cc
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/ui/views/executor/executor_handler_file_dialogs.cc
+@@ -0,0 +1,182 @@
++// Copyright 2026 The Executor Browser Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++// The `Executor` domain's file dialogs ("fileDialogs"): ExecutorHandler's
++// AnswerFileDialog and its AgentFileDialogs::Observer methods. The dialogs
++// themselves are in agent_file_dialogs.{h,cc}.
++
++#include <memory>
++#include <string>
++#include <utility>
++#include <vector>
++
++#include "base/files/file_path.h"
++#include "base/functional/bind.h"
++#include "base/strings/utf_string_conversions.h"
++#include "base/types/expected.h"
++#include "chrome/browser/devtools/protocol/executor.h"
++#include "chrome/browser/ui/views/executor/agent_file_dialogs.h"
++#include "chrome/browser/ui/views/executor/executor_handler.h"
++#include "ui/shell_dialogs/select_file_dialog.h"
++
++namespace executor {
++
++namespace {
++
++using protocol::Response;
++using Backend = protocol::Executor::Backend;
++using ProtocolFileDialog = protocol::Executor::FileDialog;
++using ProtocolFilter = protocol::Executor::FileDialogFilter;
++
++std::string KindName(ui::SelectFileDialog::Type type) {
++  using Kind = ProtocolFileDialog::KindEnum;
++  switch (type) {
++    case ui::SelectFileDialog::SELECT_FOLDER:
++      return Kind::Folder;
++    case ui::SelectFileDialog::SELECT_UPLOAD_FOLDER:
++      return Kind::UploadFolder;
++    case ui::SelectFileDialog::SELECT_EXISTING_FOLDER:
++      return Kind::ExistingFolder;
++    case ui::SelectFileDialog::SELECT_SAVEAS_FILE:
++      return Kind::SaveFile;
++    case ui::SelectFileDialog::SELECT_OPEN_MULTI_FILE:
++      return Kind::OpenFiles;
++    case ui::SelectFileDialog::SELECT_OPEN_FILE:
++    case ui::SelectFileDialog::SELECT_NONE:
++      // AgentFileDialogs never keeps a SELECT_NONE dialog.
++      return Kind::OpenFile;
++  }
++}
++
++std::unique_ptr<protocol::Array<ProtocolFilter>> BuildFilters(
++    const AgentFileDialog& dialog) {
++  auto filters = std::make_unique<protocol::Array<ProtocolFilter>>();
++  if (!dialog.file_types) {
++    return filters;
++  }
++  const ui::SelectFileDialog::FileTypeInfo& types = *dialog.file_types;
++  for (size_t i = 0; i < types.extensions.size(); ++i) {
++    auto extensions = std::make_unique<protocol::Array<std::string>>();
++    for (const base::FilePath::StringType& extension : types.extensions[i]) {
++      // Mac: FilePath::StringType is UTF-8 std::string.
++      extensions->push_back(extension);
++    }
++    std::unique_ptr<ProtocolFilter> filter =
++        ProtocolFilter::Create().SetExtensions(std::move(extensions)).Build();
++    if (i < types.extension_description_overrides.size()) {
++      filter->SetDescription(
++          base::UTF16ToUTF8(types.extension_description_overrides[i]));
++    }
++    filters->push_back(std::move(filter));
++  }
++  return filters;
++}
++
++std::unique_ptr<ProtocolFileDialog> BuildFileDialog(
++    const AgentFileDialog& dialog) {
++  std::unique_ptr<ProtocolFileDialog> result =
++      ProtocolFileDialog::Create()
++          .SetDialogId(dialog.id)
++          .SetKind(KindName(dialog.type))
++          .SetTitle(base::UTF16ToUTF8(dialog.title))
++          .SetFilters(BuildFilters(dialog))
++          .SetFilterIndex(dialog.file_type_index)
++          .SetAllFiles(dialog.file_types && dialog.file_types->include_all_files)
++          .SetCause(dialog.cause == FileDialogCause::kAgentTab
++                        ? ProtocolFileDialog::CauseEnum::AgentTab
++                        : ProtocolFileDialog::CauseEnum::AgentInput)
++          .Build();
++  if (!dialog.default_path.empty()) {
++    result->SetDefaultPath(dialog.default_path.AsUTF8Unsafe());
++  }
++  if (!dialog.default_extension.empty()) {
++    result->SetDefaultExtension(dialog.default_extension);
++  }
++  if (dialog.session_id) {
++    result->SetSessionId(*dialog.session_id);
++  }
++  if (dialog.target_id) {
++    result->SetTargetId(*dialog.target_id);
++  }
++  if (dialog.window_id) {
++    result->SetWindowId(*dialog.window_id);
++  }
++  if (dialog.url.is_valid()) {
++    result->SetUrl(dialog.url.spec());
++  }
++  return result;
++}
++
++void SendSelectedFiles(
++    std::unique_ptr<Backend::AnswerFileDialogCallback> callback,
++    base::expected<std::vector<base::FilePath>, std::string> selected) {
++  if (!selected.has_value()) {
++    callback->sendFailure(Response::InvalidParams(selected.error()));
++    return;
++  }
++  auto paths = std::make_unique<protocol::Array<std::string>>();
++  for (const base::FilePath& path : *selected) {
++    paths->push_back(path.AsUTF8Unsafe());
++  }
++  callback->sendSuccess(std::move(paths));
++}
++
++}  // namespace
++
++void ExecutorHandler::AnswerFileDialog(
++    const std::string& dialog_id,
++    const std::string& action,
++    std::unique_ptr<protocol::Array<std::string>> paths,
++    std::optional<int> filter_index,
++    std::unique_ptr<AnswerFileDialogCallback> callback) {
++  namespace Action = protocol::Executor::AnswerFileDialog::ActionEnum;
++  AgentFileDialogs& dialogs = AgentFileDialogs::Get();
++  if (action == Action::Select) {
++    std::vector<base::FilePath> files;
++    if (paths) {
++      for (const std::string& path : *paths) {
++        files.push_back(base::FilePath::FromUTF8Unsafe(path));
++      }
++    }
++    dialogs.Select(dialog_id, std::move(files), filter_index,
++                   base::BindOnce(&SendSelectedFiles, std::move(callback)));
++    return;
++  }
++  if ((paths && !paths->empty()) || filter_index) {
++    callback->sendFailure(Response::InvalidParams(
++        "paths and filterIndex go with action 'select' only"));
++    return;
++  }
++  base::expected<void, std::string> done;
++  if (action == Action::Cancel) {
++    done = dialogs.Cancel(dialog_id);
++  } else if (action == Action::ShowNative) {
++    done = dialogs.ShowNative(dialog_id);
++  } else {
++    callback->sendFailure(Response::InvalidParams(
++        "action must be 'select', 'cancel' or 'showNative', not '" + action +
++        "'"));
++    return;
++  }
++  if (!done.has_value()) {
++    callback->sendFailure(Response::InvalidParams(done.error()));
++    return;
++  }
++  callback->sendSuccess(std::make_unique<protocol::Array<std::string>>());
++}
++
++void ExecutorHandler::OnFileDialogOpened(const AgentFileDialog& dialog) {
++  if (enabled_) {
++    frontend_->FileDialogOpened(BuildFileDialog(dialog));
++  }
++}
++
++void ExecutorHandler::OnFileDialogClosed(const std::string& id,
++                                         std::string_view reason) {
++  if (enabled_) {
++    frontend_->FileDialogClosed(id, std::string(reason));
++  }
++}
++
++}  // namespace executor
+diff --git a/chrome/browser/ui/webui/print_preview/pdf_printer_handler.cc b/chrome/browser/ui/webui/print_preview/pdf_printer_handler.cc
+--- a/chrome/browser/ui/webui/print_preview/pdf_printer_handler.cc
++++ b/chrome/browser/ui/webui/print_preview/pdf_printer_handler.cc
+@@ -47,6 +47,7 @@
+ #include "ui/base/l10n/l10n_util.h"
+ #include "ui/gfx/geometry/size.h"
+ #include "ui/gfx/native_ui_types.h"
++#include "ui/shell_dialogs/agent_file_dialog_answer.h"
+ #include "ui/shell_dialogs/selected_file_info.h"
+ #include "url/gurl.h"
+ 
+@@ -332,7 +333,10 @@ void PdfPrinterHandler::FileSelected(const ui::SelectedFileInfo& file,
+                                      int /* index */) {
+   // Update downloads location and save sticky settings.
+   DownloadPrefs* download_prefs = DownloadPrefs::FromBrowserContext(profile_);
+-  download_prefs->SetSaveFilePath(file.path().DirName());
++  // An agent's answer is not the person's save folder (Executor).
++  if (!ui::ScopedAgentFileDialogAnswer::IsActive()) {
++    download_prefs->SetSaveFilePath(file.path().DirName());
++  }
+   sticky_settings_->SaveInPrefs(profile_->GetPrefs());
+   print_to_pdf_path_ = file.path();
+   select_file_dialog_.reset();
+diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
+--- a/content/browser/web_contents/web_contents_impl.cc
++++ b/content/browser/web_contents/web_contents_impl.cc
+@@ -142,6 +142,7 @@
+ #include "content/browser/webui/web_ui_impl.h"
+ #include "content/common/content_switches_internal.h"
+ #include "content/common/features.h"
++#include "content/public/browser/agent_file_chooser.h"
+ #include "content/public/browser/ax_inspect_factory.h"
+ #include "content/public/browser/browser_context.h"
+ #include "content/public/browser/browser_plugin_guest_manager.h"
+@@ -9935,6 +9936,26 @@ void WebContentsImpl::RunBeforeUnloadConfirm(
+   }
+ }
+ 
++namespace {
++
++AgentFileChooserPolicy& GetAgentFileChooserPolicy() {
++  static base::NoDestructor<AgentFileChooserPolicy> policy;
++  return *policy;
++}
++
++}  // namespace
++
++void SetAgentFileChooserPolicy(AgentFileChooserPolicy policy) {
++  DCHECK_CURRENTLY_ON(BrowserThread::UI);
++  GetAgentFileChooserPolicy() = std::move(policy);
++}
++
++bool IsAgentFileChooser(WebContents* contents) {
++  DCHECK_CURRENTLY_ON(BrowserThread::UI);
++  const AgentFileChooserPolicy& policy = GetAgentFileChooserPolicy();
++  return contents && policy && policy.Run(contents);
++}
++
+ void WebContentsImpl::RunFileChooser(
+     base::WeakPtr<FileChooserImpl> file_chooser,
+     RenderFrameHostImpl* render_frame_host,
+@@ -9946,11 +9967,14 @@ void WebContentsImpl::RunFileChooser(
+   absl::Cleanup cancel_chooser = [&listener] {
+     listener->FileSelectionCanceled();
+   };
+-  if (visibility_ == Visibility::HIDDEN) {
++  // Executor Browser: an agent's chooser runs in its background tab, where
++  // the agent answers it without a panel (agent_file_chooser.h).
++  const bool agent_chooser = IsAgentFileChooser(this);
++  if (visibility_ == Visibility::HIDDEN && !agent_chooser) {
+     // Do not allow background tab to open file chooser.
+     return;
+   }
+-  if (delegate_ && !delegate_->IsContentsActive(this)) {
++  if (delegate_ && !delegate_->IsContentsActive(this) && !agent_chooser) {
+     // Do not allow inactive tabs to open file chooser.
+     return;
+   }
+diff --git a/content/public/browser/BUILD.gn b/content/public/browser/BUILD.gn
+--- a/content/public/browser/BUILD.gn
++++ b/content/public/browser/BUILD.gn
+@@ -29,6 +29,7 @@ source_set("browser_sources") {
+   sources = [
+     "active_url_message_filter.cc",
+     "active_url_message_filter.h",
++    "agent_file_chooser.h",
+     "allow_service_worker_result.cc",
+     "allow_service_worker_result.h",
+     "anchor_element_preconnect_delegate.h",
+diff --git a/content/public/browser/agent_file_chooser.h b/content/public/browser/agent_file_chooser.h
+new file mode 100644
+--- /dev/null
++++ b/content/public/browser/agent_file_chooser.h
+@@ -0,0 +1,35 @@
++// Copyright 2026 The Executor Browser Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#ifndef CONTENT_PUBLIC_BROWSER_AGENT_FILE_CHOOSER_H_
++#define CONTENT_PUBLIC_BROWSER_AGENT_FILE_CHOOSER_H_
++
++#include "base/functional/callback.h"
++#include "content/common/content_export.h"
++
++namespace content {
++
++class WebContents;
++
++// Executor Browser: file choosers of tabs in the background.
++//
++// Stock Chromium cancels the file chooser of a hidden or inactive tab
++// (WebContentsImpl::RunFileChooser, and FileSelectHelper in //chrome), since
++// its panel would cover the page the person is looking at. An automation
++// agent works in background tabs, and answers the file dialogs its own input
++// causes without any panel. The embedder's policy names those choosers; they
++// run in the background too. Without a policy, or when it answers false,
++// nothing changes. UI thread only.
++using AgentFileChooserPolicy = base::RepeatingCallback<bool(WebContents*)>;
++
++// Sets the policy. Call once at startup.
++CONTENT_EXPORT void SetAgentFileChooserPolicy(AgentFileChooserPolicy policy);
++
++// Whether the chooser `contents` asks for now is an agent's, which runs
++// while `contents` is a hidden or inactive tab.
++CONTENT_EXPORT bool IsAgentFileChooser(WebContents* contents);
++
++}  // namespace content
++
++#endif  // CONTENT_PUBLIC_BROWSER_AGENT_FILE_CHOOSER_H_
+diff --git a/ui/shell_dialogs/BUILD.gn b/ui/shell_dialogs/BUILD.gn
+--- a/ui/shell_dialogs/BUILD.gn
++++ b/ui/shell_dialogs/BUILD.gn
+@@ -18,6 +18,8 @@ if (is_ios) {
+ 
+ component("shell_dialogs") {
+   sources = [
++    "agent_file_dialog_answer.cc",
++    "agent_file_dialog_answer.h",
+     "base_shell_dialog.cc",
+     "base_shell_dialog.h",
+     "select_file_dialog.cc",
+diff --git a/ui/shell_dialogs/agent_file_dialog_answer.cc b/ui/shell_dialogs/agent_file_dialog_answer.cc
+new file mode 100644
+--- /dev/null
++++ b/ui/shell_dialogs/agent_file_dialog_answer.cc
+@@ -0,0 +1,32 @@
++// Copyright 2026 The Executor Browser Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#include "ui/shell_dialogs/agent_file_dialog_answer.h"
++
++#include "base/check_op.h"
++
++namespace ui {
++
++namespace {
++
++// Live ScopedAgentFileDialogAnswer instances. UI thread only.
++int g_agent_answer_depth = 0;
++
++}  // namespace
++
++ScopedAgentFileDialogAnswer::ScopedAgentFileDialogAnswer() {
++  ++g_agent_answer_depth;
++}
++
++ScopedAgentFileDialogAnswer::~ScopedAgentFileDialogAnswer() {
++  DCHECK_GT(g_agent_answer_depth, 0);
++  --g_agent_answer_depth;
++}
++
++// static
++bool ScopedAgentFileDialogAnswer::IsActive() {
++  return g_agent_answer_depth > 0;
++}
++
++}  // namespace ui
+diff --git a/ui/shell_dialogs/agent_file_dialog_answer.h b/ui/shell_dialogs/agent_file_dialog_answer.h
+new file mode 100644
+--- /dev/null
++++ b/ui/shell_dialogs/agent_file_dialog_answer.h
+@@ -0,0 +1,35 @@
++// Copyright 2026 The Executor Browser Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#ifndef UI_SHELL_DIALOGS_AGENT_FILE_DIALOG_ANSWER_H_
++#define UI_SHELL_DIALOGS_AGENT_FILE_DIALOG_ANSWER_H_
++
++#include "ui/shell_dialogs/shell_dialogs_export.h"
++
++namespace ui {
++
++// Marks a SelectFileDialog::Listener call that delivers an automation agent's
++// answer instead of the person's choice in a panel (Executor Browser's agent
++// file dialogs). A listener that remembers the choice for the person's next
++// dialog (its folder, its file type) leaves what it remembers unchanged while
++// one is alive: the agent's folders and file types are not the person's
++// preferences.
++//
++// UI thread only. Use as a local variable around the listener call; what the
++// listener does in a later task runs outside it.
++class SHELL_DIALOGS_EXPORT ScopedAgentFileDialogAnswer {
++ public:
++  ScopedAgentFileDialogAnswer();
++  ScopedAgentFileDialogAnswer(const ScopedAgentFileDialogAnswer&) = delete;
++  ScopedAgentFileDialogAnswer& operator=(const ScopedAgentFileDialogAnswer&) =
++      delete;
++  ~ScopedAgentFileDialogAnswer();
++
++  // True while at least one instance is alive.
++  static bool IsActive();
++};
++
++}  // namespace ui
++
++#endif  // UI_SHELL_DIALOGS_AGENT_FILE_DIALOG_ANSWER_H_
+diff --git a/ui/views/agent_input_scope.cc b/ui/views/agent_input_scope.cc
+--- a/ui/views/agent_input_scope.cc
++++ b/ui/views/agent_input_scope.cc
+@@ -46,4 +46,9 @@ bool ScopedAgentInput::IsActiveOrRecent() {
+                             kActivationGrace);
+ }
+ 
++// static
++base::TimeTicks ScopedAgentInput::LastActiveTime() {
++  return IsActive() ? base::TimeTicks::Now() : g_last_agent_input_end;
++}
++
+ }  // namespace views
+diff --git a/ui/views/agent_input_scope.h b/ui/views/agent_input_scope.h
+--- a/ui/views/agent_input_scope.h
++++ b/ui/views/agent_input_scope.h
+@@ -5,6 +5,7 @@
+ #ifndef UI_VIEWS_AGENT_INPUT_SCOPE_H_
+ #define UI_VIEWS_AGENT_INPUT_SCOPE_H_
+ 
++#include "base/time/time.h"
+ #include "ui/views/views_export.h"
+ 
+ namespace views {
+@@ -41,6 +42,11 @@ class VIEWS_EXPORT ScopedAgentInput {
+   // shown once its page loads, a bubble shown after a model update), after the
+   // scope is gone; window activation in that period is still the agent's.
+   static bool IsActiveOrRecent();
++
++  // Now while a ScopedAgentInput is alive, else when the last one ended (null
++  // before the first). Lets a caller tell whether agent input came after some
++  // other event, such as the person's input to a tab.
++  static base::TimeTicks LastActiveTime();
+ };
+ 
+ }  // namespace views

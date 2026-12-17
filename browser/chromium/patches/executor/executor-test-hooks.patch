@@ -1,0 +1,351 @@
+diff --git a/chrome/browser/devtools/executor_protocol.pdl b/chrome/browser/devtools/executor_protocol.pdl
+--- a/chrome/browser/devtools/executor_protocol.pdl
++++ b/chrome/browser/devtools/executor_protocol.pdl
+@@ -475,7 +475,17 @@ experimental domain Executor
+       boolean inserted
+       optional Ref focused
+ 
+-  # M1. Async. IDC_* name.
++  # M1. Async. IDC_* name. A browser started with --executor-test-hooks (and
++  # its own --user-data-dir) also runs these test hooks, outside agent input:
++  # EXECUTOR_TEST_APP_ACTIVATED and EXECUTOR_TEST_WINDOW_BECAME_KEY post the
++  # AppKit notification a person switching apps or clicking into a browser
++  # window causes (a locked test console can activate nothing), and
++  # EXECUTOR_TEST_NEXT_INPUT_AS_PERSON runs the next input command as the
++  # person's. EXECUTOR_TEST_ALLOW_NEXT_TAB_STRIP_DRAG lets the next
++  # dispatchMouseEvent press start a drag in the tab strip (refused for agent
++  # input), for drags that stay inside the strip. EXECUTOR_TEST_CONTROL_RELEASED
++  # posts the AppKit event of the person releasing Control in the window,
++  # which ends a most-recently-used Ctrl+Tab cycle.
+   command runCommand
+     parameters
+       optional WindowId windowId
+diff --git a/chrome/browser/ui/views/executor/agent_ui_dispatch_mac.h b/chrome/browser/ui/views/executor/agent_ui_dispatch_mac.h
+--- a/chrome/browser/ui/views/executor/agent_ui_dispatch_mac.h
++++ b/chrome/browser/ui/views/executor/agent_ui_dispatch_mac.h
+@@ -15,6 +15,7 @@
+ #include "base/memory/scoped_refptr.h"
+ #include "base/time/time.h"
+ #include "base/timer/timer.h"
++#include "ui/gfx/native_ui_types.h"
+ 
+ namespace executor {
+ 
+@@ -100,6 +101,32 @@ void RunAgentUiActionWithReply(
+ // application-modal session.
+ void NativeEscape(bool abort_modal);
+ 
++// Test hooks: Executor.runCommand's EXECUTOR_TEST_* names, which run only in
++// test instances (--executor-test-hooks with their own --user-data-dir). They
++// stand in for what a locked test console cannot do: nothing becomes active
++// or key there, and real input needs macOS permission grants.
++enum class AppKitTestNotification {
++  // NSWorkspaceDidActivateApplicationNotification for Finder, as when the
++  // person switches to another app.
++  kAppActivated,
++  // NSWindowDidBecomeKeyNotification, as when the person clicks into a
++  // browser window. Posted for a hidden stand-in window, so only observers of
++  // every window's key changes see it (views' menu watcher among them).
++  kWindowBecameKey,
++};
++void PostAppKitNotificationForTesting(AppKitTestNotification notification);
++
++// The next RunAgentUiAction() runs without views::ScopedAgentInput, as the
++// person's own input would, so a test can open UI the way the person does.
++void RunNextAgentUiActionAsPersonForTesting();
++
++// Posts the AppKit event of the person releasing Control in `window` (an
++// NSEventTypeFlagsChanged event through the application's event queue). It
++// ends Helium's most-recently-used Ctrl+Tab cycle (TabCyclingEventHandler's
++// NSEvent monitor), which injected keys never reach: they go to views
++// directly.
++void PostControlReleasedForTesting(gfx::NativeWindow window);
++
+ }  // namespace executor
+ 
+ #endif  // CHROME_BROWSER_UI_VIEWS_EXECUTOR_AGENT_UI_DISPATCH_MAC_H_
+diff --git a/chrome/browser/ui/views/executor/agent_ui_dispatch_mac.mm b/chrome/browser/ui/views/executor/agent_ui_dispatch_mac.mm
+--- a/chrome/browser/ui/views/executor/agent_ui_dispatch_mac.mm
++++ b/chrome/browser/ui/views/executor/agent_ui_dispatch_mac.mm
+@@ -5,8 +5,12 @@
+ #include "chrome/browser/ui/views/executor/agent_ui_dispatch_mac.h"
+ 
+ #import <AppKit/AppKit.h>
++#import <Carbon/Carbon.h>  // kVK_Control
+ #import <CoreFoundation/CoreFoundation.h>
+ 
++#include <optional>
++#include <utility>
++
+ #include "base/mac/scoped_sending_event.h"
+ #include "base/task/current_thread.h"
+ #include "chrome/browser/ui/views/executor/native_menu_tracker_mac.h"
+@@ -16,8 +20,16 @@
+ 
+ namespace executor {
+ 
++namespace {
++
++// See RunNextAgentUiActionAsPersonForTesting(). UI thread only.
++bool g_next_action_as_person = false;
++
++}  // namespace
++
+ void RunAgentUiAction(base::OnceClosure action) {
+   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
++  const bool as_person = std::exchange(g_next_action_as_person, false);
+   // Same shape as the print panel (printing/printing_context_mac.mm): the
+   // block runs when the main run loop next services blocks, never inside the
+   // task that queued it.
+@@ -25,7 +37,10 @@ void RunAgentUiAction(base::OnceClosure action) {
+   CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{
+     base::CurrentThread::ScopedAllowApplicationTasksInNativeNestedLoop allow;
+     base::mac::ScopedSendingEvent sending;
+-    views::ScopedAgentInput agent;
++    std::optional<views::ScopedAgentInput> agent;
++    if (!as_person) {
++      agent.emplace();
++    }
+     std::move(block_action).Run();
+   });
+   // A block queued while the run loop sleeps runs only after a wake-up.
+@@ -47,4 +62,59 @@ void NativeEscape(bool abort_modal) {
+   CFRunLoopWakeUp(CFRunLoopGetMain());
+ }
+ 
++void PostAppKitNotificationForTesting(AppKitTestNotification notification) {
++  switch (notification) {
++    case AppKitTestNotification::kAppActivated: {
++      NSRunningApplication* finder = [NSRunningApplication
++          runningApplicationsWithBundleIdentifier:@"com.apple.finder"]
++                                         .firstObject;
++      [NSWorkspace.sharedWorkspace.notificationCenter
++          postNotificationName:NSWorkspaceDidActivateApplicationNotification
++                        object:NSWorkspace.sharedWorkspace
++                      userInfo:finder ? @{NSWorkspaceApplicationKey : finder}
++                                      : nil];
++      break;
++    }
++    case AppKitTestNotification::kWindowBecameKey: {
++      // A window of no widget, never shown: observers of every window's key
++      // changes (views' menu watcher) see a window become key, no browser
++      // window's own observers do. Posted with no window, AppKit's
++      // NSRemoteView (hosted while a key window shows remote UI such as the
++      // text input indicator) throws, which aborts the browser.
++      static NSWindow* const stand_in = [] {
++        NSWindow* window =
++            [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 1, 1)
++                                        styleMask:NSWindowStyleMaskBorderless
++                                          backing:NSBackingStoreBuffered
++                                            defer:YES];
++        window.releasedWhenClosed = NO;
++        return window;
++      }();
++      [NSNotificationCenter.defaultCenter
++          postNotificationName:NSWindowDidBecomeKeyNotification
++                        object:stand_in];
++      break;
++    }
++  }
++}
++
++void RunNextAgentUiActionAsPersonForTesting() {
++  g_next_action_as_person = true;
++}
++
++void PostControlReleasedForTesting(gfx::NativeWindow window) {
++  NSEvent* event =
++      [NSEvent keyEventWithType:NSEventTypeFlagsChanged
++                          location:NSZeroPoint
++                     modifierFlags:0
++                         timestamp:NSProcessInfo.processInfo.systemUptime
++                      windowNumber:window.GetNativeNSWindow().windowNumber
++                           context:nil
++                        characters:@""
++       charactersIgnoringModifiers:@""
++                         isARepeat:NO
++                           keyCode:kVK_Control];
++  [NSApp postEvent:event atStart:NO];
++}
++
+ }  // namespace executor
+diff --git a/chrome/browser/ui/views/executor/executor_handler.cc b/chrome/browser/ui/views/executor/executor_handler.cc
+--- a/chrome/browser/ui/views/executor/executor_handler.cc
++++ b/chrome/browser/ui/views/executor/executor_handler.cc
+@@ -10,9 +10,11 @@
+ #include <utility>
+ #include <vector>
+ 
++#include "base/command_line.h"
+ #include "base/files/file_path.h"
+ #include "base/functional/bind.h"
+ #include "base/location.h"
++#include "base/logging.h"
+ #include "base/strings/strcat.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "base/task/sequenced_task_runner.h"
+@@ -41,6 +43,7 @@
+ #include "chrome/browser/ui/views/executor/widget_capture.h"
+ #include "chrome/browser/ui/views/executor/widget_enumerator.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
++#include "chrome/common/chrome_paths_internal.h"
+ #include "components/permissions/permission_request_manager.h"
+ #include "components/tab_groups/tab_group_visual_data.h"
+ #include "components/tabs/public/tab_group.h"
+@@ -82,6 +85,66 @@ void CancelAgentOpenedMenus() {
+   CloseVirtualContextMenus();
+ }
+ 
++// --executor-test-hooks: Executor.runCommand also runs the EXECUTOR_TEST_*
++// names (RunTestHook()). Test instances only: never with the default user
++// data directory, so the person's own browser cannot be switched into it.
++constexpr char kExecutorTestHooks[] = "executor-test-hooks";
++constexpr char kTestHookPrefix[] = "EXECUTOR_TEST_";
++
++bool TestHooksEnabled() {
++  static const bool enabled = [] {
++    if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
++            kExecutorTestHooks)) {
++      return false;
++    }
++    if (chrome::IsUsingDefaultDataDirectory() != std::optional<bool>(false)) {
++      LOG(WARNING) << "Ignoring --" << kExecutorTestHooks
++                   << ": test instances only (needs a non-default "
++                      "--user-data-dir)";
++      return false;
++    }
++    return true;
++  }();
++  return enabled;
++}
++
++// Runs test hook `name` (agent_ui_dispatch_mac.h) outside agent input, as
++// the person's own action would be. Returns an error for an unknown one.
++base::expected<void, std::string> RunTestHook(const std::string& name,
++                                              std::optional<int> window_id) {
++  if (!TestHooksEnabled()) {
++    return base::unexpected(base::StrCat(
++        {"Unknown command '", name,
++         "'; test hooks need a test instance started with --",
++         kExecutorTestHooks}));
++  }
++  if (name == "EXECUTOR_TEST_APP_ACTIVATED") {
++    PostAppKitNotificationForTesting(AppKitTestNotification::kAppActivated);
++  } else if (name == "EXECUTOR_TEST_WINDOW_BECAME_KEY") {
++    PostAppKitNotificationForTesting(AppKitTestNotification::kWindowBecameKey);
++  } else if (name == "EXECUTOR_TEST_NEXT_INPUT_AS_PERSON") {
++    RunNextAgentUiActionAsPersonForTesting();
++  } else if (name == "EXECUTOR_TEST_ALLOW_NEXT_TAB_STRIP_DRAG") {
++    AllowNextTabStripDragForTesting();
++  } else if (name == "EXECUTOR_TEST_CONTROL_RELEASED") {
++    std::optional<WidgetGroup> group =
++        FindWidgetGroup(window_id, /*include_hidden=*/false);
++    if (!group || !group->browser) {
++      return base::unexpected(std::string("No such browser window"));
++    }
++    PostControlReleasedForTesting(group->root->GetNativeWindow());
++  } else {
++    return base::unexpected(base::StrCat(
++        {"Unknown test hook '", name,
++         "'; known: EXECUTOR_TEST_APP_ACTIVATED, "
++         "EXECUTOR_TEST_WINDOW_BECAME_KEY, "
++         "EXECUTOR_TEST_NEXT_INPUT_AS_PERSON, "
++         "EXECUTOR_TEST_ALLOW_NEXT_TAB_STRIP_DRAG, "
++         "EXECUTOR_TEST_CONTROL_RELEASED"}));
++  }
++  return base::ok();
++}
++
+ constexpr char kNestedLoopMessage[] =
+     "The action entered a nested loop (for example a native menu) that has "
+     "not returned; inspect getViewTree, then cancelMenus or Executor.escape";
+@@ -628,6 +691,16 @@ void ExecutorHandler::InsertText(std::optional<int> window_id,
+ void ExecutorHandler::RunCommand(std::optional<int> window_id,
+                                  const std::string& name,
+                                  std::unique_ptr<RunCommandCallback> callback) {
++  if (name.starts_with(kTestHookPrefix)) {
++    base::expected<void, std::string> ran = RunTestHook(name, window_id);
++    if (!ran.has_value()) {
++      callback->sendFailure(Response::InvalidParams(ran.error()));
++      return;
++    }
++    callback->sendSuccess(/*executed=*/true, std::nullopt, std::nullopt,
++                          std::nullopt);
++    return;
++  }
+   std::optional<int> command_id = CommandIdForName(name);
+   if (!command_id) {
+     callback->sendFailure(Response::InvalidParams(base::StrCat(
+diff --git a/chrome/browser/ui/views/executor/ui_input_injector.h b/chrome/browser/ui/views/executor/ui_input_injector.h
+--- a/chrome/browser/ui/views/executor/ui_input_injector.h
++++ b/chrome/browser/ui/views/executor/ui_input_injector.h
+@@ -133,6 +133,12 @@ struct MouseEventRequest {
+ HitResult InjectClick(const ClickRequest& request);
+ HitResult InjectMouseEvent(const MouseEventRequest& request);
+ 
++// Test hook (EXECUTOR_TEST_ALLOW_NEXT_TAB_STRIP_DRAG, test instances only):
++// the next mousePressed may start a drag in the tab strip, which agent input
++// otherwise refuses. Only for drags that stay inside the strip: one that
++// detaches a tab starts a move loop that only real mouse events end.
++void AllowNextTabStripDragForTesting();
++
+ // One chord of Executor.pressKeys.
+ struct KeyOutcome {
+   KeyOutcome();
+diff --git a/chrome/browser/ui/views/executor/ui_input_injector.mm b/chrome/browser/ui/views/executor/ui_input_injector.mm
+--- a/chrome/browser/ui/views/executor/ui_input_injector.mm
++++ b/chrome/browser/ui/views/executor/ui_input_injector.mm
+@@ -77,6 +77,9 @@ struct PointerState {
+   // wedge the session.
+   std::optional<std::string> refuse_drag_reason;
+   base::TimeTicks last_event_time;
++  // AllowNextTabStripDragForTesting(): the next press may drag in the tab
++  // strip.
++  bool allow_next_tab_strip_drag = false;
+ };
+ 
+ PointerState& GetPointerState() {
+@@ -348,7 +351,10 @@ bool SendChordToPage(content::WebContents* contents, const KeyChord& chord) {
+ }
+ 
+ // Why a drag that starts on `view` must not be injected, if it must not.
+-std::optional<std::string> DragRefusalReason(views::View* view) {
++// `allow_tab_strip`: a test drag inside the tab strip
++// (AllowNextTabStripDragForTesting()).
++std::optional<std::string> DragRefusalReason(views::View* view,
++                                             bool allow_tab_strip) {
+   static constexpr auto kTabStripClasses =
+       base::MakeFixedFlatSet<std::string_view>(
+           {"Tab", "TabView", "TabStrip", "TabStripView", "TabContainerImpl",
+@@ -357,7 +363,7 @@ std::optional<std::string> DragRefusalReason(views::View* view) {
+            "VerticalTabStripRegionView", "HorizontalTabStripRegionViewNew",
+            "HorizontalTabStripRegionViewOld"});
+   for (views::View* v = view; v; v = v->parent()) {
+-    if (kTabStripClasses.contains(v->GetClassName())) {
++    if (!allow_tab_strip && kTabStripClasses.contains(v->GetClassName())) {
+       return "Dragging in the tab strip can start a tab-detach move loop that "
+              "only real mouse events end. Use IDC_MOVE_TAB_NEXT, "
+              "IDC_MOVE_TAB_PREVIOUS or IDC_MOVE_TAB_TO_NEW_WINDOW instead";
+@@ -1019,6 +1025,10 @@ HitResult InjectClick(const ClickRequest& request) {
+   return ClickAt(*target, request);
+ }
+ 
++void AllowNextTabStripDragForTesting() {
++  GetPointerState().allow_next_tab_strip_drag = true;
++}
++
+ HitResult InjectMouseEvent(const MouseEventRequest& request) {
+   PointerState& state = GetPointerState();
+   const bool continues_press = request.type == "mouseDragged" ||
+@@ -1096,8 +1106,10 @@ HitResult InjectMouseEvent(const MouseEventRequest& request) {
+     }
+     // Read `hit` before cancelling menus: their close callbacks run
+     // synchronously and can destroy views and widgets.
++    const bool allow_tab_strip =
++        std::exchange(state.allow_next_tab_strip_drag, false);
+     std::optional<std::string> refuse_drag_reason =
+-        hit ? DragRefusalReason(hit) : std::nullopt;
++        hit ? DragRefusalReason(hit, allow_tab_strip) : std::nullopt;
+     CancelMenusOutside(weak.get());
+     if (!weak) {
+       return Hit(HitKind::kNoTarget, false, ref,

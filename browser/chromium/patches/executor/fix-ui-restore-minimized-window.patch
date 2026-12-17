@@ -1,0 +1,114 @@
+diff --git a/chrome/browser/ui/views/executor/command_names.cc b/chrome/browser/ui/views/executor/command_names.cc
+--- a/chrome/browser/ui/views/executor/command_names.cc
++++ b/chrome/browser/ui/views/executor/command_names.cc
+@@ -12,8 +12,15 @@ namespace {
+ 
+ constexpr CommandName kCommandNames[] = {
+ #include "chrome/browser/ui/views/executor/command_names.inc"
++#if !defined(IDC_RESTORE_WINDOW)
++    {"IDC_RESTORE_WINDOW", kRestoreWindowCommandId},
++#endif
+ };
+ 
++#if defined(IDC_RESTORE_WINDOW)
++static_assert(IDC_RESTORE_WINDOW == kRestoreWindowCommandId);
++#endif
++
+ }  // namespace
+ 
+ base::span<const CommandName> GetCommandNames() {
+diff --git a/chrome/browser/ui/views/executor/command_names.h b/chrome/browser/ui/views/executor/command_names.h
+--- a/chrome/browser/ui/views/executor/command_names.h
++++ b/chrome/browser/ui/views/executor/command_names.h
+@@ -12,6 +12,11 @@
+ 
+ namespace executor {
+ 
++// IDC_RESTORE_WINDOW is defined only on Linux and Windows. The engine also
++// runs it on Mac, as the Dock's deminiaturize (ExecuteWidgetCommand), under
++// the same name and id; GetCommandNames() includes it.
++inline constexpr int kRestoreWindowCommandId = 34052;
++
+ // An IDC_* command id and its macro name ("IDC_NEW_TAB").
+ struct CommandName {
+   std::string_view name;
+diff --git a/chrome/browser/ui/views/executor/executor_handler.cc b/chrome/browser/ui/views/executor/executor_handler.cc
+--- a/chrome/browser/ui/views/executor/executor_handler.cc
++++ b/chrome/browser/ui/views/executor/executor_handler.cc
+@@ -518,6 +518,20 @@ Response ExecutorHandler::ListCommands(
+     (*out_commands)->push_back(std::move(command));
+   }
+ 
++  // Minimize and restore are AppKit window actions on Mac, not commands of
++  // the browser (chrome::SupportsCommand is false for both); runCommand runs
++  // them on this window. Restore is the only way back from minimized.
++  const bool minimized = GetNativeWindowState(group->root).minimized;
++  std::unique_ptr<protocol::Executor::Command> minimize = BuildCommand(
++      "IDC_MINIMIZE_WINDOW", IDC_MINIMIZE_WINDOW, !minimized, "idc");
++  minimize->SetLabel("Minimize");
++  minimize->SetAccelerator("Meta+M");
++  (*out_commands)->push_back(std::move(minimize));
++  std::unique_ptr<protocol::Executor::Command> restore = BuildCommand(
++      "IDC_RESTORE_WINDOW", kRestoreWindowCommandId, minimized, "idc");
++  restore->SetLabel("Restore minimized window");
++  (*out_commands)->push_back(std::move(restore));
++
+   // The menu bar has labels and the user's App Shortcuts remaps, and a few
+   // items that are not browser commands of this window.
+   for (const NativeMenuItem& item : main_menu) {
+diff --git a/chrome/browser/ui/views/executor/ui_input_injector.mm b/chrome/browser/ui/views/executor/ui_input_injector.mm
+--- a/chrome/browser/ui/views/executor/ui_input_injector.mm
++++ b/chrome/browser/ui/views/executor/ui_input_injector.mm
+@@ -569,7 +569,11 @@ KeyOutcome PressChord(const WidgetGroup& group, const std::string& key) {
+   // minimized window is not visible.
+   if (!widget->IsVisible()) {
+     outcome.hint =
+-        "The window is not visible (minimized or hidden); use runCommand";
++        GetNativeWindowState(group.root).minimized
++            ? "The window is minimized, and shortcuts need a visible window; "
++              "restore it with runCommand IDC_RESTORE_WINDOW, or run the "
++              "command itself with runCommand"
++            : "The window is not visible (hidden); use runCommand";
+     return outcome;
+   }
+   // Any handler below can close `widget`; past the first dispatch it is only
+@@ -1024,7 +1028,8 @@ base::expected<CommandOutcome, std::string> RunBrowserCommand(
+                   : std::string("No browser window"));
+   }
+   BrowserWindowInterface* browser = group->browser;
+-  if (command_id == IDC_MINIMIZE_WINDOW) {
++  if (command_id == IDC_MINIMIZE_WINDOW ||
++      command_id == kRestoreWindowCommandId) {
+     CommandOutcome outcome;
+     outcome.executed = ExecuteWidgetCommand(group->root, command_id);
+     return outcome;
+diff --git a/chrome/browser/ui/views/executor/widget_enumerator_mac.mm b/chrome/browser/ui/views/executor/widget_enumerator_mac.mm
+--- a/chrome/browser/ui/views/executor/widget_enumerator_mac.mm
++++ b/chrome/browser/ui/views/executor/widget_enumerator_mac.mm
+@@ -16,6 +16,7 @@
+ #include "chrome/app/chrome_command_ids.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
++#include "chrome/browser/ui/views/executor/command_names.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+ #include "components/sessions/core/session_id.h"
+ #include "ui/base/window_open_disposition.h"
+@@ -141,6 +142,18 @@ bool ExecuteWidgetCommand(views::Widget* widget, int command_id) {
+     widget->Minimize();
+     return true;
+   }
++  // Restore is the Dock tile's deminiaturize, which has no browser command
++  // on Mac either. Widget::Restore() would also leave full screen and un-zoom
++  // the window, so only the AppKit call it makes for minimized windows
++  // (NativeWidgetNSWindowBridge::SetMiniaturized(false)) is made here.
++  if (command_id == kRestoreWindowCommandId) {
++    NSWindow* window = NSWindowFor(widget);
++    if (!window || !window.miniaturized) {
++      return false;
++    }
++    [window deminiaturize:nil];
++    return true;
++  }
+   views::NativeWidgetMacNSWindowHost* host = HostFor(widget);
+   if (!host || !host->native_widget_mac()) {
+     return false;

@@ -1,0 +1,26 @@
+{
+  "name": "@squishy/shell-app",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "vitest run --root ../.. browser/shell/",
+    "dev": "vite",
+    "build": "vite build",
+    "verify:toolbar": "cd test/visual && bun -i verify-toolbar.mjs",
+    "typecheck": "tsc --noEmit",
+    "start": "node src/node/server.ts"
+  },
+  "dependencies": {
+    "@effect/platform-node": "4.2.1",
+    "@squishy/shell": "workspace:*",
+    "@squishy/shell-sdk": "workspace:*",
+    "effect": "4.2.1",
+    "lucide-static": "1.93.0",
+    "qr": "0.7.2",
+    "unicode-emoji-json": "0.9.0"
+  },
+  "devDependencies": {
+    "typescript": "7.0.2",
+    "vite": "7.3.8"
+  }
+}

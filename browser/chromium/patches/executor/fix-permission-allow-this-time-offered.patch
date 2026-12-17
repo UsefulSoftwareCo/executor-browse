@@ -1,0 +1,122 @@
+diff --git a/chrome/browser/devtools/executor_protocol.pdl b/chrome/browser/devtools/executor_protocol.pdl
+--- a/chrome/browser/devtools/executor_protocol.pdl
++++ b/chrome/browser/devtools/executor_protocol.pdl
+@@ -206,6 +206,9 @@ experimental domain Executor
+       string origin
+       # The browser shows a prompt only for the active tab of a window.
+       boolean promptShown
++      # The prompt offers "Allow this time" (answerPermissionRequest's
++      # allowThisTime): every requested permission supports a one-time grant.
++      boolean allowThisTime
+ 
+   type AgentTabInfo extends object
+     properties
+@@ -451,7 +454,8 @@ experimental domain Executor
+ 
+   # "permissions" feature. Answers the tab's current permission request as
+   # its prompt would, also while no prompt is shown (a background tab).
+-  # Fails when the tab has no request waiting.
++  # Fails when the tab has no request waiting, and for allowThisTime when its
++  # prompt does not offer it (PermissionRequest.allowThisTime is false).
+   command answerPermissionRequest
+     parameters
+       Target.TargetID targetId
+diff --git a/chrome/browser/ui/views/executor/executor_handler.cc b/chrome/browser/ui/views/executor/executor_handler.cc
+--- a/chrome/browser/ui/views/executor/executor_handler.cc
++++ b/chrome/browser/ui/views/executor/executor_handler.cc
+@@ -678,7 +678,17 @@ Response ExecutorHandler::AnswerPermissionRequest(const std::string& target_id,
+         {"action must be allow, allowThisTime, block or dismiss, not '",
+          action, "'"}));
+   }
+-  manager->DecideCurrentRequestsForAutomation(decision);
++  if (decision == Decision::kAllowThisTime &&
++      !manager->CurrentRequestsOfferAllowThisTime()) {
++    return Response::InvalidParams(
++        "This permission request has no \"Allow this time\" (only camera, "
++        "microphone, location and a few others do); answer allow, block or "
++        "dismiss");
++  }
++  if (!manager->DecideCurrentRequestsForAutomation(decision)) {
++    return Response::ServerError(base::StrCat(
++        {"Tab ", target_id, " could not answer its permission request"}));
++  }
+   return Response::Success();
+ }
+ 
+diff --git a/chrome/browser/ui/views/executor/tab_model.cc b/chrome/browser/ui/views/executor/tab_model.cc
+--- a/chrome/browser/ui/views/executor/tab_model.cc
++++ b/chrome/browser/ui/views/executor/tab_model.cc
+@@ -107,6 +107,7 @@ std::unique_ptr<protocol::Executor::PermissionRequest> BuildPermissionRequest(
+       .SetPermissions(std::move(names))
+       .SetOrigin(url::Origin::Create(manager->GetRequestingOrigin()).Serialize())
+       .SetPromptShown(manager->GetCurrentPrompt() != nullptr)
++      .SetAllowThisTime(manager->CurrentRequestsOfferAllowThisTime())
+       .Build();
+ }
+ 
+diff --git a/components/permissions/permission_request_manager.cc b/components/permissions/permission_request_manager.cc
+--- a/components/permissions/permission_request_manager.cc
++++ b/components/permissions/permission_request_manager.cc
+@@ -684,10 +684,32 @@ void PermissionRequestManager::Accept(const PromptOptions& prompt_options) {
+   CurrentRequestsDecided(action, prompt_options);
+ }
+ 
+-void PermissionRequestManager::DecideCurrentRequestsForAutomation(
++bool PermissionRequestManager::CurrentRequestsOfferAllowThisTime() const {
++  if (requests_.empty()) {
++    return false;
++  }
++  for (const auto& request : requests_) {
++    std::optional<ContentSettingsType> type =
++        RequestTypeToContentSettingsType(request->request_type());
++    if (!type.has_value() ||
++        !PermissionUtil::DoesSupportTemporaryGrants(type.value())) {
++      return false;
++    }
++  }
++  return true;
++}
++
++bool PermissionRequestManager::DecideCurrentRequestsForAutomation(
+     AutomationDecision decision) {
+   if (!IsRequestInProgress()) {
+-    return;
++    return false;
++  }
++  // A one-time grant of a permission without temporary grants would be
++  // stored as a ONE_TIME session setting, which the content settings
++  // providers reject.
++  if (decision == AutomationDecision::kAllowThisTime &&
++      !CurrentRequestsOfferAllowThisTime()) {
++    return false;
+   }
+   base::AutoReset<bool> for_automation(&deciding_for_automation_, true);
+   switch (decision) {
+@@ -704,6 +726,7 @@ void PermissionRequestManager::DecideCurrentRequestsForAutomation(
+       Dismiss(/*prompt_options=*/std::monostate());
+       break;
+   }
++  return true;
+ }
+ 
+ void PermissionRequestManager::AcceptThisTime(
+diff --git a/components/permissions/permission_request_manager.h b/components/permissions/permission_request_manager.h
+--- a/components/permissions/permission_request_manager.h
++++ b/components/permissions/permission_request_manager.h
+@@ -201,9 +201,14 @@ class PermissionRequestManager
+   // Executor Browser: browser automation answers the current requests as
+   // their prompt would. Unlike the PermissionPrompt::Delegate methods, this
+   // also works while no prompt is shown, which is the case for a request of a
+-  // background tab. No-op when no request is in progress.
++  // background tab. Decides nothing and returns false when no request is in
++  // progress, or for kAllowThisTime when the prompt would not offer it.
+   enum class AutomationDecision { kAllow, kAllowThisTime, kBlock, kDismiss };
+-  void DecideCurrentRequestsForAutomation(AutomationDecision decision);
++  bool DecideCurrentRequestsForAutomation(AutomationDecision decision);
++  // Executor Browser: whether the prompt for the current requests offers
++  // "Allow this time", which it does only when every requested permission
++  // supports a one-time grant (PermissionPromptBubbleBaseView's rule).
++  bool CurrentRequestsOfferAllowThisTime() const;
+   void FinalizeCurrentRequests() override;
+   void OpenHelpCenterLink(const ui::Event& event) override;
+   void PreIgnoreQuietPrompt() override;

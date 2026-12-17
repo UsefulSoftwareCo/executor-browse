@@ -1,0 +1,323 @@
+diff --git a/content/browser/devtools/devtools_url_loader_interceptor.cc b/content/browser/devtools/devtools_url_loader_interceptor.cc
+--- a/content/browser/devtools/devtools_url_loader_interceptor.cc
++++ b/content/browser/devtools/devtools_url_loader_interceptor.cc
+@@ -1912,6 +1912,8 @@ void InterceptionJob::NotifyClient(
+     CHECK(!request_body_collector_);
+     request_body_collector_ = RequestBodyCollector::Collect(
+         *request.request_body,
++        interceptor_ ? interceptor_->max_request_body_bytes_
++                     : std::numeric_limits<size_t>::max(),
+         base::BindOnce(&InterceptionJob::OnGotRequestBodies,
+                        base::Unretained(this), closure));
+   }
+diff --git a/content/browser/devtools/devtools_url_loader_interceptor.h b/content/browser/devtools/devtools_url_loader_interceptor.h
+--- a/content/browser/devtools/devtools_url_loader_interceptor.h
++++ b/content/browser/devtools/devtools_url_loader_interceptor.h
+@@ -5,6 +5,8 @@
+ #ifndef CONTENT_BROWSER_DEVTOOLS_DEVTOOLS_URL_LOADER_INTERCEPTOR_H_
+ #define CONTENT_BROWSER_DEVTOOLS_DEVTOOLS_URL_LOADER_INTERCEPTOR_H_
+ 
++#include <cstddef>
++#include <limits>
+ #include <optional>
+ 
+ #include "base/containers/enum_set.h"
+@@ -206,6 +208,12 @@ class CONTENT_EXPORT DevToolsURLLoaderInterceptor {
+ 
+   void SetPatterns(std::vector<Pattern> patterns, bool handle_auth);
+ 
++  // Executor Browser: the largest request body Fetch.requestPaused carries
++  // (see DevToolsAgentHostClient::MaxRequestBodyBytesInEvents()).
++  void SetMaxRequestBodyBytes(size_t max_bytes) {
++    max_request_body_bytes_ = max_bytes;
++  }
++
+   void GetResponseBody(
+       const std::string& interception_id,
+       std::unique_ptr<GetResponseBodyForInterceptionCallback> callback);
+@@ -295,6 +303,7 @@ class CONTENT_EXPORT DevToolsURLLoaderInterceptor {
+ 
+   std::vector<Pattern> patterns_;
+   bool handle_auth_ = false;
++  size_t max_request_body_bytes_ = std::numeric_limits<size_t>::max();
+   // Maps DevTools protocol interception IDs to active jobs.
+   std::map<std::string, raw_ptr<InterceptionJob, CtnExperimental>> jobs_;
+   // Maps originating (process_id, request_id) to active jobs for collision
+diff --git a/content/browser/devtools/protocol/fetch_handler.cc b/content/browser/devtools/protocol/fetch_handler.cc
+--- a/content/browser/devtools/protocol/fetch_handler.cc
++++ b/content/browser/devtools/protocol/fetch_handler.cc
+@@ -220,6 +220,8 @@ void FetchHandler::Enable(
+   }
+   interceptor_->SetPatterns(std::move(interception_patterns),
+                             handleAuth.value_or(false));
++  interceptor_->SetMaxRequestBodyBytes(
++      CHECK_DEREF(client_.get()).MaxRequestBodyBytesInEvents());
+   update_loader_factories_callback_.Run(
+       base::BindOnce(&EnableCallback::sendSuccess, std::move(callback)));
+ }
+diff --git a/content/browser/devtools/protocol/network_handler.cc b/content/browser/devtools/protocol/network_handler.cc
+--- a/content/browser/devtools/protocol/network_handler.cc
++++ b/content/browser/devtools/protocol/network_handler.cc
+@@ -8,6 +8,7 @@
+ #include <stdint.h>
+ 
+ #include <algorithm>
++#include <limits>
+ #include <memory>
+ #include <string_view>
+ #include <utility>
+@@ -806,14 +807,35 @@ String GetProtocol(const GURL& url,
+   return protocol;
+ }
+ 
++// Executor Browser: the largest request body Network.requestWillBeSent
++// carries to `client` (fix-agent-cdp-large-messages.patch).
++size_t MaxRequestBodyBytes(DevToolsAgentHostClient* client) {
++  return client ? client->MaxRequestBodyBytesInEvents()
++                : std::numeric_limits<size_t>::max();
++}
++
++// Executor Browser: a body over `max_bytes` is left out, as one with other
++// elements than bytes is.
+ bool GetPostData(
+     const network::ResourceRequestBody& request_body,
++    size_t max_bytes,
+     protocol::Array<protocol::Network::PostDataEntry>* data_entries,
+     std::string* result) {
+   const std::vector<network::DataElement>* elements = request_body.elements();
+   if (elements->empty()) {
+     return false;
+   }
++  size_t total_bytes = 0;
++  for (const auto& element : *elements) {
++    const auto* bytes_element = element.TryAs<network::DataElementBytes>();
++    if (!bytes_element) {
++      return false;
++    }
++    total_bytes += bytes_element->bytes().size();
++  }
++  if (total_bytes > max_bytes) {
++    return false;
++  }
+   for (const auto& element : *elements) {
+     // TODO(caseq): Also support blobs.
+     const auto* bytes_element = element.TryAs<network::DataElementBytes>();
+@@ -3220,7 +3242,8 @@ void NetworkHandler::NavigationRequestWillBeSent(
+     std::string post_data;
+     auto data_entries =
+         std::make_unique<protocol::Array<protocol::Network::PostDataEntry>>();
+-    if (GetPostData(*common_params.post_data, data_entries.get(), &post_data)) {
++    if (GetPostData(*common_params.post_data, MaxRequestBodyBytes(client_),
++                    data_entries.get(), &post_data)) {
+       if (!post_data.empty()) {
+         request->SetPostData(post_data);
+       }
+@@ -3577,7 +3600,8 @@ void NetworkHandler::RequestWillBeSent(
+     std::string post_data;
+     auto data_entries =
+         std::make_unique<protocol::Array<protocol::Network::PostDataEntry>>();
+-    if (GetPostData(*request.request_body, data_entries.get(), &post_data)) {
++    if (GetPostData(*request.request_body, MaxRequestBodyBytes(client_),
++                    data_entries.get(), &post_data)) {
+       if (!post_data.empty()) {
+         request_info->SetPostData(post_data);
+       }
+diff --git a/content/browser/devtools/protocol/target_handler.cc b/content/browser/devtools/protocol/target_handler.cc
+--- a/content/browser/devtools/protocol/target_handler.cc
++++ b/content/browser/devtools/protocol/target_handler.cc
+@@ -656,6 +656,12 @@ class TargetHandler::Session : public DevToolsAgentHostClient {
+     return GetRootClient()->MaySendInputEventsToBrowser();
+   }
+ 
++  // Executor Browser: NetworkHandler asks its session's client, which for a
++  // flattened child session is this one (fix-agent-cdp-large-messages.patch).
++  size_t MaxRequestBodyBytesInEvents() override {
++    return GetRootClient()->MaxRequestBodyBytesInEvents();
++  }
++
+   bool AllowUnsafeOperations() override {
+     return GetRootClient()->AllowUnsafeOperations();
+   }
+diff --git a/content/browser/devtools/request_body_collector.cc b/content/browser/devtools/request_body_collector.cc
+--- a/content/browser/devtools/request_body_collector.cc
++++ b/content/browser/devtools/request_body_collector.cc
+@@ -4,6 +4,9 @@
+ 
+ #include "content/browser/devtools/request_body_collector.h"
+ 
++#include <algorithm>
++#include <limits>
++
+ #include "base/containers/extend.h"
+ #include "base/memory/raw_ref.h"
+ #include "base/numerics/safe_conversions.h"
+@@ -17,6 +20,14 @@
+ 
+ namespace content {
+ 
++namespace {
++
++RequestBodyCollector::BodyEntry TooLarge() {
++  return base::unexpected("Request body exceeds the client's limit");
++}
++
++}  // namespace
++
+ class RequestBodyCollector::BodyReader : public mojo::DataPipeDrainer::Client {
+  public:
+   BodyReader(
+@@ -62,6 +73,11 @@ class RequestBodyCollector::BodyReader : public mojo::DataPipeDrainer::Client {
+       return;
+     }
+     expected_size_ = base::checked_cast<size_t>(size);
++    if (!collector_->Reserve(expected_size_)) {
++      collector_->OnReaderComplete(this, TooLarge());
++      // `this` is invalid at this point.
++      return;
++    }
+     bytes_.reserve(expected_size_);
+     pipe_drainer_.emplace(this, std::move(pipe_consumer_));
+   }
+@@ -78,12 +94,31 @@ class RequestBodyCollector::BodyReader : public mojo::DataPipeDrainer::Client {
+ std::unique_ptr<RequestBodyCollector> RequestBodyCollector::Collect(
+     const network::ResourceRequestBody& request_body,
+     CompletionCallback callback) {
++  return Collect(request_body, std::numeric_limits<size_t>::max(),
++                 std::move(callback));
++}
++
++// static
++std::unique_ptr<RequestBodyCollector> RequestBodyCollector::Collect(
++    const network::ResourceRequestBody& request_body,
++    size_t max_bytes,
++    CompletionCallback callback) {
+   std::vector<BodyEntry> bodies;
+   const auto& elements = *request_body.elements();
+   bodies.resize(elements.size());
+   ReadersMap readers;
+ 
+   std::unique_ptr<RequestBodyCollector> collector(new RequestBodyCollector());
++  collector->remaining_bytes_ = max_bytes;
++  for (const network::DataElement& element : elements) {
++    if (element.type() == network::DataElement::Tag::kBytes &&
++        !collector->Reserve(
++            element.As<network::DataElementBytes>().bytes().size())) {
++      std::ranges::fill(bodies, TooLarge());
++      std::move(callback).Run(std::move(bodies));
++      return nullptr;
++    }
++  }
+ 
+   for (size_t i = 0; i < elements.size(); ++i) {
+     const network::DataElement& element = elements[i];
+@@ -131,8 +166,20 @@ void RequestBodyCollector::OnReaderComplete(BodyReader* reader,
+   if (!readers_.empty()) {
+     return;
+   }
++  if (too_large_) {
++    std::ranges::fill(bodies_, TooLarge());
++  }
+   std::move(callback_).Run(bodies_);
+   // `this` may be invalid at this point due to callback invocation above.
+ }
+ 
++bool RequestBodyCollector::Reserve(size_t size) {
++  if (too_large_ || size > remaining_bytes_) {
++    too_large_ = true;
++    return false;
++  }
++  remaining_bytes_ -= size;
++  return true;
++}
++
+ }  // namespace content
+diff --git a/content/browser/devtools/request_body_collector.h b/content/browser/devtools/request_body_collector.h
+--- a/content/browser/devtools/request_body_collector.h
++++ b/content/browser/devtools/request_body_collector.h
+@@ -5,6 +5,7 @@
+ #ifndef CONTENT_BROWSER_DEVTOOLS_REQUEST_BODY_COLLECTOR_H_
+ #define CONTENT_BROWSER_DEVTOOLS_REQUEST_BODY_COLLECTOR_H_
+ 
++#include <cstddef>
+ #include <string>
+ #include <vector>
+ 
+@@ -36,6 +37,15 @@ class CONTENT_EXPORT RequestBodyCollector {
+       const network::ResourceRequestBody& request_body,
+       CompletionCallback callback);
+ 
++  // Executor Browser: as above, for at most `max_bytes` of body in all. When
++  // the elements add up to more, every entry is an error and no more is read:
++  // a data pipe is not drained once its size would pass the limit
++  // (fix-agent-cdp-large-messages.patch).
++  static std::unique_ptr<RequestBodyCollector> Collect(
++      const network::ResourceRequestBody& request_body,
++      size_t max_bytes,
++      CompletionCallback callback);
++
+   ~RequestBodyCollector();
+ 
+   RequestBodyCollector(const RequestBodyCollector&) = delete;
+@@ -50,7 +60,13 @@ class CONTENT_EXPORT RequestBodyCollector {
+ 
+   void OnReaderComplete(BodyReader* reader, BodyEntry entry);
+ 
++  // Takes `size` bytes from what is left of the limit. Returns false, and
++  // marks the body too large, if they do not fit.
++  bool Reserve(size_t size);
++
+   std::vector<BodyEntry> bodies_;
++  size_t remaining_bytes_ = 0;
++  bool too_large_ = false;
+   ReadersMap readers_;
+   CompletionCallback callback_;
+ };
+diff --git a/content/public/browser/devtools_agent_host_client.cc b/content/public/browser/devtools_agent_host_client.cc
+--- a/content/public/browser/devtools_agent_host_client.cc
++++ b/content/public/browser/devtools_agent_host_client.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "content/public/browser/devtools_agent_host_client.h"
+ 
++#include <limits>
++
+ namespace content {
+ 
+ bool DevToolsAgentHostClient::MayAttachToRenderFrameHost(
+@@ -34,6 +36,10 @@ bool DevToolsAgentHostClient::MaySendInputEventsToBrowser() {
+   return IsTrusted();
+ }
+ 
++size_t DevToolsAgentHostClient::MaxRequestBodyBytesInEvents() {
++  return std::numeric_limits<size_t>::max();
++}
++
+ bool DevToolsAgentHostClient::UsesBinaryProtocol() {
+   return false;
+ }
+diff --git a/content/public/browser/devtools_agent_host_client.h b/content/public/browser/devtools_agent_host_client.h
+--- a/content/public/browser/devtools_agent_host_client.h
++++ b/content/public/browser/devtools_agent_host_client.h
+@@ -5,6 +5,7 @@
+ #ifndef CONTENT_PUBLIC_BROWSER_DEVTOOLS_AGENT_HOST_CLIENT_H_
+ #define CONTENT_PUBLIC_BROWSER_DEVTOOLS_AGENT_HOST_CLIENT_H_
+ 
++#include <cstddef>
+ #include <optional>
+ 
+ #include "base/containers/span.h"
+@@ -61,6 +62,14 @@ class CONTENT_EXPORT DevToolsAgentHostClient {
+   // (fix-agent-cdp-keys-page-only.patch).
+   virtual bool MaySendInputEventsToBrowser();
+ 
++  // Executor Browser: the largest request body, in bytes, that
++  // Fetch.requestPaused and the browser's own Network.requestWillBeSent carry
++  // to this client (postData, postDataEntries). A larger body is left out and
++  // not read for the event; hasPostData stays true, and Fetch.continueRequest
++  // without postData still sends the original body. Defaults to no limit
++  // (fix-agent-cdp-large-messages.patch).
++  virtual size_t MaxRequestBodyBytesInEvents();
++
+   // Returns true if the client is allowed to perform operations
+   // they may potentially be used to gain privileges, e.g. providing
+   // JS compilation cache entries. This should only be true for clients

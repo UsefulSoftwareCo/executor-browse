@@ -1,0 +1,309 @@
+diff --git a/chrome/browser/chrome_browser_main.cc b/chrome/browser/chrome_browser_main.cc
+--- a/chrome/browser/chrome_browser_main.cc
++++ b/chrome/browser/chrome_browser_main.cc
+@@ -593,7 +593,17 @@
+   // starts running. So, an additional check needs to happen when it starts.
+   // But regardless of any future check, there is no reason to post the task
+   // now if we know we're already shutting down.
++#if BUILDFLAG(IS_LINUX)
++  if (!g_browser_process || g_browser_process->IsShuttingDown() ||
++      browser_shutdown::HasShutdownStarted()) {
++    // An already connected launcher can receive SHUTDOWN before the message
++    // loop exits. Make its retry observe the draining profile immediately.
++    if (ChromeProcessSingleton::IsSingletonInstance()) {
++      ChromeProcessSingleton::GetInstance()->StopAcceptingRequests();
++    }
++#else
+   if (!g_browser_process || g_browser_process->IsShuttingDown()) {
++#endif
+     return false;
+   }
+ 
+@@ -2252,6 +2262,12 @@
+   // Android specific MessageLoop
+   NOTREACHED();
+ #else
++#if BUILDFLAG(ENABLE_PROCESS_SINGLETON) && BUILDFLAG(IS_LINUX)
++  // The UI loop is gone, but profile writers such as history import can still
++  // be running on the thread pool. Withdraw the socket and retain the lock.
++  ChromeProcessSingleton::GetInstance()->StopAcceptingRequests();
++#endif
++
+   // Shutdown the UpgradeDetector here before `ChromeBrowserMainPartsAsh`
+   // disconnects DBus services in its PostDestroyThreads.
+   UpgradeDetector::GetInstance()->Shutdown();
+@@ -2280,7 +2296,7 @@
+ 
+   TranslateService::Shutdown();
+ 
+-#if BUILDFLAG(ENABLE_PROCESS_SINGLETON)
++#if BUILDFLAG(ENABLE_PROCESS_SINGLETON) && !BUILDFLAG(IS_LINUX)
+   ChromeProcessSingleton::GetInstance()->Cleanup();
+ #endif
+ 
+@@ -2364,6 +2380,11 @@
+   // From this point, the BrowserProcess class is no longer alive.
+   browser_process_.reset();
+ 
++#if BUILDFLAG(ENABLE_PROCESS_SINGLETON) && BUILDFLAG(IS_LINUX)
++  // BLOCK_SHUTDOWN tasks have drained. Release the profile before relaunch.
++  ChromeProcessSingleton::GetInstance()->Cleanup();
++#endif
++
+   browser_shutdown::ShutdownPostThreadsStop(restart_mode);
+ 
+ #if !BUILDFLAG(IS_CHROMEOS)
+diff --git a/chrome/browser/chrome_process_singleton.h b/chrome/browser/chrome_process_singleton.h
+--- a/chrome/browser/chrome_process_singleton.h
++++ b/chrome/browser/chrome_process_singleton.h
+@@ -36,6 +36,11 @@
+   // requires the browser threads (UI / IO) to be created. Requests that occur
+   // before calling StartWatching(...) will be blocked and may timeout.
+   void StartWatching();
++
++#if BUILDFLAG(IS_LINUX)
++  // Remove the notification endpoint but retain the profile lock until Cleanup.
++  void StopAcceptingRequests();
++#endif
+ 
+   // Clear any lock state during shutdown.
+   void Cleanup();
+diff --git a/chrome/browser/process_singleton.h b/chrome/browser/process_singleton.h
+--- a/chrome/browser/process_singleton.h
++++ b/chrome/browser/process_singleton.h
+@@ -131,6 +131,11 @@
+ 
+   // Start watching for notifications from other processes.
+   void StartWatching();
++
++#if BUILDFLAG(IS_LINUX)
++  // Remove the notification endpoint but retain the profile lock until Cleanup.
++  void StopAcceptingRequests();
++#endif
+ 
+   // Clear any lock state during shutdown.
+   void Cleanup();
+@@ -219,7 +224,9 @@
+   // display profile in use error dialog (on Linux). If user opted to unlock
+   // profile (on Mac OS X by default), unlink the lock file and return true.
+   // Otherwise return false.
+-  bool KillProcessByLockPath(bool is_connected_to_socket);
++  bool KillProcessByLockPath(bool is_connected_to_socket,
++                             const base::FilePath& owner,
++                             const base::FilePath& cookie);
+ 
+   // Default function to kill a process, overridable by tests.
+   void KillProcess(int pid);
+diff --git a/chrome/browser/chrome_process_singleton.cc b/chrome/browser/chrome_process_singleton.cc
+--- a/chrome/browser/chrome_process_singleton.cc
++++ b/chrome/browser/chrome_process_singleton.cc
+@@ -47,6 +47,14 @@
+ void ChromeProcessSingleton::StartWatching() {
+   process_singleton_.StartWatching();
+ }
++
++#if BUILDFLAG(IS_LINUX)
++void ChromeProcessSingleton::StopAcceptingRequests() {
++  if (is_singleton_instance_) {
++    process_singleton_.StopAcceptingRequests();
++  }
++}
++#endif
+ 
+ void ChromeProcessSingleton::Cleanup() {
+   if (is_singleton_instance_) {
+diff --git a/chrome/browser/process_singleton_posix.cc b/chrome/browser/process_singleton_posix.cc
+--- a/chrome/browser/process_singleton_posix.cc
++++ b/chrome/browser/process_singleton_posix.cc
+@@ -138,6 +138,9 @@
+ // Number of retries to notify the browser. 20 retries over 20 seconds = 1 try
+ // per second.
+ const int kRetryAttempts = 20;
++#if BUILDFLAG(IS_LINUX)
++constexpr auto kShutdownTimeout = base::Minutes(1);
++#endif
+ constexpr std::string_view kStartToken = "START";
+ constexpr std::string_view kACKToken = "ACK";
+ constexpr std::string_view kShutdownToken = "SHUTDOWN";
+@@ -798,7 +801,16 @@
+ 
+   ScopedSocket socket;
+   int pid = 0;
+-  for (int retries = 0; retries <= retry_attempts; ++retries) {
++  base::FilePath owner;
++  base::FilePath cookie;
++#if BUILDFLAG(IS_LINUX)
++  const auto shutdown_deadline = base::TimeTicks::Now() + kShutdownTimeout;
++#endif
++  for (int retries = 0;;) {
++#if BUILDFLAG(IS_LINUX)
++    owner = ReadLink(lock_path_);
++    cookie = ReadLink(cookie_path_);
++#endif
+     // Try to connect to the socket.
+     if (ConnectSocket(&socket, socket_path_, cookie_path_)) {
+ #if BUILDFLAG(IS_MAC)
+@@ -855,9 +867,21 @@
+       return PROCESS_NONE;
+     }
+ 
+-    if (retries == retry_attempts) {
++#if BUILDFLAG(IS_LINUX)
++    // An owner that has withdrawn its socket can still be draining writes.
++    // Give it a separate deadline, then leave the busy profile untouched.
++    if (!cookie.empty() && !base::IsLink(socket_path_)) {
++      if (base::TimeTicks::Now() >= shutdown_deadline) {
++        return PROFILE_IN_USE;
++      }
++      base::PlatformThread::Sleep(base::Milliseconds(100));
++      continue;
++    }
++#endif
++    if (retries++ == retry_attempts) {
+       // Retries failed.  Kill the unresponsive chrome process and continue.
+-      if (!kill_unresponsive || !KillProcessByLockPath(false))
++      if (!kill_unresponsive ||
++          !KillProcessByLockPath(false, owner, cookie))
+         return PROFILE_IN_USE;
+       internal::SendRemoteHungProcessTerminateReasonHistogram(
+           NOTIFY_ATTEMPTS_EXCEEDED);
+@@ -898,7 +922,8 @@
+   // Send the message
+   if (!WriteToSocket(socket.fd(), to_send)) {
+     // Try to kill the other process, because it might have been dead.
+-    if (!kill_unresponsive || !KillProcessByLockPath(true))
++    if (!kill_unresponsive ||
++        !KillProcessByLockPath(true, owner, cookie))
+       return PROFILE_IN_USE;
+     internal::SendRemoteHungProcessTerminateReasonHistogram(
+         SOCKET_WRITE_FAILED);
+@@ -915,7 +940,8 @@
+ 
+   // Failed to read ACK, the other process might have been frozen.
+   if (len <= 0) {
+-    if (!kill_unresponsive || !KillProcessByLockPath(true))
++    if (!kill_unresponsive ||
++        !KillProcessByLockPath(true, owner, cookie))
+       return PROFILE_IN_USE;
+     internal::SendRemoteHungProcessTerminateReasonHistogram(SOCKET_READ_FAILED);
+     return PROCESS_NONE;
+@@ -949,41 +975,52 @@
+     int retry_attempts,
+     const base::TimeDelta& timeout) {
+   const base::TimeTicks begin_ticks = base::TimeTicks::Now();
+-  NotifyResult result = NotifyOtherProcessWithTimeout(
+-      command_line, retry_attempts, timeout, true);
+-  if (result != PROCESS_NONE) {
++  for (bool retry = false;; retry = true) {
++#if BUILDFLAG(IS_LINUX)
++    const auto previous_owner = ReadLink(lock_path_);
++#endif
++    NotifyResult result = NotifyOtherProcessWithTimeout(
++        command_line, retry_attempts, timeout, /*kill_unresponsive=*/!retry);
+     if (result == PROCESS_NOTIFIED) {
+       DEPRECATED_UMA_HISTOGRAM_MEDIUM_TIMES(
+           "Chrome.ProcessSingleton.TimeToNotify",
+           base::TimeTicks::Now() - begin_ticks);
+     }
+-    return result;
+-  }
+-
+-  if (Create()) {
+-    DEPRECATED_UMA_HISTOGRAM_MEDIUM_TIMES(
+-        "Chrome.ProcessSingleton.TimeToCreate",
+-        base::TimeTicks::Now() - begin_ticks);
+-    return PROCESS_NONE;
+-  }
+-
+-  // If the Create() failed, try again to notify. (It could be that another
+-  // instance was starting at the same time and managed to grab the lock before
+-  // we did.)
+-  // This time, we don't want to kill anything if we aren't successful, since we
+-  // aren't going to try to take over the lock ourselves.
+-  result = NotifyOtherProcessWithTimeout(
+-      command_line, retry_attempts, timeout, false);
+-
+-  if (result == PROCESS_NOTIFIED) {
+-    DEPRECATED_UMA_HISTOGRAM_MEDIUM_TIMES(
+-        "Chrome.ProcessSingleton.TimeToNotify",
+-        base::TimeTicks::Now() - begin_ticks);
+-  }
+-
+-  if (result != PROCESS_NONE)
+-    return result;
+-
++    if (result != PROCESS_NONE) {
++      return result;
++    }
++
++#if BUILDFLAG(IS_LINUX)
++    // A SHUTDOWN reply can precede lock release. A different launcher can
++    // then win the lock. Notify that owner even if we already retried the
++    // first one, but stop if the same live browser declines the request.
++    const auto owner = ReadLink(lock_path_);
++    if (!owner.empty()) {
++      if ((retry && owner == previous_owner && base::IsLink(socket_path_)) ||
++          base::TimeTicks::Now() - begin_ticks >= kShutdownTimeout) {
++        break;
++      }
++      continue;
++    }
++#else
++    if (retry) {
++      break;
++    }
++#endif
++    if (Create()) {
++      DEPRECATED_UMA_HISTOGRAM_MEDIUM_TIMES(
++          "Chrome.ProcessSingleton.TimeToCreate",
++          base::TimeTicks::Now() - begin_ticks);
++      return PROCESS_NONE;
++    }
++#if BUILDFLAG(IS_LINUX)
++    // Retry a lost race for the lock, never a partially initialized socket.
++    if (socket_dir_.IsValid() || !base::IsLink(lock_path_) ||
++        base::TimeTicks::Now() - begin_ticks >= kShutdownTimeout) {
++      break;
++    }
++#endif
++  }
+   return LOCK_ERROR;
+ }
+ 
+@@ -1102,6 +1139,14 @@
+                                 watcher_, sock_));
+ }
+ 
++#if BUILDFLAG(IS_LINUX)
++void ProcessSingleton::StopAcceptingRequests() {
++  // New processes retry while the owner is alive and the socket is absent.
++  // Keep the cookie until Cleanup so a slow shutdown is distinct from startup.
++  UnlinkPath(socket_path_);
++}
++#endif
++
+ void ProcessSingleton::Cleanup() {
+   UnlinkPath(socket_path_);
+   UnlinkPath(cookie_path_);
+@@ -1120,10 +1165,20 @@
+   return true;
+ }
+ 
+-bool ProcessSingleton::KillProcessByLockPath(bool is_connected_to_socket) {
++bool ProcessSingleton::KillProcessByLockPath(bool is_connected_to_socket,
++                                             const base::FilePath& owner,
++                                             const base::FilePath& cookie) {
+   std::string hostname;
+   int pid;
+   ParseProcessSingletonLock(lock_path_, &hostname, &pid);
++#if BUILDFLAG(IS_LINUX)
++  // A failed exchange may belong to a previous instance. Return to discovery
++  // if the owner has changed or withdrawn its socket while we were waiting.
++  if (owner != ReadLink(lock_path_) || cookie != ReadLink(cookie_path_) ||
++      (!cookie.empty() && !base::IsLink(socket_path_))) {
++    return true;
++  }
++#endif
+ 
+   if (!hostname.empty() && hostname != net::GetHostName() &&
+       !is_connected_to_socket) {

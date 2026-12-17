@@ -1,0 +1,58 @@
+diff --git a/content/browser/devtools/protocol/target_handler.cc b/content/browser/devtools/protocol/target_handler.cc
+--- a/content/browser/devtools/protocol/target_handler.cc
++++ b/content/browser/devtools/protocol/target_handler.cc
+@@ -652,6 +652,10 @@ class TargetHandler::Session : public DevToolsAgentHostClient {
+     return GetRootClient()->MayWriteLocalFiles();
+   }
+ 
++  bool MaySendInputEventsToBrowser() override {
++    return GetRootClient()->MaySendInputEventsToBrowser();
++  }
++
+   bool AllowUnsafeOperations() override {
+     return GetRootClient()->AllowUnsafeOperations();
+   }
+diff --git a/content/browser/devtools/render_frame_devtools_agent_host.cc b/content/browser/devtools/render_frame_devtools_agent_host.cc
+--- a/content/browser/devtools/render_frame_devtools_agent_host.cc
++++ b/content/browser/devtools/render_frame_devtools_agent_host.cc
+@@ -418,7 +418,7 @@ bool RenderFrameDevToolsAgentHost::AttachSession(DevToolsSession* session) {
+       session->CreateAndAddHandler<protocol::EmulationHandler>();
+   session->CreateAndAddHandler<protocol::InputHandler>(
+       session->GetClient()->MayReadLocalFiles(),
+-      session->GetClient()->IsTrusted());
++      session->GetClient()->MaySendInputEventsToBrowser());
+   session->CreateAndAddHandler<protocol::InspectorHandler>();
+   session->CreateAndAddHandler<protocol::IOHandler>(GetIOContext());
+   session->CreateAndAddHandler<protocol::MemoryHandler>();
+diff --git a/content/public/browser/devtools_agent_host_client.cc b/content/public/browser/devtools_agent_host_client.cc
+--- a/content/public/browser/devtools_agent_host_client.cc
++++ b/content/public/browser/devtools_agent_host_client.cc
+@@ -30,6 +30,10 @@ bool DevToolsAgentHostClient::MayWriteLocalFiles() {
+   return true;
+ }
+ 
++bool DevToolsAgentHostClient::MaySendInputEventsToBrowser() {
++  return IsTrusted();
++}
++
+ bool DevToolsAgentHostClient::UsesBinaryProtocol() {
+   return false;
+ }
+diff --git a/content/public/browser/devtools_agent_host_client.h b/content/public/browser/devtools_agent_host_client.h
+--- a/content/public/browser/devtools_agent_host_client.h
++++ b/content/public/browser/devtools_agent_host_client.h
+@@ -53,6 +53,14 @@ class CONTENT_EXPORT DevToolsAgentHostClient {
+   // protocol. Example would be manipulating a deault downloads path.
+   virtual bool MayWriteLocalFiles();
+ 
++  // Executor Browser: returns true if key events the client injects into a
++  // page (Input.dispatchKeyEvent) may reach the browser when the page does not
++  // handle them: browser shortcuts and menu key equivalents, as real keys do.
++  // When false they reach only the page (skip_if_unhandled), as for clients
++  // that are not trusted. Defaults to IsTrusted()
++  // (fix-agent-cdp-keys-page-only.patch).
++  virtual bool MaySendInputEventsToBrowser();
++
+   // Returns true if the client is allowed to perform operations
+   // they may potentially be used to gain privileges, e.g. providing
+   // JS compilation cache entries. This should only be true for clients

@@ -1,0 +1,196 @@
+diff --git a/chrome/browser/ui/browser_web_contents_delegate/BUILD.gn b/chrome/browser/ui/browser_web_contents_delegate/BUILD.gn
+--- a/chrome/browser/ui/browser_web_contents_delegate/BUILD.gn
++++ b/chrome/browser/ui/browser_web_contents_delegate/BUILD.gn
+@@ -22,6 +22,7 @@ if (!is_android) {
+       "//chrome/browser/content_settings:content_settings_factory",
+       "//chrome/browser/custom_handlers",
+       "//chrome/browser/devtools",
++      "//chrome/browser/executor:agent_registry",
+       "//chrome/browser/headless",
+       "//chrome/browser/picture_in_picture",
+       "//chrome/browser/preloading:prefs",
+diff --git a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
+--- a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
++++ b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
+@@ -17,6 +17,7 @@
+ #include "chrome/browser/content_settings/page_specific_content_settings_delegate.h"
+ #include "chrome/browser/custom_handlers/protocol_handler_registry_factory.h"
+ #include "chrome/browser/devtools/devtools_window.h"
++#include "chrome/browser/executor/agent_registry.h"
+ #include "chrome/browser/file_select_helper.h"
+ #include "chrome/browser/headless/headless_mode_util.h"
+ #include "chrome/browser/media/webrtc/media_capture_devices_dispatcher.h"
+@@ -264,6 +265,23 @@ BackgroundContents* CreateBackgroundContents(
+   return contents;
+ }
+ 
++// Executor Browser: tabs, popups and windows opened from an agent-opened tab
++// open as background tabs in the same window, where Navigate() tags them for
++// the agent session. They never take focus or show a window, as in Aside
++// (agents-navigation.patch).
++WindowOpenDisposition LowerAgentDisposition(
++    WindowOpenDisposition disposition) {
++  switch (disposition) {
++    case WindowOpenDisposition::NEW_FOREGROUND_TAB:
++    case WindowOpenDisposition::NEW_POPUP:
++    case WindowOpenDisposition::NEW_WINDOW:
++    case WindowOpenDisposition::NEW_SPLIT_VIEW:
++      return WindowOpenDisposition::NEW_BACKGROUND_TAB;
++    default:
++      return disposition;
++  }
++}
++
+ }  // namespace
+ 
+ BrowserWebContentsDelegate::BrowserWebContentsDelegate(
+@@ -572,7 +590,11 @@ content::WebContents* BrowserWebContentsDelegate::OpenURLFromTab(
+   nav_params.FillNavigateParamsFromOpenURLParams(params);
+   nav_params.source_contents = source;
+   nav_params.tabstrip_add_types = AddTabTypes::ADD_NONE;
+-  if (params.user_gesture) {
++  const bool from_agent_tab = executor::IsAgentOpenedContents(source);
++  if (from_agent_tab) {
++    nav_params.disposition = LowerAgentDisposition(nav_params.disposition);
++  }
++  if (params.user_gesture && !from_agent_tab) {
+     nav_params.window_action = NavigateParams::WindowAction::kShowWindow;
+   }
+   bool is_popup =
+@@ -708,6 +730,11 @@ content::WebContents* BrowserWebContentsDelegate::AddNewContents(
+   // Allow fullscreen-within-tab openers to open popups normally.
+   NavigateParams::WindowAction window_action =
+       NavigateParams::WindowAction::kShowWindow;
++  // Executor Browser: see LowerAgentDisposition().
++  if (executor::IsAgentOpenedContents(source)) {
++    disposition = LowerAgentDisposition(disposition);
++    window_action = NavigateParams::WindowAction::kNoAction;
++  }
+   if (disposition == WindowOpenDisposition::NEW_POPUP &&
+       fullscreen_controller->GetFullscreenState(source).target_mode ==
+           content::FullscreenMode::kContent) {
+@@ -749,6 +776,12 @@ void BrowserWebContentsDelegate::ActivateContents(
+   if (index == TabStripModel::kNoTab) {
+     return;
+   }
++  // Executor Browser: an agent-opened tab never takes focus, so window.focus()
++  // and dialogs in it do not switch the person's tab or window. The person
++  // selects agent tabs from the Agents section.
++  if (executor::IsAgentOpenedContents(contents)) {
++    return;
++  }
+   browser_->GetTabStripModel()->ActivateTabAt(index);
+   window_->Activate();
+ }
+diff --git a/chrome/browser/ui/navigator/BUILD.gn b/chrome/browser/ui/navigator/BUILD.gn
+--- a/chrome/browser/ui/navigator/BUILD.gn
++++ b/chrome/browser/ui/navigator/BUILD.gn
+@@ -47,6 +47,7 @@ source_set("impl") {
+     "//chrome/browser:browser_about_handler",
+     "//chrome/browser:browser_public_dependencies",
+     "//chrome/browser:primitives",
++    "//chrome/browser/executor:agent_registry",
+     "//chrome/browser/picture_in_picture",
+     "//chrome/browser/prefs",
+     "//chrome/browser/profiles:profile",
+diff --git a/chrome/browser/ui/navigator/browser_navigator.cc b/chrome/browser/ui/navigator/browser_navigator.cc
+--- a/chrome/browser/ui/navigator/browser_navigator.cc
++++ b/chrome/browser/ui/navigator/browser_navigator.cc
+@@ -22,6 +22,7 @@
+ #include "chrome/browser/apps/app_service/web_contents_app_id_utils.h"
+ #include "chrome/browser/apps/link_capturing/link_capturing_tab_data.h"
+ #include "chrome/browser/browser_about_handler.h"
++#include "chrome/browser/executor/agent_registry.h"
+ #include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
+ #include "chrome/browser/platform_util.h"
+ #include "chrome/browser/prefs/incognito_mode_prefs.h"
+@@ -706,6 +707,13 @@ base::WeakPtr<content::NavigationHandle> NavigateImpl(
+     }
+   }
+ 
++  // Executor Browser: only a tab that is really the source (a link, popup or
++  // window.open from that page) hands the new tab to its agent session. The
++  // active tab filled in below is not: a new tab, a bookmark or an omnibox
++  // match opened while the person looks at an agent tab is the person's
++  // (agents-navigation.patch).
++  const bool source_contents_given = params->source_contents != nullptr;
++
+   // If no source WebContents was specified, we use the selected one from the
+   // target browser. This must happen before GetBrowserAndTabForDisposition()
+   // has a chance to replace |params->browser| with another one, but after the
+@@ -972,7 +980,21 @@ base::WeakPtr<content::NavigationHandle> NavigateImpl(
+                                      params->transition, params->window_action,
+                                      user_initiated);
+   } else if (singleton_index == -1) {
+-    if (source_browser != params->browser) {
++    // Executor Browser: a tab opened from an agent-opened tab (a popup or a
++    // link) joins that agent session before it is inserted, so it never shows
++    // in the person's Tabs list. Like Executor.createTab, it is appended in
++    // the background, outside any group (agents-navigation.patch).
++    const bool is_agent_tab =
++        tab_to_insert && source_contents_given && params->source_contents &&
++        executor::AgentRegistry::Get().AdoptTabOpenedFrom(
++            tab_to_insert.get(),
++            tabs::TabInterface::MaybeGetFromContents(params->source_contents));
++    if (is_agent_tab) {
++      params->tabstrip_add_types &=
++          ~(AddTabTypes::ADD_ACTIVE | AddTabTypes::ADD_PINNED);
++    }
++
++    if (source_browser != params->browser || is_agent_tab) {
+       params->tabstrip_index = params->browser->GetTabStripModel()->count();
+     }
+ 
+@@ -985,14 +1007,17 @@ base::WeakPtr<content::NavigationHandle> NavigateImpl(
+     // Maybe notify that an open operation has been done from a gesture.
+     // TODO(crbug.com/40719979): preferably pipe this information through the
+     // TabStripModel instead. See bug for deeper discussion.
+-    if (params->user_gesture && source_browser == params->browser) {
++    if (params->user_gesture && source_browser == params->browser &&
++        !is_agent_tab) {
+       BrowserWindow::FromBrowser(params->browser)
+           ->LinkOpeningFromGesture(params->disposition);
+     }
+ 
+     DCHECK(tab_to_insert);
+-    std::optional<tab_groups::TabGroupId> group = params->group;
+-    if (!(params->tabstrip_add_types & AddTabTypes::ADD_PINNED)) {
++    std::optional<tab_groups::TabGroupId> group =
++        is_agent_tab ? std::nullopt : params->group;
++    if (!is_agent_tab &&
++        !(params->tabstrip_add_types & AddTabTypes::ADD_PINNED)) {
+       if (!group.has_value()) {
+         group = params->browser->GetTabStripModel()->GetFocusedGroup();
+       }
+diff --git a/chrome/browser/ui/webui/tab_search/BUILD.gn b/chrome/browser/ui/webui/tab_search/BUILD.gn
+--- a/chrome/browser/ui/webui/tab_search/BUILD.gn
++++ b/chrome/browser/ui/webui/tab_search/BUILD.gn
+@@ -43,6 +43,7 @@ source_set("tab_search") {
+     "//base",
+     "//base:i18n",
+     "//chrome/app:command_ids",
++    "//chrome/browser/executor:agent_registry",
+     "//chrome/browser/favicon",
+     "//chrome/browser/glic/resources:grit",
+     "//chrome/browser/profiles:profile",
+diff --git a/chrome/browser/ui/webui/tab_search/tab_search_page_handler.cc b/chrome/browser/ui/webui/tab_search/tab_search_page_handler.cc
+--- a/chrome/browser/ui/webui/tab_search/tab_search_page_handler.cc
++++ b/chrome/browser/ui/webui/tab_search/tab_search_page_handler.cc
+@@ -21,6 +21,7 @@
+ #include "base/time/time.h"
+ #include "base/timer/timer.h"
+ #include "base/trace_event/trace_event.h"
++#include "chrome/browser/executor/agent_registry.h"
+ #include "chrome/browser/favicon/favicon_utils.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/sessions/tab_restore_service_factory.h"
+@@ -377,6 +378,9 @@ void TabSearchPageHandler::SwitchToTab(
+   const auto result =
+       service->ActivateTab(tabs_api::NodeId::FromTabHandle(tab->GetHandle()));
+   DCHECK(result.has_value());
++  // Executor Browser: the activation carries no user gesture, so clear "look
++  // at this tab" here (agents-navigation.patch).
++  executor::AgentRegistry::Get().OnUserSelectedTab(tab);
+ 
+   // Tab search shows tabs from other windows in the profile. So if a user
+   // selects a tab in another window, we need to manually activate it so

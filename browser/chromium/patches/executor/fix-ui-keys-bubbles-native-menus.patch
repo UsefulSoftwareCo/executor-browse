@@ -1,0 +1,57 @@
+diff --git a/chrome/browser/ui/views/executor/ui_input_injector.mm b/chrome/browser/ui/views/executor/ui_input_injector.mm
+--- a/chrome/browser/ui/views/executor/ui_input_injector.mm
++++ b/chrome/browser/ui/views/executor/ui_input_injector.mm
+@@ -310,6 +310,10 @@ HitResult ClickAt(const Target& target, const ClickRequest& request) {
+ // view, else the window itself. When the window is not key its focus is
+ // cleared (NativeWidgetMac::OnWindowKeyStatusChanged) until something calls
+ // RequestFocus, such as Meta+L or a click on a field.
++//
++// A bubble or dialog the agent opened is shown inactive, so it never gets
++// focus, but a person who opened it would be typing into it (Escape closes
++// it, Tab moves through it). Such a widget takes the keys before the window.
+ views::Widget* KeyTargetFor(const WidgetGroup& group) {
+   for (views::Widget* widget : group.widgets) {
+     if (widget->IsVisible() && widget->GetFocusManager() &&
+@@ -317,6 +321,14 @@ views::Widget* KeyTargetFor(const WidgetGroup& group) {
+       return widget;
+     }
+   }
++  for (views::Widget* widget : group.widgets) {
++    const std::string type = GetWidgetType(widget);
++    if (widget != group.root.get() && widget->IsVisible() &&
++        widget->CanActivate() && widget->GetFocusManager() &&
++        (type == "bubble" || (type == "window" && widget->IsModal()))) {
++      return widget;
++    }
++  }
+   return group.root;
+ }
+ 
+@@ -453,6 +465,27 @@ KeyOutcome PressChord(const WidgetGroup& group, const std::string& key) {
+     return outcome;
+   }
+ 
++  // An open native menu (a <select> popup, a context menu) runs its own
++  // tracking loop that injected keys cannot reach: Escape closes it, other
++  // keys are refused with the refs that work.
++  for (const NativeMenu& menu : GetOpenNativeMenus()) {
++    if (!menu.drawn ||
++        (menu.window_id && *menu.window_id != group.window_id)) {
++      continue;
++    }
++    if (chord->key_code == ui::VKEY_ESCAPE && !chord->flags) {
++      CancelNativeMenus();
++      outcome.handled_by = "nativeMenu";
++      return outcome;
++    }
++    outcome.hint = base::StrCat(
++        {"Native menu ", menu.ref,
++         " is open and keys cannot move its highlight; choose an item with "
++         "ui.click('",
++         menu.ref, ".<index>') or close it with Escape or ui.cancelMenus()"});
++    return outcome;
++  }
++
+   views::Widget* widget = KeyTargetFor(group);
+   // Accelerators need a visible widget (View::CanHandleAccelerators), and a
+   // minimized window is not visible.

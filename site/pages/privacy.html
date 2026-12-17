@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <!-- METADATA -->
+    <style>
+      /* SITE */
+      main {
+        max-width: 720px;
+        margin-bottom: 64px;
+        font-size: 17px;
+        line-height: 1.65;
+        color: #244466;
+      }
+      h1, h2, strong {
+        color: #102644;
+      }
+      h1 {
+        font-size: clamp(44px, 6.2vw, 76px);
+      }
+      .lead {
+        font-size: 16px;
+      }
+      p + p, li + li {
+        margin-top: .8em;
+      }
+      h2 {
+        margin: 1.5em 0 .45em;
+        font-size: clamp(24px, 3vw, 30px);
+        line-height: 1.2;
+        letter-spacing: -.035em;
+      }
+      main a {
+        text-decoration: underline;
+        text-underline-offset: 3px;
+      }
+      aside.glass {
+        background: #ffffffa6;
+        padding: 20px 24px;
+        border-radius: 20px;
+        margin-top: 24px;
+      }
+      @media (max-width: 700px) {
+        main {
+          padding-inline: 8px;
+          font-size: 16px;
+        }
+        ul {
+          padding-left: 20px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <!-- HEADER -->
+    <main>
+      <div class="hero">
+        <h1>Squishy <em>Privacy Policy</em></h1>
+        <p class="lead">Useful Software Company · Updated <time datetime="2026-12-16">December 16, 2026</time></p>
+      </div>
+      <p>
+        Squishy lets you continue browsing across your own devices and give an agent access to a browser you
+        choose. This policy covers Squishy Browser, Squishy for Chrome, the local <code>sq</code> companion
+        and Squishy Headless. You can use a separate headless profile without syncing your everyday browser.
+      </p>
+      <aside class="glass">
+        <strong>A synced session can sign someone in as you.</strong> A paired device or authorized agent may
+        be able to read private messages, use your accounts and make changes. Only share with devices and
+        agents you trust, and only where the site and your organization allow it.
+      </aside>
+      <h2>What you choose to share</h2>
+      <p>
+        The unified extension starts with sync off. Before it reads or transfers browsing data, you link the
+        local companion, choose an Identity and select <strong>Enable Sync</strong>. Choose
+        <strong>Decline</strong> to leave it off. Use a separate Chrome profile for each Identity. Switching
+        the binding can send that profile’s current data to another Identity. In Squishy Browser, check the
+        Identity assigned to each Space before pairing. Earlier experimental builds may lack these controls.
+        Do not load them into a personal profile.
+      </p>
+      <p>
+        Once enabled, the extension uses broad site permissions to capture and restore sessions across
+        eligible sites, including sites that you open later. Updates can happen automatically in the
+        background and after devices reconnect. Depending on your client and settings, Squishy processes the
+        following data.
+      </p>
+      <ul>
+        <li>
+          <strong>Cookies and site storage.</strong> Authentication cookies, localStorage, IndexedDB databases
+          and origin-private files (OPFS) let sites resume a session. They may contain identifiers, account
+          tokens, saved documents, private communications and cryptographic material.
+        </li>
+        <li>
+          <strong>Tabs, bookmarks and history.</strong> URLs, page titles, tab identifiers, bookmark folders,
+          visit times and changes help you find pages and keep browsing records up to date.
+        </li>
+        <li>
+          <strong>Device and Identity metadata.</strong> Device names, browser and peer IDs, public keys,
+          Space names and settings, Identity IDs, pairing grants, change records and access permissions route
+          updates and help recover conflicts.
+        </li>
+        <li>
+          <strong>Agent activity.</strong> When you grant access, your agent can request page content,
+          screenshots and network responses and interact with sites. Commands, inputs and results pass between
+          the agent and the selected browser through the companion.
+        </li>
+      </ul>
+      <h2>Where the data goes</h2>
+      <p>
+        The unified companion runs locally and uses an authenticated loopback connection. It encrypts
+        sensitive sync data at rest with a separate key for each Identity. Device keys, browser
+        profiles, temporary files, backups and data that sites store directly have their own protections.
+        Protect your device, operating system account and backups.
+      </p>
+      <p>
+        Pairing authorizes other devices, including a server you operate, to receive selected Identities. A
+        peer can pass earlier changes on to other authorized peers even while the original device is offline.
+        Squishy has no central cloud store for your browsing data. Peer connections use end-to-end encryption
+        through iroh. When a direct connection is unavailable, iroh relays forward encrypted traffic. Network
+        services can see connection metadata such as IP addresses, peer identifiers, timing and traffic
+        volume.
+      </p>
+      <p>
+        Websites receive normal browser requests. Your chosen agent or its provider may receive and retain
+        results under its own policies. Anyone with administrative access to a paired server may be able to
+        access its browser data. Download and update hosts can receive request details including your IP
+        address and the requested file.
+      </p>
+      <h2>Pause, revoke or delete</h2>
+      <ul>
+        <li>
+          <strong>Pause sync</strong> in the extension to stop incoming and outgoing sync for that profile.
+          Use per-site exclusions in Settings to keep selected sites out of future sync. Check each device
+          separately. Pausing a profile leaves other peers and agent permissions active.
+        </li>
+        <li>
+          <strong>Revoke devices and agent tokens</strong> separately. Review other pairings for routes to the
+          same device. Revocation stops future access through that grant. It cannot erase existing copies on
+          peers, in backups or with an agent. For a lost device, also invalidate sessions at the affected
+          sites and rotate exposed credentials.
+        </li>
+        <li>
+          <strong>Remove stored copies.</strong> Local sync records, recovery versions and browser data can
+          persist until you clear them. Removing the extension or stopping the service leaves companion and
+          peer data in place. Disconnect affected devices, delete the relevant Identity on each device, clear
+          browser profiles and site data, and remove any backups you control. Deletion can be permanent. An
+          offline copy can reintroduce data if you share it again.
+        </li>
+      </ul>
+      <h2>Chrome Web Store Limited Use</h2>
+      <p>
+        Squishy’s use and transfer of information received from Google APIs will adhere to the
+        <a href="https://developer.chrome.com/docs/webstore/program-policies/limited-use"
+          >Chrome Web Store User Data Policy, including the Limited Use requirements</a
+        >. We use extension data only to provide or improve the browsing, sync and agent features described
+        here. We do not sell it, use it for advertising or credit decisions, or use it to train general AI
+        models.
+      </p>
+      <h2>Contact</h2>
+      <p>
+        For privacy questions or help removing data, contact Useful Software Company at
+        <a href="mailto:rhys@executor.sh">rhys@executor.sh</a>. Please leave out cookies, tokens, pairing
+        tickets and private browsing data.
+      </p>
+    </main>
+    <!-- FOOTER -->
+  </body>
+</html>

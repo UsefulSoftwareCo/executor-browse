@@ -1,0 +1,77 @@
+diff --git a/chrome/browser/ui/views/executor/executor_handler.cc b/chrome/browser/ui/views/executor/executor_handler.cc
+--- a/chrome/browser/ui/views/executor/executor_handler.cc
++++ b/chrome/browser/ui/views/executor/executor_handler.cc
+@@ -5,6 +5,7 @@
+ #include "chrome/browser/ui/views/executor/executor_handler.h"
+ 
+ #include <iterator>
++#include <map>
+ #include <string_view>
+ #include <utility>
+ #include <vector>
+@@ -17,8 +18,10 @@
+ #include "base/strings/utf_string_conversions.h"
+ #include "base/task/sequenced_task_runner.h"
+ #include "base/types/expected.h"
++#include "chrome/app/chrome_command_ids.h"
+ #include "chrome/browser/executor/agent_server_info.h"
+ #include "chrome/browser/executor/virtual_context_menu.h"
++#include "chrome/browser/global_keyboard_shortcuts_mac.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/browser_commands.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+@@ -485,6 +488,15 @@ Response ExecutorHandler::ListCommands(
+   BrowserWindowInterface* browser = group->browser;
+   BrowserView* browser_view = BrowserView::GetBrowserViewForBrowser(browser);
+ 
++  // Menu bar labels, for the idc entries too.
++  const std::vector<NativeMenuItem> main_menu = GetMainMenuCommands();
++  std::map<int, std::string> labels;
++  for (const NativeMenuItem& item : main_menu) {
++    if (item.command_id && !item.label.empty()) {
++      labels.try_emplace(*item.command_id, item.label);
++    }
++  }
++
+   *out_commands =
+       std::make_unique<protocol::Array<protocol::Executor::Command>>();
+   for (const CommandName& entry : GetCommandNames()) {
+@@ -498,21 +510,34 @@ Response ExecutorHandler::ListCommands(
+     if (browser_view && browser_view->GetAccelerator(entry.id, &accelerator)) {
+       command->SetAccelerator(AcceleratorToKeyString(accelerator));
+     }
++    if (auto label = labels.find(entry.id); label != labels.end()) {
++      command->SetLabel(label->second);
++    }
+     (*out_commands)->push_back(std::move(command));
+   }
+ 
+   // The menu bar has labels and the user's App Shortcuts remaps, and a few
+   // items that are not browser commands of this window.
+-  for (const NativeMenuItem& item : GetMainMenuCommands()) {
++  for (const NativeMenuItem& item : main_menu) {
+     const int id = item.command_id.value_or(0);
+     std::optional<std::string_view> name = CommandNameForId(id);
++    // AppKit validates the menu bar against the key window, which is often
++    // not this one (or not ours): report this window's own command state.
++    const bool enabled = id > 0 && chrome::SupportsCommand(browser, id)
++                             ? chrome::IsCommandEnabled(browser, id)
++                             : item.enabled;
+     std::unique_ptr<protocol::Executor::Command> command = BuildCommand(
+-        name ? *name : std::string_view(item.label), id, item.enabled,
+-        "mainMenu");
++        name ? *name : std::string_view(item.label), id, enabled, "mainMenu");
+     if (!item.label.empty()) {
+       command->SetLabel(item.label);
+     }
+-    if (!item.accelerator.empty()) {
++    // Close Tab and Close Window trade key equivalents while no browser
++    // window is key; report them as when this window is.
++    ui::Accelerator close;
++    if ((id == IDC_CLOSE_TAB || id == IDC_CLOSE_WINDOW) &&
++        GetDefaultMacAcceleratorForCommandId(id, &close)) {
++      command->SetAccelerator(AcceleratorToKeyString(close));
++    } else if (!item.accelerator.empty()) {
+       command->SetAccelerator(item.accelerator);
+     }
+     (*out_commands)->push_back(std::move(command));

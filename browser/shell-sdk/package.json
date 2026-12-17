@@ -1,0 +1,21 @@
+{
+  "name": "@squishy/shell-sdk",
+  "version": "0.1.0",
+  "description": "Zero-dependency client for building your own Squishy Browser UI over window.__malleableShell.",
+  "files": [
+    "src"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.ts",
+    "./protocol": "./src/protocol.ts",
+    "./preview": "./src/preview.ts",
+    "./layout": "./src/layout.ts",
+    "./fallback": "./src/fallback.ts"
+  },
+  "dependencies": {},
+  "scripts": {
+    "test": "vitest run --root ../.. browser/shell-sdk/"
+  }
+}

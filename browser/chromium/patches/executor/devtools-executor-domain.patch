@@ -1,0 +1,480 @@
+diff --git a/chrome/browser/devtools/BUILD.gn b/chrome/browser/devtools/BUILD.gn
+--- a/chrome/browser/devtools/BUILD.gn
++++ b/chrome/browser/devtools/BUILD.gn
+@@ -19,6 +19,8 @@ _protocol_generated = [
+   "protocol/protocol.h",
+   "protocol/browser.cc",
+   "protocol/browser.h",
++  "protocol/executor.cc",
++  "protocol/executor.h",
+   "protocol/target.cc",
+   "protocol/target.h",
+ ]
+@@ -80,12 +82,23 @@ action("concatenate_protocols") {
+     args += [ rebase_path("cros_protocol.pdl", root_build_dir) ]
+   }
+ 
++  # Executor Browser's private domain. It is the last input, so its version
++  # (kept equal to Blink's) is the protocol version.
++  inputs += [ "executor_protocol.pdl" ]
++  args += [ rebase_path("executor_protocol.pdl", root_build_dir) ]
++
+   args += [ rebase_path(output_file, root_build_dir) ]
+ }
+ 
+ inspector_protocol_generate("protocol_generated_sources") {
+   inspector_protocol_dir = _inspector_protocol
+-  visibility = [ ":*" ]  # Only targets in this file can depend on this.
++  visibility = [
++    ":*",
++
++    # Executor Browser: the `Executor` domain handler lives with the views
++    # code, which //chrome/browser/devtools cannot depend on.
++    "//chrome/browser/ui/views/executor:*",
++  ]
+   deps = [ ":concatenate_protocols" ]
+   out_dir = target_gen_dir
+   config_file = "inspector_protocol_config.json"
+@@ -298,6 +311,7 @@ static_library("devtools") {
+       "//chrome:resources",
+       "//chrome:strings",
+       "//chrome/app/theme:theme_resources",
++      "//chrome/browser/executor:api",
+       "//chrome/browser/infobars",
+       "//chrome/browser/media/router:media_router_feature",
+       "//chrome/browser/ui:tab_modal_confirm_dialog",
+diff --git a/chrome/browser/devtools/chrome_devtools_session.cc b/chrome/browser/devtools/chrome_devtools_session.cc
+--- a/chrome/browser/devtools/chrome_devtools_session.cc
++++ b/chrome/browser/devtools/chrome_devtools_session.cc
+@@ -26,6 +26,8 @@
+ #include "chrome/browser/devtools/protocol/system_info_handler.h"
+ #include "chrome/browser/devtools/protocol/target_handler.h"
+ #include "chrome/browser/devtools/protocol/webmcp_handler.h"
++#include "chrome/browser/executor/executor_domain_factory.h"
++#include "chrome/browser/executor/private_cdp_client.h"
+ #include "chrome/common/chrome_switches.h"
+ #include "content/public/browser/devtools_agent_host.h"
+ #include "content/public/browser/devtools_agent_host_client.h"
+@@ -142,6 +144,20 @@ ChromeDevToolsSession::ChromeDevToolsSession(
+           std::make_unique<PWAHandler>(dispatcher(), agent_host->GetId());
+     }
+   }
++
++  // Executor Browser: the private `Executor` domain is available only on the
++  // browser target, to a trusted client that is either the agent server's
++  // private CDP channel (by identity, so its child sessions and
++  // Target.exposeDevToolsProtocol connectors do not inherit it) or a
++  // --remote-debugging-pipe launcher (AllowUnsafeOperations, used by tests).
++  // Every other client gets -32601 for `Executor.*`.
++  content::DevToolsAgentHostClient* client = channel->GetClient();
++  if (agent_host->GetType() == content::DevToolsAgentHost::kTypeBrowser &&
++      client->IsTrusted() &&
++      (executor::IsPrivateCdpClient(client) ||
++       client->AllowUnsafeOperations())) {
++    executor_handler_ = executor::CreateDomainHandler(dispatcher(), client);
++  }
+ #if BUILDFLAG(IS_CHROMEOS)
+   window_manager_handler_ =
+       std::make_unique<WindowManagerHandler>(dispatcher());
+diff --git a/chrome/browser/devtools/chrome_devtools_session.h b/chrome/browser/devtools/chrome_devtools_session.h
+--- a/chrome/browser/devtools/chrome_devtools_session.h
++++ b/chrome/browser/devtools/chrome_devtools_session.h
+@@ -14,6 +14,10 @@ namespace content {
+ class DevToolsAgentHostClientChannel;
+ }  // namespace content
+ 
++namespace executor {
++class DomainHandler;
++}  // namespace executor
++
+ class AdsHandler;
+ class AutofillHandler;
+ class EmulationHandler;
+@@ -58,6 +62,9 @@ class ChromeDevToolsSession : public ChromeDevToolsSessionBase {
+ #if BUILDFLAG(IS_CHROMEOS)
+   std::unique_ptr<WindowManagerHandler> window_manager_handler_;
+ #endif
++  // Executor Browser's private `Executor` domain; see the gate in the
++  // constructor.
++  std::unique_ptr<executor::DomainHandler> executor_handler_;
+ };
+ 
+ #endif  // CHROME_BROWSER_DEVTOOLS_CHROME_DEVTOOLS_SESSION_H_
+diff --git a/chrome/browser/devtools/executor_protocol.pdl b/chrome/browser/devtools/executor_protocol.pdl
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/devtools/executor_protocol.pdl
+@@ -0,0 +1,359 @@
++# Copyright 2026 The Executor Browser Authors
++# Use of this source code is governed by the MIT license that can be
++# found in the LICENSE file.
++#
++# Concatenated after Blink's protocol (see BUILD.gn concatenate_protocols).
++# It is the last input, so its version becomes the protocol version: keep
++# it equal to Blink's.
++
++version
++  major 1
++  minor 3
++
++# Executor Browser private domain. Only on browser-target sessions of the
++# private CDP channel, or of a --remote-debugging-pipe launcher (tests).
++experimental domain Executor
++  depends on Target
++  depends on Browser
++
++  # ======================= shared types =======================
++  # Same number as Browser.getWindowForTarget's windowId (SessionID).
++  type WindowId extends integer
++  # b<windowId> browser window | w<widgetId> widget | v<axUniqueId> view |
++  # m<serial>[.i]* open native menu (item path) | mm[.i]* main menu bar.
++  type Ref extends string
++
++  # Screen coordinates in DIP.
++  type Rect extends object
++    properties
++      number x
++      number y
++      number width
++      number height
++
++  type MouseButton extends string
++    enum
++      none
++      left
++      middle
++      right
++
++  type HitResult extends object
++    properties
++      enum kind
++        view
++        webContent
++        nativeMenuItem
++        caption
++        blockedByModal
++        obscured
++        noTarget
++        refused
++      # False when kind != view/nativeMenuItem: nothing was sent.
++      boolean dispatched
++      optional Ref ref
++      # kind == webContent: the page target to drive with Input.* / Playwright.
++      optional Target.TargetID targetId
++      optional string message
++      # The action entered a nested loop that had not returned when we replied.
++      optional boolean nestedLoop
++
++  # ======================= M1: windows and UI tree =======================
++  type Window extends object
++    properties
++      WindowId windowId
++      Ref ref
++      enum kind
++        normal
++        popup
++        app
++        devtools
++        other
++      string profileDir
++      optional Browser.BrowserContextID browserContextId
++      Rect bounds
++      number deviceScaleFactor
++      boolean visible
++      boolean minimized
++      boolean fullscreen
++      # Key window of the active app.
++      boolean key
++      # Last-activated browser window; CDP's default context follows it.
++      boolean lastActive
++      optional string title
++
++  type ViewNode extends object
++    properties
++      Ref ref
++      string className
++      # kElementIdentifierKey name, e.g. kNewTabButtonElementId.
++      optional string elementId
++      # ax::mojom::Role as string.
++      optional string role
++      optional string name
++      optional string value
++      optional string description
++      # Label/LabelButton/Textfield "Text" metadata property.
++      optional string text
++      optional string placeholder
++      Rect bounds
++      boolean visible
++      boolean drawn
++      boolean enabled
++      optional boolean focused
++      optional boolean checked
++      optional boolean expanded
++      # views::WebView: page target of its contents.
++      optional Target.TargetID targetId
++      optional array of ViewNode children
++
++  type WidgetNode extends object
++    properties
++      Ref ref
++      string className
++      enum widgetType
++        window
++        panel
++        windowFrameless
++        control
++        popup
++        menu
++        tooltip
++        bubble
++        dragImage
++      Rect bounds
++      boolean visible
++      boolean active
++      optional boolean modal
++      ViewNode root
++      optional array of WidgetNode children
++
++  type MenuItem extends object
++    properties
++      Ref ref
++      string label
++      boolean enabled
++      optional boolean checked
++      optional boolean separator
++      optional integer commandId
++      optional string accelerator
++      optional array of MenuItem children
++
++  # AppKit surfaces outside the views tree.
++  type NativeSurface extends object
++    properties
++      Ref ref
++      enum kind
++        contextMenu
++        popupMenu
++        alert
++        openPanel
++        savePanel
++        popover
++        printPanel
++        other
++      optional string title
++      optional Rect bounds
++      boolean modal
++      optional array of MenuItem items
++
++  type WindowTree extends object
++    properties
++      Window window
++      array of WidgetNode widgets
++      array of NativeSurface nativeSurfaces
++
++  type KeyResult extends object
++    properties
++      string key
++      enum handledBy
++        priorityAccelerator
++        menu
++        focusedView
++        accelerator
++        keyEquivalent
++        none
++      optional string hint
++
++  type Command extends object
++    properties
++      # "IDC_NEW_TAB"
++      string name
++      integer id
++      boolean enabled
++      optional string label
++      optional string accelerator
++      enum source
++        idc
++        mainMenu
++
++  # ============ M1 tab model; agent fields are filled from M2 ============
++  type AgentTabKind extends string
++    enum
++      opened
++      borrowed
++
++  type AgentTabInfo extends object
++    properties
++      string sessionId
++      AgentTabKind kind
++      boolean attention
++      optional string attentionNote
++
++  type Tab extends object
++    properties
++      # Page target (main-frame host). Same id Target.* and Playwright use.
++      Target.TargetID targetId
++      # Tab target: stable across frame-tree changes.
++      Target.TargetID tabTargetId
++      integer index
++      string title
++      string url
++      boolean active
++      boolean pinned
++      optional string groupId
++      optional string splitId
++      boolean muted
++      boolean audible
++      boolean discarded
++      boolean loading
++      optional AgentTabInfo agent
++
++  type TabGroup extends object
++    properties
++      string groupId
++      string title
++      string color
++      boolean collapsed
++
++  type TabWindow extends object
++    properties
++      WindowId windowId
++      string profileDir
++      optional Browser.BrowserContextID browserContextId
++      boolean lastActive
++      integer activeIndex
++      boolean verticalTabs
++      array of Tab tabs
++      array of TabGroup groups
++
++  # ======================= commands =======================
++  # M1. Feature probe; stock browsers answer -32601.
++  command getInfo
++    returns
++      string protocolVersion
++      array of string features
++
++  # M1. Events are sent only between enable and disable.
++  command enable
++  command disable
++
++  # M1
++  command getWindows
++    returns
++      array of Window windows
++
++  # M1. Omit windowId for every window.
++  command getViewTree
++    parameters
++      optional WindowId windowId
++      optional boolean showHidden
++    returns
++      array of WindowTree trees
++
++  # M1. Async. windowId: the stitched window. ref: one widget, or a view
++  # cropped from its widget.
++  command screenshot
++    parameters
++      optional WindowId windowId
++      optional Ref ref
++      optional enum scale
++        device
++        dip
++    returns
++      binary data
++      Rect bounds
++      number scale
++      array of Ref composed
++      # Visible surfaces not in the pixels (NSMenu, NSAlert, traffic lights).
++      array of Ref uncaptured
++
++  # M1. Async. Window-relative DIP coordinates.
++  command dispatchMouseEvent
++    parameters
++      WindowId windowId
++      enum type
++        mouseMoved
++        mousePressed
++        mouseReleased
++        mouseDragged
++        mouseWheel
++        mouseExited
++      number x
++      number y
++      optional MouseButton button
++      # CDP Input bitmask: Alt=1, Ctrl=2, Meta=4, Shift=8.
++      optional integer modifiers
++      optional integer clickCount
++      optional number deltaX
++      optional number deltaY
++    returns
++      HitResult hit
++
++  # M1. Async. ref, or windowId+x+y. Hover-move first by default.
++  command click
++    parameters
++      optional Ref ref
++      optional WindowId windowId
++      optional number x
++      optional number y
++      optional MouseButton button
++      optional integer clickCount
++      optional integer modifiers
++      optional boolean hover
++    returns
++      HitResult hit
++
++  # M1. Async. Playwright key syntax, one chord per entry ("Meta+T",
++  # "Enter", "Shift+ArrowDown").
++  command pressKeys
++    parameters
++      optional WindowId windowId
++      array of string keys
++    returns
++      array of KeyResult results
++
++  # M1. Async. Into the focused views TextInputClient of the window.
++  command insertText
++    parameters
++      optional WindowId windowId
++      string text
++    returns
++      boolean inserted
++      optional Ref focused
++
++  # M1. Async. IDC_* name.
++  command runCommand
++    parameters
++      optional WindowId windowId
++      string name
++    returns
++      boolean executed
++      optional boolean nestedLoop
++
++  # M1
++  command listCommands
++    parameters
++      optional WindowId windowId
++    returns
++      array of Command commands
++
++  # M1. Close every open native and views menu.
++  command cancelMenus
++
++  # M1 (agent fields filled from M2)
++  command getTabModel
++    parameters
++      optional WindowId windowId
++    returns
++      array of TabWindow windows
+diff --git a/chrome/browser/devtools/inspector_protocol_config.json b/chrome/browser/devtools/inspector_protocol_config.json
+--- a/chrome/browser/devtools/inspector_protocol_config.json
++++ b/chrome/browser/devtools/inspector_protocol_config.json
+@@ -69,6 +69,10 @@
+               "domain": "WebMCP",
+               "include": [ "enable" ],
+               "include_events": []
++            },
++            {
++                "domain": "Executor",
++                "async": [ "screenshot", "click", "dispatchMouseEvent", "pressKeys", "insertText", "runCommand" ]
+             }
+         ]
+     },

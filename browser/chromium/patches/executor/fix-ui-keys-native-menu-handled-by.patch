@@ -1,0 +1,12 @@
+diff --git a/chrome/browser/ui/views/executor/ui_input_injector.mm b/chrome/browser/ui/views/executor/ui_input_injector.mm
+--- a/chrome/browser/ui/views/executor/ui_input_injector.mm
++++ b/chrome/browser/ui/views/executor/ui_input_injector.mm
+@@ -539,7 +539,7 @@ KeyOutcome PressChord(const WidgetGroup& group, const std::string& key) {
+     }
+     if (chord->key_code == ui::VKEY_ESCAPE && !chord->flags) {
+       CancelNativeMenus();
+-      outcome.handled_by = "nativeMenu";
++      outcome.handled_by = "menu";
+       return outcome;
+     }
+     outcome.hint = base::StrCat(

@@ -1,0 +1,141 @@
+diff --git a/chrome/browser/executor/agent_registry.cc b/chrome/browser/executor/agent_registry.cc
+--- a/chrome/browser/executor/agent_registry.cc
++++ b/chrome/browser/executor/agent_registry.cc
+@@ -638,6 +638,17 @@ bool IsAgentOpenedTab(const tabs::TabInterface* tab) {
+   return entry && entry->kind == AgentTabKind::kOpened;
+ }
+ 
++bool IsAgentTabContents(content::WebContents* contents) {
++  const tabs::TabInterface* tab =
++      contents ? tabs::TabInterface::MaybeGetFromContents(contents) : nullptr;
++  return tab && AgentRegistry::Get().FindTab(tab->GetHandle());
++}
++
++bool MayActivateTabDialog(content::WebContents* contents,
++                          bool window_is_active) {
++  return window_is_active || !IsAgentTabContents(contents);
++}
++
+ bool IsAgentOpenedContents(content::WebContents* contents) {
+   return contents &&
+          IsAgentOpenedTab(tabs::TabInterface::MaybeGetFromContents(contents));
+diff --git a/chrome/browser/executor/agent_registry.h b/chrome/browser/executor/agent_registry.h
+--- a/chrome/browser/executor/agent_registry.h
++++ b/chrome/browser/executor/agent_registry.h
+@@ -301,6 +301,14 @@ class AgentRegistry {
+ bool IsAgentOpenedTab(const tabs::TabInterface* tab);
+ // Same, looked up from the tab's WebContents. False for non-tab contents.
+ bool IsAgentOpenedContents(content::WebContents* contents);
++// Whether `contents` is a tab an agent session holds (opened or borrowed).
++bool IsAgentTabContents(content::WebContents* contents);
++// Whether a dialog of `contents` (tab-modal, or a tab dialog that shows its own
++// widget) may activate its window: not for an agent session's tab while
++// `window_is_active` is false, because activating it would raise the window
++// and activate the app over whatever the person is doing.
++bool MayActivateTabDialog(content::WebContents* contents,
++                          bool window_is_active);
+ 
+ }  // namespace executor
+ 
+diff --git a/chrome/browser/ui/views/frame/tab_modal_dialog_host.cc b/chrome/browser/ui/views/frame/tab_modal_dialog_host.cc
+--- a/chrome/browser/ui/views/frame/tab_modal_dialog_host.cc
++++ b/chrome/browser/ui/views/frame/tab_modal_dialog_host.cc
+@@ -17,7 +17,6 @@
+ #include "chrome/browser/ui/views/frame/top_container_view.h"
+ #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
+ #include "components/split_tabs/split_tab_visual_data.h"
+-#include "components/tabs/public/tab_interface.h"
+ #include "components/web_modal/modal_dialog_host.h"
+ #include "components/web_modal/web_contents_modal_dialog_host.h"
+ #include "ui/gfx/geometry/point.h"
+@@ -67,17 +66,12 @@ gfx::Point TabModalDialogHost::GetDialogPosition(const gfx::Size& dialog_size) {
+ bool TabModalDialogHost::ShouldActivateDialog() const {
+   // Executor Browser: a dialog of an agent session's tab (an external protocol
+   // prompt, a passkey sheet) is shown inactive unless the person is using this
+-  // window. Activating it would raise the window and activate the app over
+-  // whatever the person is doing. A dialog is shown when its tab is the
+-  // visible tab of this container, so that tab is the dialog's.
+-  if (content::WebContents* contents =
+-          contents_container_view_->contents_view()->web_contents()) {
+-    const tabs::TabInterface* tab =
+-        tabs::TabInterface::MaybeGetFromContents(contents);
+-    if (tab && executor::AgentRegistry::Get().FindTab(tab->GetHandle()) &&
+-        !browser_view_->GetWidget()->IsActive()) {
+-      return false;
+-    }
++  // window. A dialog is shown when its tab is the visible tab of this
++  // container, so that tab is the dialog's.
++  if (!executor::MayActivateTabDialog(
++          contents_container_view_->contents_view()->web_contents(),
++          browser_view_->GetWidget()->IsActive())) {
++    return false;
+   }
+   // The browser Widget may be inactive if showing a bubble so instead check
+   // against the last active browser window when determining whether to
+diff --git a/chrome/browser/ui/views/webauthn/BUILD.gn b/chrome/browser/ui/views/webauthn/BUILD.gn
+--- a/chrome/browser/ui/views/webauthn/BUILD.gn
++++ b/chrome/browser/ui/views/webauthn/BUILD.gn
+@@ -97,6 +97,7 @@ source_set("webauthn") {
+   ]
+ 
+   deps = [
++    "//chrome/browser/executor:agent_registry",
+     "//chrome/app:generated_resources",
+     "//chrome/app/vector_icons",
+     "//chrome/browser/profiles:profile",
+diff --git a/chrome/browser/ui/views/webauthn/authenticator_request_dialog_view.cc b/chrome/browser/ui/views/webauthn/authenticator_request_dialog_view.cc
+--- a/chrome/browser/ui/views/webauthn/authenticator_request_dialog_view.cc
++++ b/chrome/browser/ui/views/webauthn/authenticator_request_dialog_view.cc
+@@ -12,6 +12,7 @@
+ #include "base/functional/bind.h"
+ #include "base/memory/scoped_refptr.h"
+ #include "base/notreached.h"
++#include "chrome/browser/executor/agent_registry.h"
+ #include "chrome/browser/ui/views/webauthn/authenticator_gpm_account_info_view.h"
+ #include "chrome/browser/ui/views/webauthn/authenticator_request_sheet_view.h"
+ #include "chrome/browser/ui/views/webauthn/pin_options_button.h"
+@@ -85,7 +86,20 @@ void AuthenticatorRequestDialogView::Show() {
+     return;
+   }
+ 
+-  GetWidget()->Show();
++  ShowWidget();
++}
++
++void AuthenticatorRequestDialogView::ShowWidget() {
++  // Executor Browser: the sheet of an agent session's tab does not activate
++  // the window (and the app) unless the person is using that window.
++  views::Widget* widget = GetWidget();
++  const views::Widget* window = widget->parent();
++  if (!executor::MayActivateTabDialog(web_contents(),
++                                      window && window->IsActive())) {
++    widget->ShowInactive();
++    return;
++  }
++  widget->Show();
+ }
+ 
+ void AuthenticatorRequestDialogView::ReplaceCurrentSheetWith(
+@@ -387,7 +401,7 @@ void AuthenticatorRequestDialogView::OnVisibilityChanged(
+   // hidden. Instead, show it when the WebContents become visible again.
+   if (web_contents_was_hidden && !web_contents_hidden_ &&
+       !GetWidget()->IsVisible()) {
+-    GetWidget()->Show();
++    ShowWidget();
+   }
+ }
+ 
+diff --git a/chrome/browser/ui/views/webauthn/authenticator_request_dialog_view.h b/chrome/browser/ui/views/webauthn/authenticator_request_dialog_view.h
+--- a/chrome/browser/ui/views/webauthn/authenticator_request_dialog_view.h
++++ b/chrome/browser/ui/views/webauthn/authenticator_request_dialog_view.h
+@@ -90,6 +90,10 @@ class AuthenticatorRequestDialogView
+   void OnVisibilityChanged(content::Visibility visibility) override;
+ 
+  private:
++  // Shows the widget, inactive for an agent session's tab in a window the
++  // person is not using.
++  void ShowWidget();
++
+   friend class test::AuthenticatorRequestDialogViewTestApi;
+ 
+   void OtherMechanismsButtonPressed();

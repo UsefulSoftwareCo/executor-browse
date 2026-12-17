@@ -1,0 +1,17 @@
+{
+  "name": "@squishy/shell",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./protocol": "./src/protocol.ts",
+    "./bridge": "./src/bridge.ts",
+    "./elements": "./src/elements.ts",
+    "./effect-ui": "./src/effect-ui.ts"
+  },
+  "scripts": {
+    "test": "vitest run --root ../.. browser/shell-protocol/"
+  },
+  "dependencies": {
+    "effect": "4.2.1"
+  }
+}

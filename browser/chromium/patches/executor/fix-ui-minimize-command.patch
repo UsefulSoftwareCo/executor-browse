@@ -1,0 +1,58 @@
+diff --git a/chrome/browser/ui/views/executor/ui_input_injector.mm b/chrome/browser/ui/views/executor/ui_input_injector.mm
+--- a/chrome/browser/ui/views/executor/ui_input_injector.mm
++++ b/chrome/browser/ui/views/executor/ui_input_injector.mm
+@@ -425,6 +425,9 @@ int MainMenuItemCommandIgnoringValidation(NSMenu* menu, NSEvent* event) {
+     if (item.action == @selector(terminate:)) {
+       return IDC_EXIT;
+     }
++    if (item.action == @selector(performMiniaturize:)) {
++      return IDC_MINIMIZE_WINDOW;
++    }
+     return NO_COMMAND;
+   }
+   return NO_COMMAND;
+@@ -578,7 +581,7 @@ KeyOutcome PressChord(const WidgetGroup& group, const std::string& key) {
+   } else if (const int command =
+                  MainMenuCommandForChord(*chord, group.browser != nullptr);
+              command != NO_COMMAND &&
+-             (!group.browser ||
++             (!group.browser || command == IDC_MINIMIZE_WINDOW ||
+               chrome::IsCommandEnabled(group.browser, command)) &&
+              ExecuteWidgetCommand(group.root, command)) {
+     outcome.handled_by = "keyEquivalent";
+@@ -1007,6 +1010,11 @@ base::expected<CommandOutcome, std::string> RunBrowserCommand(
+                   : std::string("No browser window"));
+   }
+   BrowserWindowInterface* browser = group->browser;
++  if (command_id == IDC_MINIMIZE_WINDOW) {
++    CommandOutcome outcome;
++    outcome.executed = ExecuteWidgetCommand(group->root, command_id);
++    return outcome;
++  }
+   if (!chrome::SupportsCommand(browser, command_id)) {
+     return base::unexpected("This window does not support the command");
+   }
+diff --git a/chrome/browser/ui/views/executor/widget_enumerator_mac.mm b/chrome/browser/ui/views/executor/widget_enumerator_mac.mm
+--- a/chrome/browser/ui/views/executor/widget_enumerator_mac.mm
++++ b/chrome/browser/ui/views/executor/widget_enumerator_mac.mm
+@@ -13,6 +13,7 @@
+ 
+ #include "base/strings/string_number_conversions.h"
+ #include "base/strings/sys_string_conversions.h"
++#include "chrome/app/chrome_command_ids.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+@@ -134,6 +135,12 @@ base::ScopedClosureRunner CreateCaptureLock(views::Widget* widget) {
+ }
+ 
+ bool ExecuteWidgetCommand(views::Widget* widget, int command_id) {
++  // Minimize is the menu bar's performMiniaturize:, not a browser command.
++  // Widget::Minimize() miniaturizes without activating anything.
++  if (command_id == IDC_MINIMIZE_WINDOW) {
++    widget->Minimize();
++    return true;
++  }
+   views::NativeWidgetMacNSWindowHost* host = HostFor(widget);
+   if (!host || !host->native_widget_mac()) {
+     return false;

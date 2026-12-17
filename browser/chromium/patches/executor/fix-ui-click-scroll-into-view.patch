@@ -1,0 +1,37 @@
+diff --git a/chrome/browser/ui/views/executor/ui_input_injector.mm b/chrome/browser/ui/views/executor/ui_input_injector.mm
+--- a/chrome/browser/ui/views/executor/ui_input_injector.mm
++++ b/chrome/browser/ui/views/executor/ui_input_injector.mm
+@@ -39,6 +39,7 @@
+ #include "ui/events/types/event_type.h"
+ #include "ui/gfx/geometry/point.h"
+ #include "ui/gfx/geometry/point_f.h"
++#include "ui/gfx/geometry/rect.h"
+ #include "ui/gfx/geometry/vector2d.h"
+ #include "ui/views/bubble/bubble_dialog_delegate_view.h"
+ #include "ui/views/controls/menu/menu_controller.h"
+@@ -164,10 +165,23 @@ base::expected<Target, std::string> TargetForRef(const std::string& ref) {
+   if (!view->IsDrawn()) {
+     return base::unexpected(base::StrCat({ref, " is not drawn"}));
+   }
++  // A view scrolled out of its scroll view (a row low in a long Agents
++  // section or tab list) is covered at its center by whatever is outside the
++  // viewport. A person would scroll it into view first; so does the click.
++  gfx::Rect visible = view->GetVisibleBounds();
++  if (!visible.Contains(view->GetLocalBounds().CenterPoint())) {
++    view->ScrollViewToVisible();
++    visible = view->GetVisibleBounds();
++  }
++  // The center of what is visible: a view taller than its viewport stays
++  // partly clipped.
++  gfx::Point center = visible.IsEmpty()
++                          ? view->GetLocalBounds().CenterPoint()
++                          : visible.CenterPoint();
++  views::View::ConvertPointToScreen(view, &center);
+   Target target;
+   target.widget = widget->GetWeakPtr();
+-  target.in_root =
+-      ToRootPoint(widget, view->GetBoundsInScreen().CenterPoint());
++  target.in_root = ToRootPoint(widget, center);
+   target.expected = resolved->view ? view : nullptr;
+   return target;
+ }

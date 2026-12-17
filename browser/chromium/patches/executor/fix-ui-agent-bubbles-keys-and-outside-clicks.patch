@@ -1,0 +1,77 @@
+diff --git a/chrome/browser/ui/views/executor/ui_input_injector.mm b/chrome/browser/ui/views/executor/ui_input_injector.mm
+--- a/chrome/browser/ui/views/executor/ui_input_injector.mm
++++ b/chrome/browser/ui/views/executor/ui_input_injector.mm
+@@ -40,6 +40,7 @@
+ #include "ui/gfx/geometry/point.h"
+ #include "ui/gfx/geometry/point_f.h"
+ #include "ui/gfx/geometry/vector2d.h"
++#include "ui/views/bubble/bubble_dialog_delegate_view.h"
+ #include "ui/views/controls/menu/menu_controller.h"
+ #include "ui/views/controls/native/native_view_host.h"
+ #include "ui/views/focus/focus_manager.h"
+@@ -225,6 +226,35 @@ void CancelMenusOutside(views::Widget* widget) {
+   }
+ }
+ 
++// A person's click elsewhere in the window deactivates an open bubble, and
++// most bubbles close then. Bubbles an agent opened were never activated, so
++// close them the same way when the agent clicks outside them: in another
++// widget of the window, but not on the bubble's anchor (which toggles it).
++void CloseBubblesOutside(views::Widget* widget, views::View* clicked) {
++  std::optional<WidgetGroup> group =
++      FindWidgetGroupFor(widget, /*include_hidden=*/false);
++  if (!group) {
++    return;
++  }
++  for (views::Widget* member : group->widgets) {
++    if (member == widget || member == group->root.get() ||
++        !member->IsVisible() || member->IsClosed() ||
++        !member->widget_delegate()) {
++      continue;
++    }
++    views::BubbleDialogDelegate* bubble =
++        member->widget_delegate()->AsBubbleDialogDelegate();
++    if (!bubble || !bubble->ShouldCloseOnDeactivate()) {
++      continue;
++    }
++    views::View* anchor = bubble->GetAnchorView();
++    if (anchor && clicked && (anchor == clicked || anchor->Contains(clicked))) {
++      continue;
++    }
++    member->CloseWithReason(views::Widget::ClosedReason::kLostFocus);
++  }
++}
++
+ // Why a drag that starts on `view` must not be injected, if it must not.
+ std::optional<std::string> DragRefusalReason(views::View* view) {
+   static constexpr auto kTabStripClasses =
+@@ -263,6 +293,11 @@ HitResult ClickAt(const Target& target, const ClickRequest& request) {
+       target.expected
+           ? target.expected.get()
+           : widget->GetRootView()->GetEventHandlerForPoint(target.in_root));
++  CloseBubblesOutside(
++      widget, target.expected
++                  ? target.expected.get()
++                  : widget->GetRootView()->GetEventHandlerForPoint(
++                        target.in_root));
+   CancelMenusOutside(widget);
+   // Cancelling runs the menus' close callbacks synchronously, and they can
+   // close widgets. `widget` and `target.expected` are not used past here.
+@@ -315,9 +350,15 @@ HitResult ClickAt(const Target& target, const ClickRequest& request) {
+ // focus, but a person who opened it would be typing into it (Escape closes
+ // it, Tab moves through it). Such a widget takes the keys before the window.
+ views::Widget* KeyTargetFor(const WidgetGroup& group) {
++  // Child widgets (the omnibox popup, the find bar) share their top-level
++  // widget's FocusManager, so count a widget only when the focused view is
++  // inside it.
+   for (views::Widget* widget : group.widgets) {
+-    if (widget->IsVisible() && widget->GetFocusManager() &&
+-        widget->GetFocusManager()->GetFocusedView()) {
++    views::View* focused = widget->GetFocusManager()
++                               ? widget->GetFocusManager()->GetFocusedView()
++                               : nullptr;
++    if (widget != group.root.get() && widget->IsVisible() && focused &&
++        focused->GetWidget() == widget) {
+       return widget;
+     }
+   }

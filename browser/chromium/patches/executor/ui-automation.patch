@@ -1,0 +1,4638 @@
+diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1553,6 +1553,7 @@ source_set("core") {
+       "//chrome/browser/ui:browser_mac",
+       "//chrome/browser/ui/browser_window:create_browser_window",
+       "//chrome/browser/ui/cocoa",
++      "//chrome/browser/ui/views/executor",
+       "//chrome/browser/ui/views:color_provider_browser_helper",
+       "//chrome/browser/web_applications/os_integration/mac:web_app_shortcut_copier_lib",
+       "//chrome/browser/webshare",
+diff --git a/chrome/browser/chrome_browser_main.cc b/chrome/browser/chrome_browser_main.cc
+--- a/chrome/browser/chrome_browser_main.cc
++++ b/chrome/browser/chrome_browser_main.cc
+@@ -230,6 +230,7 @@
+ #include "chrome/browser/ui/cocoa/keystone_infobar_delegate.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/ui_features.h"
++#include "chrome/browser/ui/views/executor/executor_browser_main_extra_parts.h"
+ 
+ #if defined(ARCH_CPU_X86_64)
+ #include "base/mac/mac_util.h"
+@@ -821,6 +822,7 @@ std::unique_ptr<content::BrowserMainParts> ChromeBrowserMainParts::Create(
+ 
+ #if BUILDFLAG(IS_MAC)
+   main_parts->AddParts(std::make_unique<ChromeBrowserMainExtraPartsMac>());
++  main_parts->AddParts(std::make_unique<ExecutorBrowserMainExtraParts>());
+ #endif
+ 
+ #if BUILDFLAG(IS_CHROMEOS)
+diff --git a/chrome/browser/ui/views/executor/BUILD.gn b/chrome/browser/ui/views/executor/BUILD.gn
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/ui/views/executor/BUILD.gn
+@@ -0,0 +1,105 @@
++# Copyright 2026 The Executor Browser Authors
++# Use of this source code is governed by the MIT license that can be
++# found in the LICENSE file.
++
++import("//build/config/ui.gni")
++
++# The UI automation engine behind the `Executor` CDP domain: windows, the
++# native view tree, compositor-readback screenshots, in-process input,
++# commands, native menus and the tab model. macOS only in v1.
++assert(is_mac)
++assert(toolkit_views)
++
++# IDC_* name <-> id table, generated from chrome_command_ids.h at build time
++# so that it follows the header across Chromium and Helium rebases.
++action("command_names") {
++  script = "gen_command_names.py"
++  inputs = [ "//chrome/app/chrome_command_ids.h" ]
++  outputs = [ "$target_gen_dir/command_names.inc" ]
++  args = [
++    rebase_path(inputs[0], root_build_dir),
++    rebase_path(outputs[0], root_build_dir),
++  ]
++}
++
++source_set("executor") {
++  public = [ "executor_browser_main_extra_parts.h" ]
++
++  sources = [
++    "agent_ui_dispatch_mac.h",
++    "agent_ui_dispatch_mac.mm",
++    "command_names.cc",
++    "command_names.h",
++    "executor_browser_main_extra_parts.cc",
++    "executor_handler.cc",
++    "executor_handler.h",
++    "key_parser.cc",
++    "key_parser.h",
++    "native_menu_tracker_mac.h",
++    "native_menu_tracker_mac.mm",
++    "tab_model.cc",
++    "tab_model.h",
++    "ui_input_injector.h",
++    "ui_input_injector.mm",
++    "view_tree.cc",
++    "view_tree.h",
++    "widget_capture.cc",
++    "widget_capture.h",
++    "widget_enumerator.h",
++    "widget_enumerator_mac.mm",
++  ]
++  sources += get_target_outputs(":command_names")
++
++  public_deps = [ "//chrome/browser:main_extra_parts" ]
++
++  deps = [
++    ":command_names",
++    "//base",
++    "//chrome/app:command_ids",
++
++    # The generated protocol/executor.h (Executor::Backend, Frontend,
++    # Dispatcher and types). Its visibility must include this directory.
++    "//chrome/browser/devtools:protocol_generated_sources",
++    "//chrome/browser/executor:api",
++    "//chrome/browser/profiles:profile",
++    "//chrome/browser/ui:browser_commands",
++    "//chrome/browser/ui/browser_window",
++    "//chrome/browser/ui/tabs",
++    "//chrome/browser/ui/tabs:tab_group",
++    "//chrome/browser/ui/tabs:tab_strip",
++    "//chrome/browser/ui/views/frame:browser_view_header",
++    "//components/sessions:session_id",
++    "//components/split_tabs",
++    "//components/tab_groups",
++    "//components/tabs:public",
++    "//components/viz/common",
++    "//content/public/browser",
++    "//skia",
++    "//third_party/inspector_protocol:crdtp",
++    "//ui/accessibility:ax_base",
++    "//ui/accessibility:ax_enums_mojo",
++    "//ui/base",
++    "//ui/base:hit_test",
++    "//ui/base:types",
++    "//ui/base/ime",
++    "//ui/base/interaction",
++    "//ui/base/metadata",
++    "//ui/base/mojom",
++    "//ui/compositor",
++    "//ui/events",
++    "//ui/events:dom_keycode_converter",
++    "//ui/events:events_base",
++    "//ui/gfx",
++    "//ui/gfx/codec",
++    "//ui/gfx/geometry",
++    "//ui/menus",
++    "//ui/views",
++    "//ui/views/controls/webview",
++    "//url",
++  ]
++
++  frameworks = [
++    "AppKit.framework",
++    "CoreFoundation.framework",
++  ]
++}
+diff --git a/chrome/browser/ui/views/executor/agent_ui_dispatch_mac.h b/chrome/browser/ui/views/executor/agent_ui_dispatch_mac.h
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/ui/views/executor/agent_ui_dispatch_mac.h
+@@ -0,0 +1,105 @@
++// Copyright 2026 The Executor Browser Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_VIEWS_EXECUTOR_AGENT_UI_DISPATCH_MAC_H_
++#define CHROME_BROWSER_UI_VIEWS_EXECUTOR_AGENT_UI_DISPATCH_MAC_H_
++
++#include <optional>
++#include <utility>
++
++#include "base/functional/bind.h"
++#include "base/functional/callback.h"
++#include "base/location.h"
++#include "base/memory/ref_counted.h"
++#include "base/memory/scoped_refptr.h"
++#include "base/time/time.h"
++#include "base/timer/timer.h"
++
++namespace executor {
++
++// How long RunAgentUiActionWithReply waits for an action before it replies
++// that the action is still inside a nested loop.
++inline constexpr base::TimeDelta kAgentUiActionWatchdog =
++    base::Milliseconds(1500);
++
++// Runs `action` on the main thread after the calling task (for example a CDP
++// handler) has returned. Every agent UI action goes through here: input,
++// commands and menu activation. The action runs:
++//  - from a CFRunLoopPerformBlock in the common modes, so outside any task,
++//    which is how AppKit delivers real events;
++//  - inside ScopedAllowApplicationTasksInNativeNestedLoop and
++//    ScopedSendingEvent, so a nested loop it enters keeps running tasks (CDP
++//    stays responsive);
++//  - under views::ScopedAgentInput, which suppresses window activation and
++//    makes the menus it opens views-drawn.
++// Must be called on the UI thread.
++void RunAgentUiAction(base::OnceClosure action);
++
++namespace internal {
++
++// Replies at most once: with the action's result, or with std::nullopt when
++// the watchdog fires first (the action entered a nested loop that has not
++// returned yet). A later real result is then dropped.
++template <typename R>
++class AgentUiReply : public base::RefCounted<AgentUiReply<R>> {
++ public:
++  explicit AgentUiReply(base::OnceCallback<void(std::optional<R>)> reply)
++      : reply_(std::move(reply)) {}
++  AgentUiReply(const AgentUiReply&) = delete;
++  AgentUiReply& operator=(const AgentUiReply&) = delete;
++
++  void StartWatchdog() {
++    watchdog_.Start(FROM_HERE, kAgentUiActionWatchdog,
++                    base::BindOnce(&AgentUiReply::Reply,
++                                   base::WrapRefCounted(this),
++                                   std::optional<R>()));
++  }
++
++  void Reply(std::optional<R> result) {
++    watchdog_.Stop();
++    if (reply_) {
++      std::move(reply_).Run(std::move(result));
++    }
++  }
++
++ private:
++  friend class base::RefCounted<AgentUiReply<R>>;
++  ~AgentUiReply() = default;
++
++  base::OnceCallback<void(std::optional<R>)> reply_;
++  base::OneShotTimer watchdog_;
++};
++
++}  // namespace internal
++
++// RunAgentUiAction() plus a reply. `reply` receives the action's result, or
++// std::nullopt if the action had not returned within kAgentUiActionWatchdog
++// (it is inside a nested loop that runs tasks, such as an NSMenu).
++template <typename R>
++void RunAgentUiActionWithReply(
++    base::OnceCallback<R()> action,
++    base::OnceCallback<void(std::optional<R>)> reply) {
++  auto once =
++      base::MakeRefCounted<internal::AgentUiReply<R>>(std::move(reply));
++  once->StartWatchdog();
++  RunAgentUiAction(base::BindOnce(
++      [](scoped_refptr<internal::AgentUiReply<R>> once,
++         base::OnceCallback<R()> action) {
++        once->Reply(std::optional<R>(std::move(action).Run()));
++      },
++      std::move(once), std::move(action)));
++}
++
++// Recovery that does not need a free UI thread. Callable from any thread,
++// including the private CDP channel's reader thread when it sees an
++// {"method":"Executor.escape"} frame while the UI thread is wedged in a native
++// tracking loop. Queues a block in the main run loop's common modes (which
++// run during NSMenu tracking and modal sessions) that cancels every open
++// native and views menu, and, only if `abort_modal`, aborts the current
++// application-modal session.
++void NativeEscape(bool abort_modal);
++
++}  // namespace executor
++
++#endif  // CHROME_BROWSER_UI_VIEWS_EXECUTOR_AGENT_UI_DISPATCH_MAC_H_
+diff --git a/chrome/browser/ui/views/executor/agent_ui_dispatch_mac.mm b/chrome/browser/ui/views/executor/agent_ui_dispatch_mac.mm
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/ui/views/executor/agent_ui_dispatch_mac.mm
+@@ -0,0 +1,48 @@
++// Copyright 2026 The Executor Browser Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/views/executor/agent_ui_dispatch_mac.h"
++
++#import <AppKit/AppKit.h>
++#import <CoreFoundation/CoreFoundation.h>
++
++#include "base/mac/scoped_sending_event.h"
++#include "base/task/current_thread.h"
++#include "chrome/browser/ui/views/executor/native_menu_tracker_mac.h"
++#include "content/public/browser/browser_thread.h"
++#include "ui/views/agent_input_scope.h"
++#include "ui/views/controls/menu/menu_controller.h"
++
++namespace executor {
++
++void RunAgentUiAction(base::OnceClosure action) {
++  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
++  // Same shape as the print panel (printing/printing_context_mac.mm): the
++  // block runs when the main run loop next services blocks, never inside the
++  // task that queued it.
++  __block base::OnceClosure block_action = std::move(action);
++  CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{
++    base::CurrentThread::ScopedAllowApplicationTasksInNativeNestedLoop allow;
++    base::mac::ScopedSendingEvent sending;
++    views::ScopedAgentInput agent;
++    std::move(block_action).Run();
++  });
++  // A block queued while the run loop sleeps runs only after a wake-up.
++  CFRunLoopWakeUp(CFRunLoopGetMain());
++}
++
++void NativeEscape(bool abort_modal) {
++  // Only plain values are captured: this may run on any thread.
++  const bool abort = abort_modal;
++  CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{
++    CancelNativeMenus();
++    views::MenuController::CancelAllActive(/*disable_animation=*/true);
++    if (abort && NSApp.modalWindow) {
++      [NSApp abortModal];
++    }
++  });
++  CFRunLoopWakeUp(CFRunLoopGetMain());
++}
++
++}  // namespace executor
+diff --git a/chrome/browser/ui/views/executor/command_names.cc b/chrome/browser/ui/views/executor/command_names.cc
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/ui/views/executor/command_names.cc
+@@ -0,0 +1,41 @@
++// Copyright 2026 The Executor Browser Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/views/executor/command_names.h"
++
++#include "chrome/app/chrome_command_ids.h"
++
++namespace executor {
++
++namespace {
++
++constexpr CommandName kCommandNames[] = {
++#include "chrome/browser/ui/views/executor/command_names.inc"
++};
++
++}  // namespace
++
++base::span<const CommandName> GetCommandNames() {
++  return kCommandNames;
++}
++
++std::optional<int> CommandIdForName(std::string_view name) {
++  for (const CommandName& entry : kCommandNames) {
++    if (entry.name == name) {
++      return entry.id;
++    }
++  }
++  return std::nullopt;
++}
++
++std::optional<std::string_view> CommandNameForId(int id) {
++  for (const CommandName& entry : kCommandNames) {
++    if (entry.id == id) {
++      return entry.name;
++    }
++  }
++  return std::nullopt;
++}
++
++}  // namespace executor
+diff --git a/chrome/browser/ui/views/executor/command_names.h b/chrome/browser/ui/views/executor/command_names.h
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/ui/views/executor/command_names.h
+@@ -0,0 +1,32 @@
++// Copyright 2026 The Executor Browser Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_VIEWS_EXECUTOR_COMMAND_NAMES_H_
++#define CHROME_BROWSER_UI_VIEWS_EXECUTOR_COMMAND_NAMES_H_
++
++#include <optional>
++#include <string_view>
++
++#include "base/containers/span.h"
++
++namespace executor {
++
++// An IDC_* command id and its macro name ("IDC_NEW_TAB").
++struct CommandName {
++  std::string_view name;
++  int id;
++};
++
++// Every IDC_* define in chrome/app/chrome_command_ids.h that exists in this
++// build, in header order. Generated at build time by gen_command_names.py.
++base::span<const CommandName> GetCommandNames();
++
++std::optional<int> CommandIdForName(std::string_view name);
++
++// The first name defined for `id`; several names can share an id.
++std::optional<std::string_view> CommandNameForId(int id);
++
++}  // namespace executor
++
++#endif  // CHROME_BROWSER_UI_VIEWS_EXECUTOR_COMMAND_NAMES_H_
+diff --git a/chrome/browser/ui/views/executor/executor_browser_main_extra_parts.cc b/chrome/browser/ui/views/executor/executor_browser_main_extra_parts.cc
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/ui/views/executor/executor_browser_main_extra_parts.cc
+@@ -0,0 +1,25 @@
++// Copyright 2026 The Executor Browser Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/views/executor/executor_browser_main_extra_parts.h"
++
++#include "chrome/browser/executor/executor_domain_factory.h"
++#include "chrome/browser/executor/native_escape.h"
++#include "chrome/browser/ui/views/executor/agent_ui_dispatch_mac.h"
++#include "chrome/browser/ui/views/executor/executor_handler.h"
++#include "chrome/browser/ui/views/executor/native_menu_tracker_mac.h"
++
++ExecutorBrowserMainExtraParts::ExecutorBrowserMainExtraParts() = default;
++
++ExecutorBrowserMainExtraParts::~ExecutorBrowserMainExtraParts() = default;
++
++void ExecutorBrowserMainExtraParts::PreProfileInit() {
++  executor::SetDomainHandlerFactory(&executor::CreateExecutorHandler);
++  // The private CDP channel's reader thread calls this for an
++  // `Executor.escape` frame while the UI thread is wedged.
++  executor::SetNativeEscapeHandler(&executor::NativeEscape);
++  // Observe NSMenu tracking from the start, so menus opened before the first
++  // Executor session are still listed.
++  executor::StartNativeMenuTracking();
++}
+diff --git a/chrome/browser/ui/views/executor/executor_browser_main_extra_parts.h b/chrome/browser/ui/views/executor/executor_browser_main_extra_parts.h
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/ui/views/executor/executor_browser_main_extra_parts.h
+@@ -0,0 +1,29 @@
++// Copyright 2026 The Executor Browser Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_VIEWS_EXECUTOR_EXECUTOR_BROWSER_MAIN_EXTRA_PARTS_H_
++#define CHROME_BROWSER_UI_VIEWS_EXECUTOR_EXECUTOR_BROWSER_MAIN_EXTRA_PARTS_H_
++
++#include "chrome/browser/chrome_browser_main_extra_parts.h"
++
++// Executor Browser start-up: registers the `Executor` CDP domain handler
++// factory before any DevTools session can exist, registers the native escape
++// handler for the private CDP channel's reader thread, and starts native menu
++// tracking. The agent-server supervisor hooks in here too.
++class ExecutorBrowserMainExtraParts : public ChromeBrowserMainExtraParts {
++ public:
++  ExecutorBrowserMainExtraParts();
++  ExecutorBrowserMainExtraParts(const ExecutorBrowserMainExtraParts&) = delete;
++  ExecutorBrowserMainExtraParts& operator=(
++      const ExecutorBrowserMainExtraParts&) = delete;
++  ~ExecutorBrowserMainExtraParts() override;
++
++  // ChromeBrowserMainExtraParts:
++  // Runs before ChromeBrowserMainParts creates the DevTools protocol handler
++  // (chrome/browser/chrome_browser_main.cc), so every session sees the
++  // factory.
++  void PreProfileInit() override;
++};
++
++#endif  // CHROME_BROWSER_UI_VIEWS_EXECUTOR_EXECUTOR_BROWSER_MAIN_EXTRA_PARTS_H_
+diff --git a/chrome/browser/ui/views/executor/executor_handler.cc b/chrome/browser/ui/views/executor/executor_handler.cc
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/ui/views/executor/executor_handler.cc
+@@ -0,0 +1,463 @@
++// Copyright 2026 The Executor Browser Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/views/executor/executor_handler.h"
++
++#include <iterator>
++#include <utility>
++#include <vector>
++
++#include "base/functional/bind.h"
++#include "base/location.h"
++#include "base/strings/strcat.h"
++#include "base/strings/utf_string_conversions.h"
++#include "base/task/sequenced_task_runner.h"
++#include "base/types/expected.h"
++#include "chrome/browser/ui/browser_commands.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/views/executor/agent_ui_dispatch_mac.h"
++#include "chrome/browser/ui/views/executor/command_names.h"
++#include "chrome/browser/ui/views/executor/key_parser.h"
++#include "chrome/browser/ui/views/executor/native_menu_tracker_mac.h"
++#include "chrome/browser/ui/views/executor/tab_model.h"
++#include "chrome/browser/ui/views/executor/ui_input_injector.h"
++#include "chrome/browser/ui/views/executor/view_tree.h"
++#include "chrome/browser/ui/views/executor/widget_capture.h"
++#include "chrome/browser/ui/views/executor/widget_enumerator.h"
++#include "chrome/browser/ui/views/frame/browser_view.h"
++#include "ui/base/accelerators/accelerator.h"
++#include "ui/views/controls/menu/menu_controller.h"
++#include "ui/views/widget/widget.h"
++
++namespace executor {
++
++namespace {
++
++using protocol::Response;
++using Backend = protocol::Executor::Backend;
++
++constexpr char kProtocolVersion[] = "1.3";
++// Feature groups this build implements; the agent server probes them to
++// detect partial builds. M2 adds "profiles", "sessions" and "downloads".
++constexpr const char* kFeatures[] = {"ui", "tabs"};
++
++// A menu the agent opened takes no mouse capture and no key monitor, so the
++// person cannot dismiss it with Escape or a click elsewhere in the window. It
++// must not outlive the session that opened it (for example when the agent
++// server dies). Menus the person opened are left alone.
++void CancelAgentOpenedMenus() {
++  views::MenuController* controller =
++      views::MenuController::GetActiveInstance();
++  if (controller && controller->opened_by_agent()) {
++    views::MenuController::CancelAllActive(/*disable_animation=*/true);
++  }
++}
++
++constexpr char kNestedLoopMessage[] =
++    "The action entered a nested loop (for example a native menu) that has "
++    "not returned; inspect getViewTree, then cancelMenus or Executor.escape";
++
++// Groups as getWindows/getViewTree report them: every browser window
++// (minimized ones included) and every other visible top-level window. Hidden
++// members are dropped unless `show_hidden`.
++std::vector<WidgetGroup> ReportedGroups(std::optional<int> window_id,
++                                        bool show_hidden) {
++  std::vector<WidgetGroup> result;
++  for (WidgetGroup& group : EnumerateWidgetGroups(/*include_hidden=*/true)) {
++    if (window_id && group.window_id != *window_id) {
++      continue;
++    }
++    if (!show_hidden && !group.browser && !group.root->IsVisible()) {
++      continue;
++    }
++    if (!show_hidden) {
++      std::erase_if(group.widgets, [&group](views::Widget* widget) {
++        return widget != group.root && !widget->IsVisible();
++      });
++    }
++    result.push_back(std::move(group));
++  }
++  return result;
++}
++
++std::unique_ptr<protocol::Executor::HitResult> ToProtocol(
++    const HitResult& hit) {
++  std::unique_ptr<protocol::Executor::HitResult> result =
++      protocol::Executor::HitResult::Create()
++          .SetKind(std::string(HitKindToString(hit.kind)))
++          .SetDispatched(hit.dispatched)
++          .Build();
++  if (hit.ref) {
++    result->SetRef(*hit.ref);
++  }
++  if (hit.target_id) {
++    result->SetTargetId(*hit.target_id);
++  }
++  if (hit.message) {
++    result->SetMessage(*hit.message);
++  }
++  if (hit.nested_loop) {
++    result->SetNestedLoop(true);
++  }
++  return result;
++}
++
++template <typename Callback>
++void SendHit(std::unique_ptr<Callback> callback,
++             std::optional<HitResult> hit) {
++  if (!hit) {
++    HitResult nested;
++    nested.kind = HitKind::kView;
++    nested.dispatched = true;
++    nested.nested_loop = true;
++    nested.message = kNestedLoopMessage;
++    hit = std::move(nested);
++  }
++  callback->sendSuccess(ToProtocol(*hit));
++}
++
++void SendKeys(
++    std::unique_ptr<Backend::PressKeysCallback> callback,
++    std::optional<base::expected<std::vector<KeyOutcome>, std::string>>
++        outcomes) {
++  if (!outcomes) {
++    callback->sendFailure(Response::ServerError(kNestedLoopMessage));
++    return;
++  }
++  if (!outcomes->has_value()) {
++    callback->sendFailure(Response::ServerError(outcomes->error()));
++    return;
++  }
++  auto results =
++      std::make_unique<protocol::Array<protocol::Executor::KeyResult>>();
++  for (const KeyOutcome& outcome : outcomes->value()) {
++    std::unique_ptr<protocol::Executor::KeyResult> result =
++        protocol::Executor::KeyResult::Create()
++            .SetKey(outcome.key)
++            .SetHandledBy(outcome.handled_by)
++            .Build();
++    if (outcome.hint) {
++      result->SetHint(*outcome.hint);
++    }
++    results->push_back(std::move(result));
++  }
++  callback->sendSuccess(std::move(results));
++}
++
++void SendText(std::unique_ptr<Backend::InsertTextCallback> callback,
++              std::optional<base::expected<TextOutcome, std::string>> outcome) {
++  if (!outcome) {
++    callback->sendFailure(Response::ServerError(kNestedLoopMessage));
++    return;
++  }
++  if (!outcome->has_value()) {
++    callback->sendFailure(Response::ServerError(outcome->error()));
++    return;
++  }
++  callback->sendSuccess((*outcome)->inserted, (*outcome)->focused_ref);
++}
++
++void SendCommand(
++    std::unique_ptr<Backend::RunCommandCallback> callback,
++    std::optional<base::expected<CommandOutcome, std::string>> outcome) {
++  if (!outcome) {
++    callback->sendSuccess(/*executed=*/true, /*nested_loop=*/true);
++    return;
++  }
++  if (!outcome->has_value()) {
++    callback->sendFailure(Response::ServerError(outcome->error()));
++    return;
++  }
++  callback->sendSuccess((*outcome)->executed, std::nullopt);
++}
++
++void SendScreenshot(std::unique_ptr<Backend::ScreenshotCallback> callback,
++                    CaptureResult result) {
++  if (!result.error.empty()) {
++    callback->sendFailure(Response::ServerError(result.error));
++    return;
++  }
++  auto composed = std::make_unique<protocol::Array<std::string>>(
++      std::move(result.composed));
++  auto uncaptured = std::make_unique<protocol::Array<std::string>>(
++      std::move(result.uncaptured));
++  callback->sendSuccess(protocol::Binary::fromVector(std::move(result.png)),
++                        ToProtocolRect(result.bounds), result.scale,
++                        std::move(composed), std::move(uncaptured));
++}
++
++std::unique_ptr<protocol::Executor::Command> BuildCommand(
++    std::string_view name,
++    int id,
++    bool enabled,
++    const std::string& source) {
++  return protocol::Executor::Command::Create()
++      .SetName(std::string(name))
++      .SetId(id)
++      .SetEnabled(enabled)
++      .SetSource(source)
++      .Build();
++}
++
++}  // namespace
++
++ExecutorHandler::ExecutorHandler(protocol::UberDispatcher* dispatcher,
++                                 const content::DevToolsAgentHostClient* owner)
++    : owner_(owner) {
++  protocol::Executor::Dispatcher::wire(dispatcher, this);
++  frontend_ =
++      std::make_unique<protocol::Executor::Frontend>(dispatcher->channel());
++  StartNativeMenuTracking();
++}
++
++ExecutorHandler::~ExecutorHandler() {
++  // Posted, not run here: this runs while the session is being torn down, and
++  // cancelling runs menu close callbacks synchronously. Late in shutdown there
++  // may be no task runner; no menus are left then.
++  if (base::SequencedTaskRunner::HasCurrentDefault()) {
++    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, base::BindOnce(&CancelAgentOpenedMenus));
++  }
++}
++
++Response ExecutorHandler::GetInfo(
++    std::string* out_protocol_version,
++    std::unique_ptr<protocol::Array<std::string>>* out_features) {
++  *out_protocol_version = kProtocolVersion;
++  *out_features = std::make_unique<protocol::Array<std::string>>(
++      std::begin(kFeatures), std::end(kFeatures));
++  return Response::Success();
++}
++
++Response ExecutorHandler::Enable() {
++  enabled_ = true;
++  return Response::Success();
++}
++
++Response ExecutorHandler::Disable() {
++  enabled_ = false;
++  return Response::Success();
++}
++
++Response ExecutorHandler::GetWindows(
++    std::unique_ptr<protocol::Array<protocol::Executor::Window>>*
++        out_windows) {
++  *out_windows =
++      std::make_unique<protocol::Array<protocol::Executor::Window>>();
++  for (const WidgetGroup& group :
++       ReportedGroups(std::nullopt, /*show_hidden=*/false)) {
++    (*out_windows)->push_back(BuildWindow(group));
++  }
++  return Response::Success();
++}
++
++Response ExecutorHandler::GetViewTree(
++    std::optional<int> window_id,
++    std::optional<bool> show_hidden,
++    std::unique_ptr<protocol::Array<protocol::Executor::WindowTree>>*
++        out_trees) {
++  const bool hidden = show_hidden.value_or(false);
++  std::vector<WidgetGroup> groups = ReportedGroups(window_id, hidden);
++  if (window_id && groups.empty()) {
++    return Response::InvalidParams("No such window");
++  }
++  *out_trees =
++      std::make_unique<protocol::Array<protocol::Executor::WindowTree>>();
++  for (const WidgetGroup& group : groups) {
++    (*out_trees)->push_back(BuildWindowTree(group, hidden));
++  }
++  return Response::Success();
++}
++
++void ExecutorHandler::Screenshot(std::optional<int> window_id,
++                                 std::optional<std::string> ref,
++                                 std::optional<std::string> scale,
++                                 std::unique_ptr<ScreenshotCallback> callback) {
++  if (scale && *scale != "device" && *scale != "dip") {
++    callback->sendFailure(
++        Response::InvalidParams("scale must be 'device' or 'dip'"));
++    return;
++  }
++  base::expected<CaptureTarget, std::string> target =
++      ResolveCaptureTarget(window_id, ref);
++  if (!target.has_value()) {
++    callback->sendFailure(Response::InvalidParams(target.error()));
++    return;
++  }
++  CaptureWindowStitched(std::move(*target), scale == "dip",
++                        base::BindOnce(&SendScreenshot, std::move(callback)));
++}
++
++void ExecutorHandler::DispatchMouseEvent(
++    int window_id,
++    const std::string& type,
++    double x,
++    double y,
++    std::optional<std::string> button,
++    std::optional<int> modifiers,
++    std::optional<int> click_count,
++    std::optional<double> delta_x,
++    std::optional<double> delta_y,
++    std::unique_ptr<DispatchMouseEventCallback> callback) {
++  MouseEventRequest request;
++  request.window_id = window_id;
++  request.type = type;
++  request.x = x;
++  request.y = y;
++  if (button) {
++    std::optional<MouseButton> parsed = ParseMouseButton(*button);
++    if (!parsed) {
++      callback->sendFailure(Response::InvalidParams(
++          base::StrCat({"Bad button '", *button, "'"})));
++      return;
++    }
++    request.button = *parsed;
++  }
++  request.flags = EventFlagsFromCdpModifiers(modifiers.value_or(0));
++  request.click_count = click_count.value_or(1);
++  request.delta_x = delta_x.value_or(0);
++  request.delta_y = delta_y.value_or(0);
++  RunAgentUiActionWithReply<HitResult>(
++      base::BindOnce(&InjectMouseEvent, std::move(request)),
++      base::BindOnce(&SendHit<DispatchMouseEventCallback>,
++                     std::move(callback)));
++}
++
++void ExecutorHandler::Click(std::optional<std::string> ref,
++                            std::optional<int> window_id,
++                            std::optional<double> x,
++                            std::optional<double> y,
++                            std::optional<std::string> button,
++                            std::optional<int> click_count,
++                            std::optional<int> modifiers,
++                            std::optional<bool> hover,
++                            std::unique_ptr<ClickCallback> callback) {
++  base::expected<ClickRequest, std::string> request =
++      ClickRequest::From(std::move(ref), window_id, x, y, std::move(button),
++                         click_count, modifiers, hover);
++  if (!request.has_value()) {
++    callback->sendFailure(Response::InvalidParams(request.error()));
++    return;
++  }
++  RunAgentUiActionWithReply<HitResult>(
++      base::BindOnce(&InjectClick, std::move(*request)),
++      base::BindOnce(&SendHit<ClickCallback>, std::move(callback)));
++}
++
++void ExecutorHandler::PressKeys(
++    std::optional<int> window_id,
++    std::unique_ptr<protocol::Array<std::string>> keys,
++    std::unique_ptr<PressKeysCallback> callback) {
++  if (!keys || keys->empty()) {
++    callback->sendFailure(Response::InvalidParams("keys is empty"));
++    return;
++  }
++  // Reject unparsable chords before anything is pressed.
++  for (const std::string& key : *keys) {
++    if (base::expected<KeyChord, std::string> chord = ParseKeyChord(key);
++        !chord.has_value()) {
++      callback->sendFailure(Response::InvalidParams(chord.error()));
++      return;
++    }
++  }
++  RunAgentUiActionWithReply<
++      base::expected<std::vector<KeyOutcome>, std::string>>(
++      base::BindOnce(&InjectKeys, window_id, std::move(*keys)),
++      base::BindOnce(&SendKeys, std::move(callback)));
++}
++
++void ExecutorHandler::InsertText(std::optional<int> window_id,
++                                 const std::string& text,
++                                 std::unique_ptr<InsertTextCallback> callback) {
++  RunAgentUiActionWithReply<base::expected<TextOutcome, std::string>>(
++      base::BindOnce(&InjectText, window_id, text),
++      base::BindOnce(&SendText, std::move(callback)));
++}
++
++void ExecutorHandler::RunCommand(std::optional<int> window_id,
++                                 const std::string& name,
++                                 std::unique_ptr<RunCommandCallback> callback) {
++  std::optional<int> command_id = CommandIdForName(name);
++  if (!command_id) {
++    callback->sendFailure(Response::InvalidParams(base::StrCat(
++        {"Unknown command '", name, "'; see listCommands"})));
++    return;
++  }
++  RunAgentUiActionWithReply<base::expected<CommandOutcome, std::string>>(
++      base::BindOnce(&RunBrowserCommand, window_id, *command_id),
++      base::BindOnce(&SendCommand, std::move(callback)));
++}
++
++Response ExecutorHandler::ListCommands(
++    std::optional<int> window_id,
++    std::unique_ptr<protocol::Array<protocol::Executor::Command>>*
++        out_commands) {
++  std::optional<WidgetGroup> group =
++      FindWidgetGroup(window_id, /*include_hidden=*/true);
++  if (!group || !group->browser) {
++    return Response::InvalidParams("No such browser window");
++  }
++  BrowserWindowInterface* browser = group->browser;
++  BrowserView* browser_view = BrowserView::GetBrowserViewForBrowser(browser);
++
++  *out_commands =
++      std::make_unique<protocol::Array<protocol::Executor::Command>>();
++  for (const CommandName& entry : GetCommandNames()) {
++    if (!chrome::SupportsCommand(browser, entry.id)) {
++      continue;
++    }
++    std::unique_ptr<protocol::Executor::Command> command =
++        BuildCommand(entry.name, entry.id,
++                     chrome::IsCommandEnabled(browser, entry.id), "idc");
++    ui::Accelerator accelerator;
++    if (browser_view && browser_view->GetAccelerator(entry.id, &accelerator)) {
++      command->SetAccelerator(AcceleratorToKeyString(accelerator));
++    }
++    (*out_commands)->push_back(std::move(command));
++  }
++
++  // The menu bar has labels and the user's App Shortcuts remaps, and a few
++  // items that are not browser commands of this window.
++  for (const NativeMenuItem& item : GetMainMenuCommands()) {
++    const int id = item.command_id.value_or(0);
++    std::optional<std::string_view> name = CommandNameForId(id);
++    std::unique_ptr<protocol::Executor::Command> command = BuildCommand(
++        name ? *name : std::string_view(item.label), id, item.enabled,
++        "mainMenu");
++    if (!item.label.empty()) {
++      command->SetLabel(item.label);
++    }
++    if (!item.accelerator.empty()) {
++      command->SetAccelerator(item.accelerator);
++    }
++    (*out_commands)->push_back(std::move(command));
++  }
++  return Response::Success();
++}
++
++Response ExecutorHandler::CancelMenus() {
++  CancelNativeMenus();
++  views::MenuController::CancelAllActive();
++  return Response::Success();
++}
++
++Response ExecutorHandler::GetTabModel(
++    std::optional<int> window_id,
++    std::unique_ptr<protocol::Array<protocol::Executor::TabWindow>>*
++        out_windows) {
++  auto windows = executor::GetTabModel(window_id);
++  if (!windows.has_value()) {
++    return Response::InvalidParams(windows.error());
++  }
++  *out_windows = std::move(*windows);
++  return Response::Success();
++}
++
++std::unique_ptr<DomainHandler> CreateExecutorHandler(
++    protocol::UberDispatcher* dispatcher,
++    const content::DevToolsAgentHostClient* owner) {
++  return std::make_unique<ExecutorHandler>(dispatcher, owner);
++}
++
++}  // namespace executor
+diff --git a/chrome/browser/ui/views/executor/executor_handler.h b/chrome/browser/ui/views/executor/executor_handler.h
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/ui/views/executor/executor_handler.h
+@@ -0,0 +1,115 @@
++// Copyright 2026 The Executor Browser Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_VIEWS_EXECUTOR_EXECUTOR_HANDLER_H_
++#define CHROME_BROWSER_UI_VIEWS_EXECUTOR_EXECUTOR_HANDLER_H_
++
++#include <memory>
++#include <optional>
++#include <string>
++
++#include "base/memory/raw_ptr.h"
++#include "chrome/browser/devtools/protocol/executor.h"
++#include "chrome/browser/executor/executor_domain_factory.h"
++
++namespace content {
++class DevToolsAgentHostClient;
++}
++
++namespace executor {
++
++// The `Executor` CDP domain. ChromeDevToolsSession creates one per gated
++// browser-target session (the private CDP channel's root session, or a
++// --remote-debugging-pipe launcher) through the factory registered by
++// ExecutorBrowserMainExtraParts. UI thread only.
++//
++// Reads (windows, view tree, tab model, commands) run inside the CDP task.
++// Every input, command and menu activation is handed to RunAgentUiAction()
++// and replied to when it returns, or after kAgentUiActionWatchdog if it is
++// still inside a nested loop.
++class ExecutorHandler : public DomainHandler,
++                        public protocol::Executor::Backend {
++ public:
++  ExecutorHandler(protocol::UberDispatcher* dispatcher,
++                  const content::DevToolsAgentHostClient* owner);
++  ExecutorHandler(const ExecutorHandler&) = delete;
++  ExecutorHandler& operator=(const ExecutorHandler&) = delete;
++  ~ExecutorHandler() override;
++
++  // The session's client. Agent-session state written through this handler
++  // is keyed by it (M2).
++  const content::DevToolsAgentHostClient* owner() const { return owner_; }
++
++  // protocol::Executor::Backend:
++  protocol::Response GetInfo(
++      std::string* out_protocol_version,
++      std::unique_ptr<protocol::Array<std::string>>* out_features) override;
++  protocol::Response Enable() override;
++  protocol::Response Disable() override;
++  protocol::Response GetWindows(
++      std::unique_ptr<protocol::Array<protocol::Executor::Window>>*
++          out_windows) override;
++  protocol::Response GetViewTree(
++      std::optional<int> window_id,
++      std::optional<bool> show_hidden,
++      std::unique_ptr<protocol::Array<protocol::Executor::WindowTree>>*
++          out_trees) override;
++  void Screenshot(std::optional<int> window_id,
++                  std::optional<std::string> ref,
++                  std::optional<std::string> scale,
++                  std::unique_ptr<ScreenshotCallback> callback) override;
++  void DispatchMouseEvent(
++      int window_id,
++      const std::string& type,
++      double x,
++      double y,
++      std::optional<std::string> button,
++      std::optional<int> modifiers,
++      std::optional<int> click_count,
++      std::optional<double> delta_x,
++      std::optional<double> delta_y,
++      std::unique_ptr<DispatchMouseEventCallback> callback) override;
++  void Click(std::optional<std::string> ref,
++             std::optional<int> window_id,
++             std::optional<double> x,
++             std::optional<double> y,
++             std::optional<std::string> button,
++             std::optional<int> click_count,
++             std::optional<int> modifiers,
++             std::optional<bool> hover,
++             std::unique_ptr<ClickCallback> callback) override;
++  void PressKeys(std::optional<int> window_id,
++                 std::unique_ptr<protocol::Array<std::string>> keys,
++                 std::unique_ptr<PressKeysCallback> callback) override;
++  void InsertText(std::optional<int> window_id,
++                  const std::string& text,
++                  std::unique_ptr<InsertTextCallback> callback) override;
++  void RunCommand(std::optional<int> window_id,
++                  const std::string& name,
++                  std::unique_ptr<RunCommandCallback> callback) override;
++  protocol::Response ListCommands(
++      std::optional<int> window_id,
++      std::unique_ptr<protocol::Array<protocol::Executor::Command>>*
++          out_commands) override;
++  protocol::Response CancelMenus() override;
++  protocol::Response GetTabModel(
++      std::optional<int> window_id,
++      std::unique_ptr<protocol::Array<protocol::Executor::TabWindow>>*
++          out_windows) override;
++
++ private:
++  const raw_ptr<const content::DevToolsAgentHostClient> owner_;
++  // Events are sent only between enable and disable.
++  bool enabled_ = false;
++  std::unique_ptr<protocol::Executor::Frontend> frontend_;
++};
++
++// Matches executor::DomainHandlerFactory; registered at PreProfileInit.
++std::unique_ptr<DomainHandler> CreateExecutorHandler(
++    protocol::UberDispatcher* dispatcher,
++    const content::DevToolsAgentHostClient* owner);
++
++}  // namespace executor
++
++#endif  // CHROME_BROWSER_UI_VIEWS_EXECUTOR_EXECUTOR_HANDLER_H_
+diff --git a/chrome/browser/ui/views/executor/gen_command_names.py b/chrome/browser/ui/views/executor/gen_command_names.py
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/ui/views/executor/gen_command_names.py
+@@ -0,0 +1,52 @@
++#!/usr/bin/env python3
++# Copyright 2026 The Executor Browser Authors
++# Use of this source code is governed by the MIT license that can be
++# found in the LICENSE file.
++"""Generates the IDC_* name table for Executor.listCommands/runCommand.
++
++Reads chrome/app/chrome_command_ids.h and writes one initializer per
++`#define IDC_NAME <value>`, each guarded by `#if defined(IDC_NAME)` so that
++platform- and branding-specific ids drop out at compile time.
++
++Usage: gen_command_names.py <chrome_command_ids.h> <output.inc>
++"""
++
++import re
++import sys
++
++_DEFINE = re.compile(r'^\s*#\s*define\s+(IDC_[A-Z0-9_]+)\s+\S')
++
++
++def main(argv):
++  if len(argv) != 3:
++    sys.stderr.write(__doc__)
++    return 1
++  names = []
++  seen = set()
++  with open(argv[1], encoding='utf-8') as header:
++    for line in header:
++      match = _DEFINE.match(line)
++      if not match:
++        continue
++      name = match.group(1)
++      if name in seen:
++        continue
++      seen.add(name)
++      names.append(name)
++
++  lines = [
++      '// Generated by chrome/browser/ui/views/executor/gen_command_names.py',
++      '// from chrome/app/chrome_command_ids.h. Do not edit.',
++      '',
++  ]
++  for name in names:
++    lines.append('#if defined(%s)' % name)
++    lines.append('{"%s", %s},' % (name, name))
++    lines.append('#endif')
++  with open(argv[2], 'w', encoding='utf-8', newline='\n') as out:
++    out.write('\n'.join(lines) + '\n')
++  return 0
++
++
++if __name__ == '__main__':
++  sys.exit(main(sys.argv))
+diff --git a/chrome/browser/ui/views/executor/key_parser.cc b/chrome/browser/ui/views/executor/key_parser.cc
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/ui/views/executor/key_parser.cc
+@@ -0,0 +1,238 @@
++// Copyright 2026 The Executor Browser Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/views/executor/key_parser.h"
++
++#include <string>
++#include <vector>
++
++#include "base/strings/strcat.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/strings/string_util.h"
++#include "base/strings/utf_string_conversions.h"
++#include "ui/base/accelerators/accelerator.h"
++#include "ui/events/event_constants.h"
++#include "ui/events/keycodes/dom/keycode_converter.h"
++#include "ui/events/keycodes/keyboard_code_conversion.h"
++
++namespace executor {
++
++namespace {
++
++// Returns the ui::EventFlags bit for a modifier name, or 0.
++int ModifierFlag(std::string_view name) {
++  if (name == "Shift") {
++    return ui::EF_SHIFT_DOWN;
++  }
++  if (name == "Control" || name == "Ctrl") {
++    return ui::EF_CONTROL_DOWN;
++  }
++  if (name == "Alt" || name == "Option") {
++    return ui::EF_ALT_DOWN;
++  }
++  if (name == "Meta" || name == "Cmd" || name == "Command" ||
++      name == "ControlOrMeta") {
++    return ui::EF_COMMAND_DOWN;
++  }
++  return 0;
++}
++
++// Aliases agents commonly use that are neither DOM key values nor codes.
++std::string_view CanonicalKeyName(std::string_view name) {
++  if (name == "Esc") {
++    return "Escape";
++  }
++  if (name == "Return") {
++    return "Enter";
++  }
++  if (name == "Up") {
++    return "ArrowUp";
++  }
++  if (name == "Down") {
++    return "ArrowDown";
++  }
++  if (name == "Left") {
++    return "ArrowLeft";
++  }
++  if (name == "Right") {
++    return "ArrowRight";
++  }
++  if (name == "Del") {
++    return "Delete";
++  }
++  if (name == " ") {
++    return "Space";
++  }
++  return name;
++}
++
++// Splits "Shift++" into {"Shift", "+"} and "Meta+T" into {"Meta", "T"}.
++std::vector<std::string_view> SplitChord(std::string_view chord) {
++  std::vector<std::string_view> tokens;
++  size_t start = 0;
++  while (start < chord.size()) {
++    size_t plus = chord.find('+', start);
++    if (plus == std::string_view::npos) {
++      tokens.push_back(chord.substr(start));
++      break;
++    }
++    if (plus == start) {
++      // A '+' at the start of a token is the '+' key itself.
++      tokens.push_back(chord.substr(start, 1));
++      start = plus + 2;
++      continue;
++    }
++    tokens.push_back(chord.substr(start, plus - start));
++    start = plus + 1;
++  }
++  return tokens;
++}
++
++// Fills `chord` for a single character typed on a US layout. Characters
++// that are not on a US layout get no key code; accelerators then cannot match
++// them, but focused views still receive the character.
++void ResolveCharacter(char16_t c, KeyChord& chord) {
++  chord.character = c;
++  chord.dom_key = ui::DomKey::FromCharacter(c);
++  chord.dom_code = ui::UsLayoutDomKeyToDomCode(chord.dom_key);
++  if (chord.dom_code == ui::DomCode::NONE) {
++    return;
++  }
++  chord.key_code = ui::DomCodeToUsLayoutNonLocatedKeyboardCode(chord.dom_code);
++  // "A" or "!" implies Shift on a US layout.
++  if (ui::DomCodeToUsLayoutCharacter(chord.dom_code, 0) != c &&
++      ui::DomCodeToUsLayoutCharacter(chord.dom_code, ui::EF_SHIFT_DOWN) == c) {
++    chord.flags |= ui::EF_SHIFT_DOWN;
++  }
++}
++
++}  // namespace
++
++base::expected<KeyChord, std::string> ParseKeyChord(std::string_view text) {
++  if (text.empty()) {
++    return base::unexpected("Empty key");
++  }
++  std::vector<std::string_view> tokens = SplitChord(text);
++  if (tokens.empty()) {
++    return base::unexpected(base::StrCat({"Cannot parse key '", text, "'"}));
++  }
++
++  KeyChord chord;
++  for (size_t i = 0; i + 1 < tokens.size(); ++i) {
++    const int flag = ModifierFlag(tokens[i]);
++    if (!flag) {
++      return base::unexpected(
++          base::StrCat({"Unknown modifier '", tokens[i], "' in '", text, "'"}));
++    }
++    chord.flags |= flag;
++  }
++
++  const std::string_view key = CanonicalKeyName(tokens.back());
++
++  // A lone modifier ("Shift", "Meta") presses that modifier key.
++  if (const int flag = ModifierFlag(key)) {
++    const std::string_view dom_name = flag == ui::EF_SHIFT_DOWN     ? "Shift"
++                                      : flag == ui::EF_CONTROL_DOWN ? "Control"
++                                      : flag == ui::EF_ALT_DOWN     ? "Alt"
++                                                                    : "Meta";
++    chord.dom_key = ui::KeycodeConverter::KeyStringToDomKey(dom_name);
++    chord.key_code = ui::NonPrintableDomKeyToKeyboardCode(chord.dom_key);
++    chord.dom_code = ui::UsLayoutDomKeyToDomCode(chord.dom_key);
++    chord.flags |= flag;
++    return chord;
++  }
++
++  // Single printable character ("a", "A", "1", "/", "\u00e9").
++  const std::u16string key16 = base::UTF8ToUTF16(key);
++  if (key16.size() == 1) {
++    ResolveCharacter(key16[0], chord);
++    // "Shift+a" types "A", as on a real keyboard.
++    if (chord.dom_code != ui::DomCode::NONE &&
++        (chord.flags & ui::EF_SHIFT_DOWN)) {
++      if (const char16_t shifted =
++              ui::DomCodeToUsLayoutCharacter(chord.dom_code, chord.flags)) {
++        chord.character = shifted;
++        chord.dom_key = ui::DomKey::FromCharacter(shifted);
++      }
++    }
++    return chord;
++  }
++  if (key16.size() == 2 && key16[0] >= 0xD800 && key16[0] <= 0xDBFF) {
++    return base::unexpected(base::StrCat(
++        {"'", key, "' has no key on a US layout; use insertText"}));
++  }
++
++  // Named DOM key value ("Enter", "Escape", "ArrowDown", "Backspace", "F5").
++  // Enter, Tab, Backspace and Escape are encoded as characters.
++  const ui::DomKey named = ui::KeycodeConverter::KeyStringToDomKey(key);
++  if (named.IsValid()) {
++    const ui::KeyboardCode key_code =
++        ui::NonPrintableDomKeyToKeyboardCode(named);
++    if (key_code != ui::VKEY_UNKNOWN) {
++      chord.dom_key = named;
++      chord.key_code = key_code;
++      chord.dom_code = ui::UsLayoutDomKeyToDomCode(named);
++      chord.character =
++          named.IsCharacter() ? static_cast<char16_t>(named.ToCharacter()) : 0;
++      return chord;
++    }
++  }
++
++  // DOM code ("KeyA", "Digit1", "Space", "Minus").
++  const ui::DomCode code = ui::KeycodeConverter::CodeStringToDomCode(key);
++  if (code != ui::DomCode::NONE) {
++    ui::DomKey dom_key;
++    ui::KeyboardCode key_code = ui::VKEY_UNKNOWN;
++    if (ui::DomCodeToUsLayoutDomKey(code, chord.flags, &dom_key, &key_code)) {
++      chord.dom_code = code;
++      chord.dom_key = dom_key;
++      chord.key_code = key_code;
++      chord.character = dom_key.IsCharacter()
++                            ? static_cast<char16_t>(dom_key.ToCharacter())
++                            : 0;
++      return chord;
++    }
++  }
++
++  return base::unexpected(base::StrCat({"Unknown key '", key, "'"}));
++}
++
++std::string AcceleratorToKeyString(const ui::Accelerator& accelerator) {
++  std::string result;
++  const int modifiers = accelerator.modifiers();
++  if (modifiers & ui::EF_CONTROL_DOWN) {
++    result += "Control+";
++  }
++  if (modifiers & ui::EF_ALT_DOWN) {
++    result += "Alt+";
++  }
++  if (modifiers & ui::EF_SHIFT_DOWN) {
++    result += "Shift+";
++  }
++  if (modifiers & ui::EF_COMMAND_DOWN) {
++    result += "Meta+";
++  }
++  std::string name;
++  const ui::DomCode code =
++      ui::UsLayoutKeyboardCodeToDomCode(accelerator.key_code());
++  ui::DomKey key;
++  ui::KeyboardCode key_code = ui::VKEY_UNKNOWN;
++  if (code != ui::DomCode::NONE &&
++      ui::DomCodeToUsLayoutDomKey(code, /*flags=*/0, &key, &key_code)) {
++    name = ui::KeycodeConverter::DomKeyToKeyString(key);
++  }
++  if (name.empty()) {
++    name = ui::KeycodeConverter::DomCodeToCodeString(code);
++  }
++  if (name.empty()) {
++    const int vkey_code = static_cast<int>(accelerator.key_code());
++    name = base::StrCat({"VKEY_", base::NumberToString(vkey_code)});
++  }
++  if (name.size() == 1) {
++    name = base::ToUpperASCII(name);
++  }
++  return result + name;
++}
++
++}  // namespace executor
+diff --git a/chrome/browser/ui/views/executor/key_parser.h b/chrome/browser/ui/views/executor/key_parser.h
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/ui/views/executor/key_parser.h
+@@ -0,0 +1,45 @@
++// Copyright 2026 The Executor Browser Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_VIEWS_EXECUTOR_KEY_PARSER_H_
++#define CHROME_BROWSER_UI_VIEWS_EXECUTOR_KEY_PARSER_H_
++
++#include <string>
++#include <string_view>
++
++#include "base/types/expected.h"
++#include "ui/events/keycodes/dom/dom_code.h"
++#include "ui/events/keycodes/dom/dom_key.h"
++#include "ui/events/keycodes/keyboard_codes.h"
++
++namespace ui {
++class Accelerator;
++}
++
++namespace executor {
++
++// One chord in Playwright key syntax ("Meta+T", "Enter", "Shift+ArrowDown",
++// "a", "KeyA", "Control+Shift++"), resolved against a US layout.
++struct KeyChord {
++  // ui::EventFlags modifiers (EF_COMMAND_DOWN, EF_SHIFT_DOWN, ...).
++  int flags = 0;
++  ui::KeyboardCode key_code = ui::VKEY_UNKNOWN;
++  ui::DomCode dom_code = ui::DomCode::NONE;
++  ui::DomKey dom_key = ui::DomKey::NONE;
++  // The character the key produces with `flags`, or 0 for non-printable keys.
++  char16_t character = 0;
++};
++
++// Parses one chord. Modifier names: Shift, Control (Ctrl), Alt (Option),
++// Meta (Cmd, Command), and ControlOrMeta (Meta on macOS). The key is a DOM
++// key value ("Enter", "ArrowDown", "F5"), a DOM code ("KeyA", "Digit1",
++// "Space") or a single character. Returns an error message on failure.
++base::expected<KeyChord, std::string> ParseKeyChord(std::string_view chord);
++
++// The inverse, for reporting shortcuts: "Meta+Shift+T", "Meta+ArrowLeft".
++std::string AcceleratorToKeyString(const ui::Accelerator& accelerator);
++
++}  // namespace executor
++
++#endif  // CHROME_BROWSER_UI_VIEWS_EXECUTOR_KEY_PARSER_H_
+diff --git a/chrome/browser/ui/views/executor/native_menu_tracker_mac.h b/chrome/browser/ui/views/executor/native_menu_tracker_mac.h
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/ui/views/executor/native_menu_tracker_mac.h
+@@ -0,0 +1,76 @@
++// Copyright 2026 The Executor Browser Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_VIEWS_EXECUTOR_NATIVE_MENU_TRACKER_MAC_H_
++#define CHROME_BROWSER_UI_VIEWS_EXECUTOR_NATIVE_MENU_TRACKER_MAC_H_
++
++#include <optional>
++#include <string>
++#include <string_view>
++#include <vector>
++
++#include "base/types/expected.h"
++
++// Native NSMenus are outside the views tree: web-page context menus, <select>
++// popups, views context menus a human opened, and the main menu bar. These
++// functions read, activate and close them in-process. UI thread only.
++namespace executor {
++
++struct NativeMenuItem {
++  NativeMenuItem();
++  NativeMenuItem(const NativeMenuItem&);
++  NativeMenuItem& operator=(const NativeMenuItem&);
++  ~NativeMenuItem();
++
++  // "m<serial>.<index>[.<index>]*" or "mm.<index>[.<index>]*".
++  std::string ref;
++  std::string label;
++  bool enabled = false;
++  bool checked = false;
++  bool separator = false;
++  // The model command id (open menus) or IDC_* tag (main menu), if known.
++  std::optional<int> command_id;
++  // Playwright key syntax, for example "Meta+Shift+T". Empty if none.
++  std::string accelerator;
++  std::vector<NativeMenuItem> children;
++};
++
++struct NativeMenu {
++  NativeMenu();
++  NativeMenu(const NativeMenu&);
++  NativeMenu& operator=(const NativeMenu&);
++  ~NativeMenu();
++
++  // "m<serial>". The serial is unique for the browser's lifetime.
++  std::string ref;
++  // PDL NativeSurface.kind: "contextMenu" (model-backed) or "popupMenu"
++  // (<select> and other menus).
++  std::string kind;
++  // The browser window whose context opened the menu, if known.
++  std::optional<int> window_id;
++  std::vector<NativeMenuItem> items;
++};
++
++// Starts observing NSMenu tracking notifications. Idempotent. Menus opened
++// before this call are still found through ui::ElementTrackerMac.
++void StartNativeMenuTracking();
++
++// Every open root NSMenu that is not the main menu bar.
++std::vector<NativeMenu> GetOpenNativeMenus();
++
++// Activates the item at `ref` ("m..." open menu, "mm..." main menu bar), then
++// closes the open menu it belongs to. Run it inside RunAgentUiAction: an open
++// menu must be activated before its tracking loop exits.
++base::expected<void, std::string> ActivateNativeMenuItem(std::string_view ref);
++
++// Closes every open NSMenu.
++void CancelNativeMenus();
++
++// Every main-menu item that dispatches a browser command (commandDispatch:,
++// tag = IDC_*), after validating the menus.
++std::vector<NativeMenuItem> GetMainMenuCommands();
++
++}  // namespace executor
++
++#endif  // CHROME_BROWSER_UI_VIEWS_EXECUTOR_NATIVE_MENU_TRACKER_MAC_H_
+diff --git a/chrome/browser/ui/views/executor/native_menu_tracker_mac.mm b/chrome/browser/ui/views/executor/native_menu_tracker_mac.mm
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/ui/views/executor/native_menu_tracker_mac.mm
+@@ -0,0 +1,446 @@
++// Copyright 2026 The Executor Browser Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/views/executor/native_menu_tracker_mac.h"
++
++#import <AppKit/AppKit.h>
++
++#include <map>
++#include <utility>
++
++#include "base/apple/foundation_util.h"
++#include "base/no_destructor.h"
++#include "base/strings/strcat.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/strings/string_split.h"
++#include "base/strings/sys_string_conversions.h"
++#include "chrome/browser/ui/views/executor/widget_enumerator.h"
++#include "ui/base/interaction/element_tracker_mac.h"
++#include "ui/base/models/menu_model.h"
++#import "ui/menus/cocoa/menu_controller.h"
++#include "ui/views/interaction/element_tracker_views.h"
++#include "ui/views/widget/widget.h"
++
++namespace executor {
++
++namespace {
++
++// Open root menus by serial. NSMenu pointers are strong (ARC) so a serial
++// never resolves to a reused address.
++class OpenMenus {
++ public:
++  struct Entry {
++    NSMenu* __strong menu;
++    std::optional<int> window_id;
++  };
++
++  static OpenMenus& Get() {
++    static base::NoDestructor<OpenMenus> instance;
++    return *instance;
++  }
++
++  void StartObserving() {
++    if (begin_observer_) {
++      return;
++    }
++    NSNotificationCenter* center = NSNotificationCenter.defaultCenter;
++    begin_observer_ = [center
++        addObserverForName:NSMenuDidBeginTrackingNotification
++                    object:nil
++                     queue:nil
++                usingBlock:^(NSNotification* notification) {
++                  OpenMenus::Get().Add(
++                      base::apple::ObjCCast<NSMenu>(notification.object),
++                      std::nullopt);
++                }];
++    end_observer_ = [center
++        addObserverForName:NSMenuDidEndTrackingNotification
++                    object:nil
++                     queue:nil
++                usingBlock:^(NSNotification* notification) {
++                  OpenMenus::Get().Remove(
++                      base::apple::ObjCCast<NSMenu>(notification.object));
++                }];
++  }
++
++  // Adds root menus registered with ElementTrackerMac by ui::ShowContextMenu
++  // (ui/base/cocoa/menu_utils.mm), which carry their browser window.
++  void SyncWithElementTracker() {
++    for (const WidgetGroup& group :
++         EnumerateWidgetGroups(/*include_hidden=*/false)) {
++      ui::ElementContext context =
++          views::ElementTrackerViews::GetContextForWidget(group.root);
++      if (!context) {
++        continue;
++      }
++      if (NSMenu* menu =
++              ui::ElementTrackerMac::GetInstance()->GetRootMenuForContext(
++                  context)) {
++        Add(menu, group.window_id);
++      }
++    }
++  }
++
++  const std::map<int, Entry>& entries() const { return entries_; }
++
++  NSMenu* Find(int serial) const {
++    auto it = entries_.find(serial);
++    return it == entries_.end() ? nil : it->second.menu;
++  }
++
++  void Clear() { entries_.clear(); }
++
++ private:
++  friend class base::NoDestructor<OpenMenus>;
++  OpenMenus() = default;
++  ~OpenMenus() = default;
++
++  static bool IsMainMenuOrSubmenu(NSMenu* menu) {
++    for (NSMenu* m = menu; m; m = m.supermenu) {
++      if (m == NSApp.mainMenu) {
++        return true;
++      }
++    }
++    return false;
++  }
++
++  void Add(NSMenu* menu, std::optional<int> window_id) {
++    // Submenus are reached through their root; the menu bar is "mm".
++    if (!menu || menu.supermenu || IsMainMenuOrSubmenu(menu)) {
++      return;
++    }
++    for (auto& [serial, entry] : entries_) {
++      if (entry.menu == menu) {
++        if (window_id) {
++          entry.window_id = window_id;
++        }
++        return;
++      }
++    }
++    entries_.emplace(next_serial_++, Entry{menu, window_id});
++  }
++
++  void Remove(NSMenu* menu) {
++    if (!menu) {
++      return;
++    }
++    std::erase_if(entries_, [menu](const auto& pair) {
++      return pair.second.menu == menu;
++    });
++  }
++
++  id __strong begin_observer_ = nil;
++  id __strong end_observer_ = nil;
++  int next_serial_ = 1;
++  std::map<int, Entry> entries_;
++};
++
++std::string KeyName(unichar c) {
++  switch (c) {
++    case '\r':
++    case NSEnterCharacter:
++      return "Enter";
++    case '\t':
++      return "Tab";
++    case 0x1B:
++      return "Escape";
++    case NSBackspaceCharacter:
++    case NSDeleteCharacter:
++      return "Backspace";
++    case NSDeleteFunctionKey:
++      return "Delete";
++    case NSUpArrowFunctionKey:
++      return "ArrowUp";
++    case NSDownArrowFunctionKey:
++      return "ArrowDown";
++    case NSLeftArrowFunctionKey:
++      return "ArrowLeft";
++    case NSRightArrowFunctionKey:
++      return "ArrowRight";
++    case NSHomeFunctionKey:
++      return "Home";
++    case NSEndFunctionKey:
++      return "End";
++    case NSPageUpFunctionKey:
++      return "PageUp";
++    case NSPageDownFunctionKey:
++      return "PageDown";
++    case ' ':
++      return "Space";
++  }
++  if (c >= NSF1FunctionKey && c <= NSF35FunctionKey) {
++    return "F" + base::NumberToString(c - NSF1FunctionKey + 1);
++  }
++  return base::SysNSStringToUTF8(
++      [[NSString stringWithCharacters:&c length:1] uppercaseString]);
++}
++
++// "Meta+Shift+T" for an item's key equivalent, or "".
++std::string AcceleratorFor(NSMenuItem* item) {
++  NSString* key = item.keyEquivalent;
++  if (!key.length) {
++    return std::string();
++  }
++  const unichar c = [key characterAtIndex:0];
++  NSEventModifierFlags mask = item.keyEquivalentModifierMask;
++  // An uppercase letter key equivalent implies Shift.
++  if ([NSCharacterSet.uppercaseLetterCharacterSet characterIsMember:c]) {
++    mask |= NSEventModifierFlagShift;
++  }
++  std::string result;
++  if (mask & NSEventModifierFlagControl) {
++    result += "Control+";
++  }
++  if (mask & NSEventModifierFlagOption) {
++    result += "Alt+";
++  }
++  if (mask & NSEventModifierFlagShift) {
++    result += "Shift+";
++  }
++  if (mask & NSEventModifierFlagCommand) {
++    result += "Meta+";
++  }
++  return result + KeyName(c);
++}
++
++// Main-menu items carry tag = IDC_* and action commandDispatch:
++// (chrome/browser/ui/cocoa/main_menu_builder.h).
++bool IsCommandDispatchItem(NSMenuItem* item) {
++  return item.tag > 0 &&
++         (item.action == NSSelectorFromString(@"commandDispatch:") ||
++          item.action ==
++              NSSelectorFromString(@"commandDispatchUsingKeyModifiers:"));
++}
++
++NativeMenuItem DescribeItem(NSMenuItem* item,
++                            const std::string& ref,
++                            ui::MenuModel* model,
++                            bool is_main_menu) {
++  NativeMenuItem result;
++  result.ref = ref;
++  result.separator = item.separatorItem;
++  result.label = base::SysNSStringToUTF8(item.title ?: @"");
++  result.enabled = item.enabled;
++  result.checked = item.state == NSControlStateValueOn;
++  result.accelerator = AcceleratorFor(item);
++  if (is_main_menu) {
++    if (IsCommandDispatchItem(item)) {
++      result.command_id = static_cast<int>(item.tag);
++    }
++  } else if (model && item.tag >= 0 &&
++             static_cast<size_t>(item.tag) < model->GetItemCount()) {
++    // MenuControllerCocoa tags items with their model index
++    // (ui/menus/cocoa/menu_controller.mm).
++    result.command_id = model->GetCommandIdAt(static_cast<size_t>(item.tag));
++  }
++  return result;
++}
++
++void DescribeMenu(NSMenu* menu,
++                  const std::string& ref,
++                  ui::MenuModel* model,
++                  bool is_main_menu,
++                  std::vector<NativeMenuItem>& out) {
++  for (NSInteger i = 0; i < menu.numberOfItems; ++i) {
++    NSMenuItem* item = [menu itemAtIndex:i];
++    if (item.hidden) {
++      continue;
++    }
++    NativeMenuItem described =
++        DescribeItem(item, base::StrCat({ref, ".", base::NumberToString(i)}),
++                     model, is_main_menu);
++    if (item.submenu) {
++      // Submenu tags index the submenu's own model, which is not reachable
++      // from here; report their command ids only for the main menu.
++      DescribeMenu(item.submenu, described.ref, nullptr, is_main_menu,
++                   described.children);
++    }
++    out.push_back(std::move(described));
++  }
++}
++
++ui::MenuModel* ModelFor(NSMenu* menu) {
++  MenuControllerCocoa* controller =
++      base::apple::ObjCCast<MenuControllerCocoa>(menu.delegate);
++  return controller ? controller.model : nullptr;
++}
++
++void CloseMenu(NSMenu* menu) {
++  if (MenuControllerCocoa* controller =
++          base::apple::ObjCCast<MenuControllerCocoa>(menu.delegate)) {
++    [controller cancel];
++  } else {
++    [menu cancelTracking];
++  }
++}
++
++// Parses "<index>.<index>..." into indices.
++std::optional<std::vector<NSInteger>> ParsePath(std::string_view path) {
++  std::vector<NSInteger> indices;
++  if (path.empty()) {
++    return indices;
++  }
++  for (std::string_view part : base::SplitStringPiece(
++           path, ".", base::KEEP_WHITESPACE, base::SPLIT_WANT_ALL)) {
++    int index = 0;
++    if (!base::StringToInt(part, &index) || index < 0) {
++      return std::nullopt;
++    }
++    indices.push_back(index);
++  }
++  return indices;
++}
++
++}  // namespace
++
++NativeMenuItem::NativeMenuItem() = default;
++NativeMenuItem::NativeMenuItem(const NativeMenuItem&) = default;
++NativeMenuItem& NativeMenuItem::operator=(const NativeMenuItem&) = default;
++NativeMenuItem::~NativeMenuItem() = default;
++
++NativeMenu::NativeMenu() = default;
++NativeMenu::NativeMenu(const NativeMenu&) = default;
++NativeMenu& NativeMenu::operator=(const NativeMenu&) = default;
++NativeMenu::~NativeMenu() = default;
++
++void StartNativeMenuTracking() {
++  OpenMenus::Get().StartObserving();
++}
++
++std::vector<NativeMenu> GetOpenNativeMenus() {
++  OpenMenus& open = OpenMenus::Get();
++  open.SyncWithElementTracker();
++  std::vector<NativeMenu> result;
++  for (const auto& [serial, entry] : open.entries()) {
++    NativeMenu menu;
++    menu.ref = kMenuRefPrefix + base::NumberToString(serial);
++    ui::MenuModel* model = ModelFor(entry.menu);
++    menu.kind = model ? "contextMenu" : "popupMenu";
++    menu.window_id = entry.window_id;
++    DescribeMenu(entry.menu, menu.ref, model, /*is_main_menu=*/false,
++                 menu.items);
++    result.push_back(std::move(menu));
++  }
++  return result;
++}
++
++base::expected<void, std::string> ActivateNativeMenuItem(std::string_view ref) {
++  if (ref.size() < 2 || ref[0] != kMenuRefPrefix) {
++    return base::unexpected(base::StrCat({"Not a menu ref: ", ref}));
++  }
++  const bool is_main_menu = ref[1] == kMenuRefPrefix;
++  NSMenu* root = nil;
++  std::string_view path;
++  if (is_main_menu) {
++    root = NSApp.mainMenu;
++    path = ref.substr(2);
++  } else {
++    const size_t dot = ref.find('.');
++    int serial = 0;
++    if (!base::StringToInt(ref.substr(1, dot == std::string_view::npos
++                                             ? std::string_view::npos
++                                             : dot - 1),
++                           &serial)) {
++      return base::unexpected(base::StrCat({"Bad menu ref: ", ref}));
++    }
++    OpenMenus::Get().SyncWithElementTracker();
++    root = OpenMenus::Get().Find(serial);
++    path = dot == std::string_view::npos ? std::string_view() : ref.substr(dot);
++  }
++  if (!root) {
++    return base::unexpected(
++        base::StrCat({"Menu ", ref, " is not open (refs from an earlier "
++                                    "getViewTree go stale when it closes)"}));
++  }
++  if (!path.empty() && path[0] == '.') {
++    path.remove_prefix(1);
++  }
++  std::optional<std::vector<NSInteger>> indices = ParsePath(path);
++  if (!indices || indices->empty()) {
++    return base::unexpected(base::StrCat({"Ref ", ref, " names no item"}));
++  }
++
++  NSMenu* menu = root;
++  for (size_t i = 0; i < indices->size(); ++i) {
++    const NSInteger index = (*indices)[i];
++    if (is_main_menu) {
++      // Main-menu items are validated lazily, when the menu bar opens.
++      [menu update];
++    }
++    if (index >= menu.numberOfItems) {
++      return base::unexpected(base::StrCat({"No item at ", ref}));
++    }
++    NSMenuItem* item = [menu itemAtIndex:index];
++    if (i + 1 < indices->size()) {
++      if (!item.submenu) {
++        return base::unexpected(base::StrCat({"No submenu at ", ref}));
++      }
++      menu = item.submenu;
++      continue;
++    }
++    if (item.separatorItem || !item.enabled || item.hidden) {
++      return base::unexpected(
++          base::StrCat({"Menu item ", ref, " is disabled"}));
++    }
++    if (item.submenu) {
++      return base::unexpected(base::StrCat(
++          {"Menu item ", ref, " opens a submenu; pick one of its items"}));
++    }
++    // Same sequence as ui/base/interaction/interaction_test_util_mac.mm.
++    [menu performActionForItemAtIndex:index];
++    if (!is_main_menu) {
++      CloseMenu(root);
++    }
++    return base::ok();
++  }
++  return base::unexpected(base::StrCat({"Ref ", ref, " names no item"}));
++}
++
++void CancelNativeMenus() {
++  // Copy first: closing a menu posts the end-tracking notification, which
++  // mutates the map.
++  std::vector<NSMenu*> menus;
++  for (const auto& [serial, entry] : OpenMenus::Get().entries()) {
++    menus.push_back(entry.menu);
++  }
++  for (NSMenu* menu : menus) {
++    CloseMenu(menu);
++  }
++}
++
++std::vector<NativeMenuItem> GetMainMenuCommands() {
++  std::vector<NativeMenuItem> commands;
++  NSMenu* main_menu = NSApp.mainMenu;
++  if (!main_menu) {
++    return commands;
++  }
++  // Depth-first over the menu bar, validating each menu first.
++  struct Pending {
++    NSMenu* __strong menu;
++    std::string ref;
++  };
++  std::vector<Pending> stack;
++  stack.push_back({main_menu, "mm"});
++  while (!stack.empty()) {
++    Pending pending = std::move(stack.back());
++    stack.pop_back();
++    [pending.menu update];
++    for (NSInteger i = 0; i < pending.menu.numberOfItems; ++i) {
++      NSMenuItem* item = [pending.menu itemAtIndex:i];
++      const std::string ref =
++          base::StrCat({pending.ref, ".", base::NumberToString(i)});
++      if (item.submenu) {
++        stack.push_back({item.submenu, ref});
++        continue;
++      }
++      if (!item.hidden && IsCommandDispatchItem(item)) {
++        commands.push_back(
++            DescribeItem(item, ref, nullptr, /*is_main_menu=*/true));
++      }
++    }
++  }
++  return commands;
++}
++
++}  // namespace executor
+diff --git a/chrome/browser/ui/views/executor/tab_model.cc b/chrome/browser/ui/views/executor/tab_model.cc
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/ui/views/executor/tab_model.cc
+@@ -0,0 +1,166 @@
++// Copyright 2026 The Executor Browser Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/views/executor/tab_model.h"
++
++#include <utility>
++
++#include "base/files/file_path.h"
++#include "base/strings/strcat.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/strings/utf_string_conversions.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
++#include "chrome/browser/ui/tabs/tab_group_model.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
++#include "chrome/browser/ui/views/executor/view_tree.h"
++#include "components/sessions/core/session_id.h"
++#include "components/split_tabs/split_tab_id.h"
++#include "components/tab_groups/tab_group_color.h"
++#include "components/tab_groups/tab_group_id.h"
++#include "components/tab_groups/tab_group_visual_data.h"
++#include "components/tabs/public/tab_group.h"
++#include "components/tabs/public/tab_interface.h"
++#include "content/public/browser/devtools_agent_host.h"
++#include "content/public/browser/web_contents.h"
++#include "url/gurl.h"
++
++namespace executor {
++
++namespace {
++
++using protocol::Executor::Tab;
++using ProtocolTabGroup = protocol::Executor::TabGroup;
++using protocol::Executor::TabWindow;
++
++std::string ColorName(tab_groups::TabGroupColorId color) {
++  switch (color) {
++    case tab_groups::TabGroupColorId::kGrey:
++      return "grey";
++    case tab_groups::TabGroupColorId::kBlue:
++      return "blue";
++    case tab_groups::TabGroupColorId::kRed:
++      return "red";
++    case tab_groups::TabGroupColorId::kYellow:
++      return "yellow";
++    case tab_groups::TabGroupColorId::kGreen:
++      return "green";
++    case tab_groups::TabGroupColorId::kPink:
++      return "pink";
++    case tab_groups::TabGroupColorId::kPurple:
++      return "purple";
++    case tab_groups::TabGroupColorId::kCyan:
++      return "cyan";
++    case tab_groups::TabGroupColorId::kOrange:
++      return "orange";
++    default:
++      return base::NumberToString(static_cast<int>(color));
++  }
++}
++
++std::unique_ptr<Tab> BuildTab(TabStripModel* model, int index) {
++  tabs::TabInterface* tab = model->GetTabAtIndex(index);
++  content::WebContents* contents = tab->GetContents();
++  std::unique_ptr<Tab> result =
++      Tab::Create()
++          .SetTargetId(TargetIdForWebContents(contents))
++          .SetTabTargetId(
++              content::DevToolsAgentHost::GetOrCreateForTab(contents)->GetId())
++          .SetIndex(index)
++          .SetTitle(base::UTF16ToUTF8(contents->GetTitle()))
++          .SetUrl(contents->GetVisibleURL().spec())
++          .SetActive(index == model->active_index())
++          .SetPinned(tab->IsPinned())
++          .SetMuted(contents->IsAudioMuted())
++          .SetAudible(contents->IsCurrentlyAudible())
++          .SetDiscarded(contents->WasDiscarded())
++          .SetLoading(contents->IsLoading())
++          .Build();
++  if (std::optional<tab_groups::TabGroupId> group = tab->GetGroup()) {
++    result->SetGroupId(group->ToString());
++  }
++  if (std::optional<split_tabs::SplitTabId> split = tab->GetSplit()) {
++    result->SetSplitId(split->ToString());
++  }
++  return result;
++}
++
++std::unique_ptr<TabWindow> BuildTabWindow(BrowserWindowInterface* browser) {
++  TabStripModel* model = browser->GetTabStripModel();
++
++  auto tabs = std::make_unique<protocol::Array<Tab>>();
++  for (int i = 0; i < model->count(); ++i) {
++    tabs->push_back(BuildTab(model, i));
++  }
++
++  auto groups = std::make_unique<protocol::Array<ProtocolTabGroup>>();
++  if (TabGroupModel* group_model = model->group_model()) {
++    for (const tab_groups::TabGroupId& id : group_model->ListTabGroups()) {
++      TabGroup* group = group_model->GetTabGroup(id);
++      if (!group || !group->visual_data()) {
++        continue;
++      }
++      const tab_groups::TabGroupVisualData* visual = group->visual_data();
++      groups->push_back(ProtocolTabGroup::Create()
++                            .SetGroupId(id.ToString())
++                            .SetTitle(base::UTF16ToUTF8(visual->title()))
++                            .SetColor(ColorName(visual->color()))
++                            .SetCollapsed(visual->is_collapsed())
++                            .Build());
++    }
++  }
++
++  const tabs::VerticalTabStripStateController* vertical =
++      tabs::VerticalTabStripStateController::From(browser);
++  Profile* profile = browser->GetProfile();
++  std::unique_ptr<TabWindow> window =
++      TabWindow::Create()
++          .SetWindowId(browser->GetSessionID().id())
++          .SetProfileDir(ProfileDirFor(profile))
++          .SetLastActive(browser ==
++                         GetLastActiveBrowserWindowInterfaceWithAnyProfile())
++          .SetActiveIndex(model->active_index())
++          .SetVerticalTabs(vertical && vertical->ShouldDisplayVerticalTabs())
++          .SetTabs(std::move(tabs))
++          .SetGroups(std::move(groups))
++          .Build();
++  window->SetBrowserContextId(profile->UniqueId());
++  return window;
++}
++
++}  // namespace
++
++std::string ProfileDirFor(Profile* profile) {
++  if (!profile) {
++    return std::string();
++  }
++  if (profile->IsOffTheRecord()) {
++    return base::StrCat(
++        {ProfileDirFor(profile->GetOriginalProfile()), "/incognito"});
++  }
++  return profile->GetPath().BaseName().AsUTF8Unsafe();
++}
++
++base::expected<std::unique_ptr<protocol::Array<TabWindow>>, std::string>
++GetTabModel(std::optional<int> window_id) {
++  auto windows = std::make_unique<protocol::Array<TabWindow>>();
++  for (BrowserWindowInterface* browser : GetAllBrowserWindowInterfaces()) {
++    if (browser->IsDeleteScheduled() || !browser->GetTabStripModel()) {
++      continue;
++    }
++    if (window_id && browser->GetSessionID().id() != *window_id) {
++      continue;
++    }
++    windows->push_back(BuildTabWindow(browser));
++  }
++  if (window_id && windows->empty()) {
++    return base::unexpected(base::StrCat(
++        {"No browser window ", base::NumberToString(*window_id)}));
++  }
++  return windows;
++}
++
++}  // namespace executor
+diff --git a/chrome/browser/ui/views/executor/tab_model.h b/chrome/browser/ui/views/executor/tab_model.h
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/ui/views/executor/tab_model.h
+@@ -0,0 +1,33 @@
++// Copyright 2026 The Executor Browser Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_VIEWS_EXECUTOR_TAB_MODEL_H_
++#define CHROME_BROWSER_UI_VIEWS_EXECUTOR_TAB_MODEL_H_
++
++#include <memory>
++#include <optional>
++#include <string>
++
++#include "base/types/expected.h"
++#include "chrome/browser/devtools/protocol/executor.h"
++
++class Profile;
++
++namespace executor {
++
++// The profile's directory base name ("Default", "Profile 1"), stable across
++// launches. Incognito profiles report "<dir>/incognito".
++std::string ProfileDirFor(Profile* profile);
++
++// Executor.getTabModel: windows, tabs (with their CDP page and tab target
++// ids), groups, pins and the active tab, read from the browser model. All
++// browser windows, or only `window_id`.
++base::expected<
++    std::unique_ptr<protocol::Array<protocol::Executor::TabWindow>>,
++    std::string>
++GetTabModel(std::optional<int> window_id);
++
++}  // namespace executor
++
++#endif  // CHROME_BROWSER_UI_VIEWS_EXECUTOR_TAB_MODEL_H_
+diff --git a/chrome/browser/ui/views/executor/ui_input_injector.h b/chrome/browser/ui/views/executor/ui_input_injector.h
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/ui/views/executor/ui_input_injector.h
+@@ -0,0 +1,181 @@
++// Copyright 2026 The Executor Browser Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_VIEWS_EXECUTOR_UI_INPUT_INJECTOR_H_
++#define CHROME_BROWSER_UI_VIEWS_EXECUTOR_UI_INPUT_INJECTOR_H_
++
++#include <optional>
++#include <string>
++#include <string_view>
++#include <vector>
++
++#include "base/types/expected.h"
++
++// Agent input for the browser's own UI, injected in-process at the same entry
++// points AppKit hands real events to: views::Widget::OnMouseEvent for the
++// mouse, the widget's InputMethod (FocusManager, then the focused view) for
++// keys, and the focused ui::TextInputClient for text. No NSEvent is posted,
++// so the system cursor does not move, no TCC grant is needed, and the window
++// does not have to be key.
++//
++// Every Inject*/RunBrowserCommand function must run inside
++// RunAgentUiAction(): outside the CDP task, with nested tasks allowed and
++// views::ScopedAgentInput active. Requests carry refs and window ids, never
++// pointers; they are resolved when the action runs.
++namespace executor {
++
++enum class HitKind {
++  kView,
++  kWebContent,
++  kNativeMenuItem,
++  kCaption,
++  kBlockedByModal,
++  kObscured,
++  kNoTarget,
++  kRefused,
++};
++
++// PDL HitResult.kind.
++std::string_view HitKindToString(HitKind kind);
++
++struct HitResult {
++  HitResult();
++  HitResult(const HitResult&);
++  HitResult& operator=(const HitResult&);
++  HitResult(HitResult&&);
++  HitResult& operator=(HitResult&&);
++  ~HitResult();
++
++  HitKind kind = HitKind::kNoTarget;
++  // False when nothing was sent.
++  bool dispatched = false;
++  std::optional<std::string> ref;
++  // kWebContent: the page target to drive with CDP Input.* or Playwright.
++  std::optional<std::string> target_id;
++  std::optional<std::string> message;
++  // The action had not returned when the reply was sent.
++  bool nested_loop = false;
++};
++
++enum class MouseButton { kNone, kLeft, kMiddle, kRight };
++
++// Parses PDL MouseButton ("none", "left", "middle", "right").
++std::optional<MouseButton> ParseMouseButton(std::string_view button);
++
++// Converts a CDP Input modifier bitmask (Alt=1, Ctrl=2, Meta=4, Shift=8) to
++// ui::EventFlags.
++int EventFlagsFromCdpModifiers(int modifiers);
++
++// Executor.click: a ref ("v", "w", "b" or a native menu item "m"/"mm"), or a
++// point in window-relative DIP.
++struct ClickRequest {
++  ClickRequest();
++  ClickRequest(const ClickRequest&);
++  ClickRequest& operator=(const ClickRequest&);
++  ~ClickRequest();
++
++  static base::expected<ClickRequest, std::string> From(
++      std::optional<std::string> ref,
++      std::optional<int> window_id,
++      std::optional<double> x,
++      std::optional<double> y,
++      std::optional<std::string> button,
++      std::optional<int> click_count,
++      std::optional<int> cdp_modifiers,
++      std::optional<bool> hover);
++
++  std::optional<std::string> ref;
++  std::optional<int> window_id;
++  double x = 0;
++  double y = 0;
++  MouseButton button = MouseButton::kLeft;
++  int click_count = 1;
++  // ui::EventFlags.
++  int flags = 0;
++  // Send a mouse move to the point first (hover-only controls such as an
++  // inactive tab's close button need it).
++  bool hover = true;
++};
++
++// Executor.dispatchMouseEvent: one raw event at a window-relative DIP point.
++struct MouseEventRequest {
++  MouseEventRequest();
++  MouseEventRequest(const MouseEventRequest&);
++  MouseEventRequest& operator=(const MouseEventRequest&);
++  ~MouseEventRequest();
++
++  int window_id = 0;
++  // PDL type: mouseMoved, mousePressed, mouseReleased, mouseDragged,
++  // mouseWheel, mouseExited.
++  std::string type;
++  double x = 0;
++  double y = 0;
++  MouseButton button = MouseButton::kNone;
++  // ui::EventFlags.
++  int flags = 0;
++  int click_count = 1;
++  double delta_x = 0;
++  double delta_y = 0;
++};
++
++HitResult InjectClick(const ClickRequest& request);
++HitResult InjectMouseEvent(const MouseEventRequest& request);
++
++// One chord of Executor.pressKeys.
++struct KeyOutcome {
++  KeyOutcome();
++  KeyOutcome(const KeyOutcome&);
++  KeyOutcome& operator=(const KeyOutcome&);
++  KeyOutcome(KeyOutcome&&);
++  KeyOutcome& operator=(KeyOutcome&&);
++  ~KeyOutcome();
++
++  std::string key;
++  // PDL KeyResult.handledBy: priorityAccelerator, menu, focusedView,
++  // accelerator, keyEquivalent or none.
++  std::string handled_by;
++  std::optional<std::string> hint;
++};
++
++// Presses each chord in order (key down, then key up) in the window: the
++// widget with a focused view, front to back, else the window itself. Returns
++// an error only if the window does not exist.
++base::expected<std::vector<KeyOutcome>, std::string> InjectKeys(
++    std::optional<int> window_id,
++    const std::vector<std::string>& keys);
++
++struct TextOutcome {
++  TextOutcome();
++  TextOutcome(const TextOutcome&);
++  TextOutcome& operator=(const TextOutcome&);
++  TextOutcome(TextOutcome&&);
++  TextOutcome& operator=(TextOutcome&&);
++  ~TextOutcome();
++
++  bool inserted = false;
++  // The focused view that received the text.
++  std::optional<std::string> focused_ref;
++  std::optional<std::string> hint;
++};
++
++// Inserts `text` into the focused TextInputClient of the window, one
++// character at a time as AppKit's insertText: does; "\n" presses Enter.
++base::expected<TextOutcome, std::string> InjectText(
++    std::optional<int> window_id,
++    const std::string& text);
++
++struct CommandOutcome {
++  bool executed = false;
++};
++
++// Runs an IDC_* command through NativeWidgetMac::ExecuteCommand, the main
++// menu's own route. Errors if there is no such browser window or the browser
++// does not support the command.
++base::expected<CommandOutcome, std::string> RunBrowserCommand(
++    std::optional<int> window_id,
++    int command_id);
++
++}  // namespace executor
++
++#endif  // CHROME_BROWSER_UI_VIEWS_EXECUTOR_UI_INPUT_INJECTOR_H_
+diff --git a/chrome/browser/ui/views/executor/ui_input_injector.mm b/chrome/browser/ui/views/executor/ui_input_injector.mm
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/ui/views/executor/ui_input_injector.mm
+@@ -0,0 +1,797 @@
++// Copyright 2026 The Executor Browser Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/views/executor/ui_input_injector.h"
++
++#include <algorithm>
++#include <cmath>
++#include <tuple>
++#include <utility>
++
++#include "base/containers/fixed_flat_set.h"
++#include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
++#include "base/no_destructor.h"
++#include "base/strings/strcat.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/strings/utf_string_conversions.h"
++#include "base/time/time.h"
++#include "chrome/browser/ui/browser_commands.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/views/executor/key_parser.h"
++#include "chrome/browser/ui/views/executor/native_menu_tracker_mac.h"
++#include "chrome/browser/ui/views/executor/view_tree.h"
++#include "chrome/browser/ui/views/executor/widget_enumerator.h"
++#include "ui/base/hit_test.h"
++#include "ui/base/ime/input_method.h"
++#include "ui/base/ime/text_input_client.h"
++#include "ui/base/mojom/ui_base_types.mojom-shared.h"
++#include "ui/events/event.h"
++#include "ui/events/event_constants.h"
++#include "ui/events/types/event_type.h"
++#include "ui/gfx/geometry/point.h"
++#include "ui/gfx/geometry/point_f.h"
++#include "ui/gfx/geometry/vector2d.h"
++#include "ui/views/controls/menu/menu_controller.h"
++#include "ui/views/controls/native/native_view_host.h"
++#include "ui/views/focus/focus_manager.h"
++#include "ui/views/view.h"
++#include "ui/views/view_utils.h"
++#include "ui/views/widget/widget.h"
++#include "ui/views/widget/widget_delegate.h"
++
++namespace executor {
++
++namespace {
++
++// Gap between synthesized events. Timestamps must strictly increase: views
++// (SelectionController, click counting) compare them.
++constexpr base::TimeDelta kEventGap = base::Microseconds(100);
++
++// Press, drag and release of one dispatchMouseEvent sequence. UI thread only.
++struct PointerState {
++  base::WeakPtr<views::Widget> pressed_widget;
++  // Set at press when the drag would start a tab-detach move loop or a system
++  // drag-and-drop session. Both run nested loops that only real mouse events
++  // end (components/remote_cocoa/app_shim/window_move_loop.mm), which would
++  // wedge the session.
++  std::optional<std::string> refuse_drag_reason;
++  base::TimeTicks last_event_time;
++};
++
++PointerState& GetPointerState() {
++  static base::NoDestructor<PointerState> state;
++  return *state;
++}
++
++base::TimeTicks NextEventTime() {
++  PointerState& state = GetPointerState();
++  state.last_event_time =
++      std::max(base::TimeTicks::Now(), state.last_event_time + kEventGap);
++  return state.last_event_time;
++}
++
++int ButtonFlag(MouseButton button) {
++  switch (button) {
++    case MouseButton::kNone:
++      return 0;
++    case MouseButton::kLeft:
++      return ui::EF_LEFT_MOUSE_BUTTON;
++    case MouseButton::kMiddle:
++      return ui::EF_MIDDLE_MOUSE_BUTTON;
++    case MouseButton::kRight:
++      return ui::EF_RIGHT_MOUSE_BUTTON;
++  }
++}
++
++HitResult Hit(HitKind kind,
++              bool dispatched,
++              std::optional<std::string> ref = std::nullopt,
++              std::optional<std::string> message = std::nullopt) {
++  HitResult result;
++  result.kind = kind;
++  result.dispatched = dispatched;
++  result.ref = std::move(ref);
++  result.message = std::move(message);
++  return result;
++}
++
++HitResult Refused(std::string message) {
++  return Hit(HitKind::kRefused, false, std::nullopt, std::move(message));
++}
++
++// A point resolved to the widget that receives it.
++struct Target {
++  base::WeakPtr<views::Widget> widget;
++  // Root-view coordinates (DIP).
++  gfx::Point in_root;
++  // The view the agent aimed at, if it named one; null for points.
++  raw_ptr<views::View> expected = nullptr;
++};
++
++gfx::Point ToRootPoint(views::Widget* widget, const gfx::Point& screen) {
++  gfx::Point point = screen;
++  views::View::ConvertPointFromScreen(widget->GetRootView(), &point);
++  return point;
++}
++
++// The topmost visible widget of the window that contains the point. AppKit
++// hit-testing (GetLocalProcessWindowAtPoint) is avoided: it skips windows on
++// other Spaces (ui/display/mac/screen_mac.mm).
++base::expected<Target, std::string> TargetAtWindowPoint(int window_id,
++                                                        double x,
++                                                        double y) {
++  std::optional<WidgetGroup> group =
++      FindWidgetGroup(window_id, /*include_hidden=*/false);
++  if (!group) {
++    return base::unexpected(base::StrCat(
++        {"No visible window ", base::NumberToString(window_id)}));
++  }
++  const gfx::Point origin = group->root->GetWindowBoundsInScreen().origin();
++  const gfx::Point screen(origin.x() + static_cast<int>(std::floor(x)),
++                          origin.y() + static_cast<int>(std::floor(y)));
++  for (views::Widget* widget : group->widgets) {
++    if (widget->IsVisible() &&
++        widget->GetWindowBoundsInScreen().Contains(screen)) {
++      Target target;
++      target.widget = widget->GetWeakPtr();
++      target.in_root = ToRootPoint(widget, screen);
++      return target;
++    }
++  }
++  return base::unexpected(base::StrCat(
++      {"(", base::NumberToString(x), ", ", base::NumberToString(y),
++       ") is outside window ", base::NumberToString(window_id)}));
++}
++
++base::expected<Target, std::string> TargetForRef(const std::string& ref) {
++  base::expected<ResolvedRef, std::string> resolved = ResolveRef(ref);
++  if (!resolved.has_value()) {
++    return base::unexpected(resolved.error());
++  }
++  views::Widget* widget = resolved->widget;
++  views::View* view =
++      resolved->view ? resolved->view.get() : widget->GetRootView();
++  if (!view->IsDrawn()) {
++    return base::unexpected(base::StrCat({ref, " is not drawn"}));
++  }
++  Target target;
++  target.widget = widget->GetWeakPtr();
++  target.in_root =
++      ToRootPoint(widget, view->GetBoundsInScreen().CenterPoint());
++  target.expected = resolved->view ? view : nullptr;
++  return target;
++}
++
++// What the window policy in -[NativeWidgetMacNSWindow sendEvent:] and
++// NativeWidgetMacNSWindowHost::GetHitTestResult would do with a real click at
++// `point`; injection bypasses both, so the checks are repeated here.
++// Returns std::nullopt if the event may be sent.
++std::optional<HitResult> CheckTarget(views::Widget* widget,
++                                     const gfx::Point& point,
++                                     views::View* expected) {
++  for (views::Widget* owned :
++       views::Widget::GetAllOwnedWidgets(widget->GetNativeView())) {
++    if (owned->IsVisible() && owned->widget_delegate() &&
++        owned->widget_delegate()->GetModalType() ==
++            ui::mojom::ModalType::kWindow) {
++      return Hit(HitKind::kBlockedByModal, false, RefForWidget(owned),
++                 "A window-modal dialog is open; act on it first");
++    }
++  }
++  if (widget->GetNonClientComponent(point) == HTCAPTION) {
++    return Hit(HitKind::kCaption, false, std::nullopt,
++               "The point is window caption (drag area); use a command to "
++               "move or resize windows");
++  }
++  views::View* hit = widget->GetRootView()->GetEventHandlerForPoint(point);
++  if (!hit) {
++    return Hit(HitKind::kNoTarget, false);
++  }
++  if (views::IsViewClass<views::NativeViewHost>(hit)) {
++    HitResult result =
++        Hit(HitKind::kWebContent, false, RefForView(hit),
++            "Web content: drive this target with CDP Input.* or Playwright");
++    result.target_id = TargetIdForViewOrAncestor(hit);
++    return result;
++  }
++  if (expected && !expected->Contains(hit)) {
++    return Hit(HitKind::kObscured, false, RefForView(hit),
++               "Another view covers the target at its center");
++  }
++  return std::nullopt;
++}
++
++// Without capture, a click outside an open views menu would not close it the
++// way a real click does (MenuController cancels on outside presses only while
++// it holds capture, and agent-opened menus do not take it). Only a menu the
++// agent opened is closed: a menu the person has open keeps its capture and
++// closes on their own clicks, and an agent click elsewhere must not take it
++// away from them.
++void CancelMenusOutside(views::Widget* widget) {
++  views::MenuController* controller =
++      views::MenuController::GetActiveInstance();
++  if (controller && controller->opened_by_agent() &&
++      GetWidgetType(widget) != "menu") {
++    views::MenuController::CancelAllActive();
++  }
++}
++
++// Why a drag that starts on `view` must not be injected, if it must not.
++std::optional<std::string> DragRefusalReason(views::View* view) {
++  static constexpr auto kTabStripClasses =
++      base::MakeFixedFlatSet<std::string_view>(
++          {"Tab", "TabView", "TabStrip", "TabStripView", "TabContainerImpl",
++           "TabGroupHeader", "TabGroupHeaderView", "PinnedTabContainerView",
++           "UnpinnedTabContainerView", "TabStripRegionView",
++           "VerticalTabStripRegionView", "HorizontalTabStripRegionViewNew",
++           "HorizontalTabStripRegionViewOld"});
++  for (views::View* v = view; v; v = v->parent()) {
++    if (kTabStripClasses.contains(v->GetClassName())) {
++      return "Dragging in the tab strip can start a tab-detach move loop that "
++             "only real mouse events end. Use IDC_MOVE_TAB_NEXT, "
++             "IDC_MOVE_TAB_PREVIOUS or IDC_MOVE_TAB_TO_NEW_WINDOW instead";
++    }
++    if (v->drag_controller()) {
++      return "This view starts a system drag-and-drop session, which only "
++             "real mouse events end";
++    }
++  }
++  return std::nullopt;
++}
++
++HitResult ClickAt(const Target& target, const ClickRequest& request) {
++  views::Widget* widget = target.widget.get();
++  if (!widget) {
++    return Hit(HitKind::kNoTarget, false, std::nullopt,
++               "The widget closed before the click");
++  }
++  if (std::optional<HitResult> blocked =
++          CheckTarget(widget, target.in_root, target.expected)) {
++    return *blocked;
++  }
++  // CheckTarget() found a view at the point.
++  const std::string ref = RefForView(
++      target.expected
++          ? target.expected.get()
++          : widget->GetRootView()->GetEventHandlerForPoint(target.in_root));
++  CancelMenusOutside(widget);
++  // Cancelling runs the menus' close callbacks synchronously, and they can
++  // close widgets. `widget` and `target.expected` are not used past here.
++  base::WeakPtr<views::Widget> weak = target.widget;
++  if (!weak) {
++    return Hit(HitKind::kNoTarget, false, ref,
++               "The widget closed when open menus were cancelled");
++  }
++  const gfx::PointF point(target.in_root);
++  const int button = ButtonFlag(request.button);
++  const int flags = button | request.flags;
++
++  if (request.hover) {
++    // A move must carry no button bits, or it becomes a drag
++    // (ui/events/event.cc).
++    ui::MouseEvent move(ui::EventType::kMouseMoved, point, point,
++                        NextEventTime(), request.flags, 0);
++    weak->OnMouseEvent(&move);
++    if (!weak) {
++      return Hit(HitKind::kView, true, ref);
++    }
++  }
++  for (int n = 1; n <= request.click_count; ++n) {
++    // Buttons test both flags and changed_button_flags
++    // (ui/views/controls/button/button_controller.cc).
++    ui::MouseEvent press(ui::EventType::kMousePressed, point, point,
++                         NextEventTime(), flags, button);
++    press.SetClickCount(n);
++    weak->OnMouseEvent(&press);
++    if (!weak) {
++      return Hit(HitKind::kView, true, ref);
++    }
++    ui::MouseEvent release(ui::EventType::kMouseReleased, point, point,
++                           NextEventTime(), flags, button);
++    release.SetClickCount(n);
++    weak->OnMouseEvent(&release);
++    if (!weak) {
++      return Hit(HitKind::kView, true, ref);
++    }
++  }
++  return Hit(HitKind::kView, true, ref);
++}
++
++// The widget keyboard input goes to: the frontmost member with a focused
++// view, else the window itself. When the window is not key its focus is
++// cleared (NativeWidgetMac::OnWindowKeyStatusChanged) until something calls
++// RequestFocus, such as Meta+L or a click on a field.
++views::Widget* KeyTargetFor(const WidgetGroup& group) {
++  for (views::Widget* widget : group.widgets) {
++    if (widget->IsVisible() && widget->GetFocusManager() &&
++        widget->GetFocusManager()->GetFocusedView()) {
++      return widget;
++    }
++  }
++  return group.root;
++}
++
++// The open views menu owned by a member of `group`, if any.
++views::MenuController* MenuControllerFor(const WidgetGroup& group) {
++  views::MenuController* controller =
++      views::MenuController::GetActiveInstance();
++  if (!controller || !controller->owner()) {
++    return nullptr;
++  }
++  for (views::Widget* widget : group.widgets) {
++    if (controller->owner() == widget) {
++      return controller;
++    }
++  }
++  return nullptr;
++}
++
++bool IsWebViewFocused(views::Widget* widget) {
++  views::FocusManager* focus_manager = widget->GetFocusManager();
++  views::View* focused =
++      focus_manager ? focus_manager->GetFocusedView() : nullptr;
++  return focused && TargetIdForViewOrAncestor(focused).has_value();
++}
++
++KeyOutcome PressChord(const WidgetGroup& group, const std::string& key) {
++  KeyOutcome outcome;
++  outcome.key = key;
++  outcome.handled_by = "none";
++
++  base::expected<KeyChord, std::string> chord = ParseKeyChord(key);
++  if (!chord.has_value()) {
++    outcome.hint = chord.error();
++    return outcome;
++  }
++
++  views::Widget* widget = KeyTargetFor(group);
++  // Accelerators need a visible widget (View::CanHandleAccelerators), and a
++  // minimized window is not visible.
++  if (!widget->IsVisible()) {
++    outcome.hint =
++        "The window is not visible (minimized or hidden); use runCommand";
++    return outcome;
++  }
++  // Any handler below can close `widget`; past the first dispatch it is only
++  // reached through `weak`.
++  base::WeakPtr<views::Widget> weak = widget->GetWeakPtr();
++
++  ui::KeyEvent press(ui::EventType::kKeyPressed, chord->key_code,
++                     chord->dom_code, chord->flags, chord->dom_key,
++                     NextEventTime());
++  const ui::Accelerator accelerator(press);
++  views::FocusManager* focus_manager = widget->GetFocusManager();
++
++  // The order AppKit gives a real key press: high-priority accelerators in
++  // performKeyEquivalent:, then the menu controller, then the InputMethod
++  // (FocusManager accelerators, then the focused view).
++  if (focus_manager && focus_manager->HasPriorityHandler(accelerator) &&
++      focus_manager->ProcessAccelerator(accelerator)) {
++    outcome.handled_by = "priorityAccelerator";
++  } else if (views::MenuController* menu = MenuControllerFor(group);
++             menu && menu->OnWillDispatchKeyEvent(&press) ==
++                         ui::POST_DISPATCH_NONE) {
++    outcome.handled_by = "menu";
++  } else if (ui::InputMethod* input_method =
++                 weak ? weak->GetInputMethod() : nullptr) {
++    std::ignore = input_method->DispatchKeyEvent(&press);
++    if (press.stopped_propagation()) {
++      outcome.handled_by = "accelerator";
++    } else if (press.handled()) {
++      outcome.handled_by = "focusedView";
++    } else if (weak) {
++      // Printable characters reach text fields through insertText:, not
++      // keyDown: (ui/views/cocoa/text_input_host.mm). Do the same.
++      ui::InputMethod* weak_input_method = weak->GetInputMethod();
++      ui::TextInputClient* client =
++          weak_input_method ? weak_input_method->GetTextInputClient() : nullptr;
++      const char16_t c = chord->character;
++      if (client && c >= 0x20 && c != 0x7F &&
++          !(chord->flags & (ui::EF_COMMAND_DOWN | ui::EF_CONTROL_DOWN))) {
++        client->InsertChar(ui::KeyEvent::FromCharacter(
++            c, chord->key_code, chord->dom_code, chord->flags,
++            NextEventTime()));
++        outcome.handled_by = "focusedView";
++      }
++    }
++  }
++
++  if (outcome.handled_by == "none" && weak) {
++    outcome.hint = IsWebViewFocused(weak.get())
++                       ? "The page has focus; use page.keyboard for page keys"
++                       : "No browser shortcut or focused view handled the "
++                         "key; try runCommand";
++  }
++
++  if (weak && weak->GetInputMethod() && outcome.handled_by != "menu") {
++    ui::KeyEvent release(ui::EventType::kKeyReleased, chord->key_code,
++                         chord->dom_code, chord->flags, chord->dom_key,
++                         NextEventTime());
++    std::ignore = weak->GetInputMethod()->DispatchKeyEvent(&release);
++  }
++  return outcome;
++}
++
++}  // namespace
++
++HitResult::HitResult() = default;
++HitResult::HitResult(const HitResult&) = default;
++HitResult& HitResult::operator=(const HitResult&) = default;
++HitResult::HitResult(HitResult&&) = default;
++HitResult& HitResult::operator=(HitResult&&) = default;
++HitResult::~HitResult() = default;
++
++ClickRequest::ClickRequest() = default;
++ClickRequest::ClickRequest(const ClickRequest&) = default;
++ClickRequest& ClickRequest::operator=(const ClickRequest&) = default;
++ClickRequest::~ClickRequest() = default;
++
++MouseEventRequest::MouseEventRequest() = default;
++MouseEventRequest::MouseEventRequest(const MouseEventRequest&) = default;
++MouseEventRequest& MouseEventRequest::operator=(const MouseEventRequest&) =
++    default;
++MouseEventRequest::~MouseEventRequest() = default;
++
++KeyOutcome::KeyOutcome() = default;
++KeyOutcome::KeyOutcome(const KeyOutcome&) = default;
++KeyOutcome& KeyOutcome::operator=(const KeyOutcome&) = default;
++KeyOutcome::KeyOutcome(KeyOutcome&&) = default;
++KeyOutcome& KeyOutcome::operator=(KeyOutcome&&) = default;
++KeyOutcome::~KeyOutcome() = default;
++
++TextOutcome::TextOutcome() = default;
++TextOutcome::TextOutcome(const TextOutcome&) = default;
++TextOutcome& TextOutcome::operator=(const TextOutcome&) = default;
++TextOutcome::TextOutcome(TextOutcome&&) = default;
++TextOutcome& TextOutcome::operator=(TextOutcome&&) = default;
++TextOutcome::~TextOutcome() = default;
++
++std::string_view HitKindToString(HitKind kind) {
++  switch (kind) {
++    case HitKind::kView:
++      return "view";
++    case HitKind::kWebContent:
++      return "webContent";
++    case HitKind::kNativeMenuItem:
++      return "nativeMenuItem";
++    case HitKind::kCaption:
++      return "caption";
++    case HitKind::kBlockedByModal:
++      return "blockedByModal";
++    case HitKind::kObscured:
++      return "obscured";
++    case HitKind::kNoTarget:
++      return "noTarget";
++    case HitKind::kRefused:
++      return "refused";
++  }
++}
++
++std::optional<MouseButton> ParseMouseButton(std::string_view button) {
++  if (button == "none") {
++    return MouseButton::kNone;
++  }
++  if (button == "left") {
++    return MouseButton::kLeft;
++  }
++  if (button == "middle") {
++    return MouseButton::kMiddle;
++  }
++  if (button == "right") {
++    return MouseButton::kRight;
++  }
++  return std::nullopt;
++}
++
++int EventFlagsFromCdpModifiers(int modifiers) {
++  int flags = 0;
++  if (modifiers & 1) {
++    flags |= ui::EF_ALT_DOWN;
++  }
++  if (modifiers & 2) {
++    flags |= ui::EF_CONTROL_DOWN;
++  }
++  if (modifiers & 4) {
++    flags |= ui::EF_COMMAND_DOWN;
++  }
++  if (modifiers & 8) {
++    flags |= ui::EF_SHIFT_DOWN;
++  }
++  return flags;
++}
++
++// static
++base::expected<ClickRequest, std::string> ClickRequest::From(
++    std::optional<std::string> ref,
++    std::optional<int> window_id,
++    std::optional<double> x,
++    std::optional<double> y,
++    std::optional<std::string> button,
++    std::optional<int> click_count,
++    std::optional<int> cdp_modifiers,
++    std::optional<bool> hover) {
++  ClickRequest request;
++  if (ref && !ref->empty()) {
++    request.ref = std::move(ref);
++  } else if (window_id && x && y) {
++    request.window_id = window_id;
++    request.x = *x;
++    request.y = *y;
++  } else {
++    return base::unexpected("Pass ref, or windowId with x and y");
++  }
++  if (button) {
++    std::optional<MouseButton> parsed = ParseMouseButton(*button);
++    if (!parsed || *parsed == MouseButton::kNone) {
++      return base::unexpected(
++          base::StrCat({"Bad button '", *button, "' for a click"}));
++    }
++    request.button = *parsed;
++  }
++  request.click_count = click_count.value_or(1);
++  if (request.click_count < 1 || request.click_count > 3) {
++    return base::unexpected("clickCount must be 1, 2 or 3");
++  }
++  request.flags = EventFlagsFromCdpModifiers(cdp_modifiers.value_or(0));
++  request.hover = hover.value_or(true);
++  return request;
++}
++
++HitResult InjectClick(const ClickRequest& request) {
++  if (request.ref) {
++    const std::string& ref = *request.ref;
++    if (ref[0] == kMenuRefPrefix) {
++      base::expected<void, std::string> activated =
++          ActivateNativeMenuItem(ref);
++      if (!activated.has_value()) {
++        return Hit(HitKind::kNoTarget, false, ref, activated.error());
++      }
++      return Hit(HitKind::kNativeMenuItem, true, ref);
++    }
++    if (ref[0] == kNativeWindowRefPrefix) {
++      return Refused(base::StrCat(
++          {ref, " is an AppKit window outside the views tree; it cannot be "
++                "clicked. Use request_attention"}));
++    }
++    base::expected<Target, std::string> target = TargetForRef(ref);
++    if (!target.has_value()) {
++      return Hit(HitKind::kNoTarget, false, ref, target.error());
++    }
++    return ClickAt(*target, request);
++  }
++  base::expected<Target, std::string> target =
++      TargetAtWindowPoint(*request.window_id, request.x, request.y);
++  if (!target.has_value()) {
++    return Hit(HitKind::kNoTarget, false, std::nullopt, target.error());
++  }
++  return ClickAt(*target, request);
++}
++
++HitResult InjectMouseEvent(const MouseEventRequest& request) {
++  PointerState& state = GetPointerState();
++  const bool continues_press = request.type == "mouseDragged" ||
++                               request.type == "mouseReleased";
++
++  // Drags and the release go to the widget that got the press, wherever the
++  // point is now, as with real capture.
++  Target target;
++  if (continues_press && state.pressed_widget) {
++    views::Widget* widget = state.pressed_widget.get();
++    std::optional<WidgetGroup> group =
++        FindWidgetGroupFor(widget, /*include_hidden=*/false);
++    if (!group) {
++      return Hit(HitKind::kNoTarget, false, std::nullopt,
++                 "The pressed widget is gone");
++    }
++    const gfx::Point origin = group->root->GetWindowBoundsInScreen().origin();
++    target.widget = state.pressed_widget;
++    target.in_root = ToRootPoint(
++        widget,
++        gfx::Point(origin.x() + static_cast<int>(std::floor(request.x)),
++                   origin.y() + static_cast<int>(std::floor(request.y))));
++  } else {
++    base::expected<Target, std::string> at =
++        TargetAtWindowPoint(request.window_id, request.x, request.y);
++    if (!at.has_value()) {
++      return Hit(HitKind::kNoTarget, false, std::nullopt, at.error());
++    }
++    target = std::move(*at);
++  }
++  base::WeakPtr<views::Widget> weak = target.widget;
++  if (!weak) {
++    return Hit(HitKind::kNoTarget, false);
++  }
++  const gfx::PointF point(target.in_root);
++  const int button = ButtonFlag(request.button);
++  views::View* hit = weak->GetRootView()->GetEventHandlerForPoint(
++      target.in_root);
++  std::optional<std::string> ref =
++      hit ? std::optional<std::string>(RefForView(hit)) : std::nullopt;
++
++  if (request.type == "mouseMoved") {
++    ui::MouseEvent move(ui::EventType::kMouseMoved, point, point,
++                        NextEventTime(), request.flags, 0);
++    weak->OnMouseEvent(&move);
++    return Hit(HitKind::kView, true, ref);
++  }
++  if (request.type == "mouseExited") {
++    ui::MouseEvent exited(ui::EventType::kMouseExited, point, point,
++                        NextEventTime(), request.flags, 0);
++    weak->OnMouseEvent(&exited);
++    return Hit(HitKind::kView, true, ref);
++  }
++  if (request.type == "mouseWheel") {
++    if (std::optional<HitResult> blocked =
++            CheckTarget(weak.get(), target.in_root, nullptr)) {
++      return *blocked;
++    }
++    // CDP deltas are positive for scrolling down/right; views offsets are
++    // positive for scrolling up/left.
++    ui::MouseWheelEvent wheel(
++        gfx::Vector2d(-static_cast<int>(std::lround(request.delta_x)),
++                      -static_cast<int>(std::lround(request.delta_y))),
++        point, point, NextEventTime(), request.flags, 0);
++    weak->OnMouseEvent(&wheel);
++    return Hit(HitKind::kView, true, ref);
++  }
++  if (request.type == "mousePressed") {
++    if (request.button == MouseButton::kNone) {
++      return Refused("mousePressed needs a button");
++    }
++    if (std::optional<HitResult> blocked =
++            CheckTarget(weak.get(), target.in_root, nullptr)) {
++      return *blocked;
++    }
++    // Read `hit` before cancelling menus: their close callbacks run
++    // synchronously and can destroy views and widgets.
++    std::optional<std::string> refuse_drag_reason =
++        hit ? DragRefusalReason(hit) : std::nullopt;
++    CancelMenusOutside(weak.get());
++    if (!weak) {
++      return Hit(HitKind::kNoTarget, false, ref,
++                 "The widget closed when open menus were cancelled");
++    }
++    state.pressed_widget = weak;
++    state.refuse_drag_reason = std::move(refuse_drag_reason);
++    ui::MouseEvent press(ui::EventType::kMousePressed, point, point,
++                         NextEventTime(), button | request.flags, button);
++    press.SetClickCount(std::max(1, request.click_count));
++    weak->OnMouseEvent(&press);
++    return Hit(HitKind::kView, true, ref);
++  }
++  if (request.type == "mouseDragged") {
++    if (!state.pressed_widget) {
++      return Refused("mouseDragged without a preceding mousePressed");
++    }
++    if (state.refuse_drag_reason) {
++      return Refused(*state.refuse_drag_reason);
++    }
++    const int held = button ? button : ui::EF_LEFT_MOUSE_BUTTON;
++    // Widget routes uncaptured drags to OnMouseMoved (widget.cc), and agent
++    // presses take no capture, so drags go to the root view directly.
++    ui::MouseEvent drag(ui::EventType::kMouseDragged, point, point,
++                        NextEventTime(), held | request.flags, 0);
++    weak->GetRootView()->OnMouseDragged(drag);
++    return Hit(HitKind::kView, true, ref);
++  }
++  if (request.type == "mouseReleased") {
++    if (request.button == MouseButton::kNone) {
++      return Refused("mouseReleased needs a button");
++    }
++    state.pressed_widget = nullptr;
++    state.refuse_drag_reason.reset();
++    ui::MouseEvent release(ui::EventType::kMouseReleased, point, point,
++                           NextEventTime(), button | request.flags, button);
++    release.SetClickCount(std::max(1, request.click_count));
++    weak->OnMouseEvent(&release);
++    return Hit(HitKind::kView, true, ref);
++  }
++  return Refused(base::StrCat({"Unknown mouse event type '", request.type,
++                               "'"}));
++}
++
++base::expected<std::vector<KeyOutcome>, std::string> InjectKeys(
++    std::optional<int> window_id,
++    const std::vector<std::string>& keys) {
++  std::vector<KeyOutcome> outcomes;
++  for (const std::string& key : keys) {
++    // Re-resolve per chord: a key can open or close windows and bubbles.
++    std::optional<WidgetGroup> group =
++        FindWidgetGroup(window_id, /*include_hidden=*/true);
++    if (!group) {
++      if (outcomes.empty()) {
++        return base::unexpected(
++            window_id
++                ? base::StrCat({"No window ", base::NumberToString(*window_id)})
++                : std::string("No browser window"));
++      }
++      KeyOutcome gone;
++      gone.key = key;
++      gone.handled_by = "none";
++      gone.hint = "The window closed";
++      outcomes.push_back(std::move(gone));
++      continue;
++    }
++    outcomes.push_back(PressChord(*group, key));
++  }
++  return outcomes;
++}
++
++base::expected<TextOutcome, std::string> InjectText(
++    std::optional<int> window_id,
++    const std::string& text) {
++  const std::u16string text16 = base::UTF8ToUTF16(text);
++  TextOutcome outcome;
++  for (size_t i = 0; i < text16.size(); ++i) {
++    std::optional<WidgetGroup> group =
++        FindWidgetGroup(window_id, /*include_hidden=*/true);
++    if (!group) {
++      return base::unexpected(
++          window_id
++              ? base::StrCat({"No window ", base::NumberToString(*window_id)})
++              : std::string("No browser window"));
++    }
++    const char16_t c = text16[i];
++    if (c == '\n') {
++      PressChord(*group, "Enter");
++      continue;
++    }
++    views::Widget* widget = KeyTargetFor(*group);
++    ui::InputMethod* input_method = widget->GetInputMethod();
++    ui::TextInputClient* client =
++        input_method ? input_method->GetTextInputClient() : nullptr;
++    if (!client) {
++      outcome.hint =
++          "Nothing focused accepts text (the window is not key, so focus is "
++          "cleared). Use pressKeys(['Meta+L']) or click the field first";
++      return outcome;
++    }
++    if (views::FocusManager* focus_manager = widget->GetFocusManager()) {
++      if (views::View* focused = focus_manager->GetFocusedView()) {
++        outcome.focused_ref = RefForView(focused);
++      }
++    }
++    // Same calls as TextInputHost::InsertText for typed characters
++    // (ui/views/cocoa/text_input_host.mm).
++    const bool is_lead = c >= 0xD800 && c <= 0xDBFF && i + 1 < text16.size();
++    if (is_lead) {
++      client->InsertText(
++          text16.substr(i, 2),
++          ui::TextInputClient::InsertTextCursorBehavior::kMoveCursorAfterText);
++      ++i;
++    } else {
++      client->InsertChar(ui::KeyEvent::FromCharacter(
++          c, ui::VKEY_UNKNOWN, ui::DomCode::NONE, ui::EF_NONE,
++          NextEventTime()));
++    }
++    outcome.inserted = true;
++  }
++  return outcome;
++}
++
++base::expected<CommandOutcome, std::string> RunBrowserCommand(
++    std::optional<int> window_id,
++    int command_id) {
++  std::optional<WidgetGroup> group =
++      FindWidgetGroup(window_id, /*include_hidden=*/true);
++  if (!group || !group->browser) {
++    return base::unexpected(
++        window_id ? base::StrCat({"No browser window ",
++                                  base::NumberToString(*window_id)})
++                  : std::string("No browser window"));
++  }
++  BrowserWindowInterface* browser = group->browser;
++  if (!chrome::SupportsCommand(browser, command_id)) {
++    return base::unexpected("This window does not support the command");
++  }
++  CommandOutcome outcome;
++  if (!chrome::IsCommandEnabled(browser, command_id)) {
++    return outcome;
++  }
++  outcome.executed = ExecuteWidgetCommand(group->root, command_id);
++  return outcome;
++}
++
++}  // namespace executor
+diff --git a/chrome/browser/ui/views/executor/view_tree.cc b/chrome/browser/ui/views/executor/view_tree.cc
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/ui/views/executor/view_tree.cc
+@@ -0,0 +1,446 @@
++// Copyright 2026 The Executor Browser Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/views/executor/view_tree.h"
++
++#include <set>
++#include <utility>
++#include <vector>
++
++#include "base/strings/strcat.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/strings/utf_string_conversions.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
++#include "chrome/browser/ui/views/executor/native_menu_tracker_mac.h"
++#include "chrome/browser/ui/views/executor/tab_model.h"
++#include "chrome/browser/ui/views/executor/widget_enumerator.h"
++#include "content/public/browser/devtools_agent_host.h"
++#include "content/public/browser/web_contents.h"
++#include "ui/accessibility/ax_enum_util.h"
++#include "ui/accessibility/ax_enums.mojom.h"
++#include "ui/accessibility/ax_node_data.h"
++#include "ui/base/interaction/element_identifier.h"
++#include "ui/base/metadata/metadata_types.h"
++#include "ui/gfx/geometry/rect.h"
++#include "ui/views/accessibility/view_accessibility.h"
++#include "ui/views/controls/webview/webview.h"
++#include "ui/views/view.h"
++#include "ui/views/view_class_properties.h"
++#include "ui/views/view_utils.h"
++#include "ui/views/widget/widget.h"
++
++namespace executor {
++
++namespace {
++
++using protocol::Executor::MenuItem;
++using protocol::Executor::NativeSurface;
++using protocol::Executor::ViewNode;
++using protocol::Executor::WidgetNode;
++
++// Reads a string metadata property ("Text", "PlaceholderText") the way
++// components/ui_devtools/views/view_element.cc does.
++std::optional<std::string> MetadataString(views::View* view,
++                                          const std::string& name) {
++  ui::metadata::ClassMetaData* metadata = view->GetClassMetaData();
++  if (!metadata) {
++    return std::nullopt;
++  }
++  ui::metadata::MemberMetaDataBase* member = metadata->FindMemberData(name);
++  if (!member) {
++    return std::nullopt;
++  }
++  std::u16string value = member->GetValueAsString(view);
++  if (value.empty()) {
++    return std::nullopt;
++  }
++  return base::UTF16ToUTF8(value);
++}
++
++std::unique_ptr<ViewNode> BuildViewNode(views::View* view, bool show_hidden) {
++  ui::AXNodeData data;
++  view->GetViewAccessibility().GetAccessibleNodeData(&data);
++
++  std::unique_ptr<ViewNode> node =
++      ViewNode::Create()
++          .SetRef(RefForView(view))
++          .SetClassName(std::string(view->GetClassName()))
++          .SetBounds(ToProtocolRect(view->GetBoundsInScreen()))
++          .SetVisible(view->GetVisible())
++          .SetDrawn(view->IsDrawn())
++          .SetEnabled(view->GetEnabled())
++          .Build();
++
++  if (const ui::ElementIdentifier id =
++          view->GetProperty(views::kElementIdentifierKey)) {
++    node->SetElementId(id.GetName());
++  }
++  if (data.role != ax::mojom::Role::kNone &&
++      data.role != ax::mojom::Role::kUnknown) {
++    node->SetRole(ui::ToString(data.role));
++  }
++  if (const std::string& name =
++          data.GetStringAttribute(ax::mojom::StringAttribute::kName);
++      !name.empty()) {
++    node->SetName(name);
++  }
++  if (const std::string& value =
++          data.GetStringAttribute(ax::mojom::StringAttribute::kValue);
++      !value.empty()) {
++    node->SetValue(value);
++  }
++  if (const std::string& description =
++          data.GetStringAttribute(ax::mojom::StringAttribute::kDescription);
++      !description.empty()) {
++    node->SetDescription(description);
++  }
++  if (std::optional<std::string> text = MetadataString(view, "Text")) {
++    node->SetText(*text);
++  }
++  if (std::optional<std::string> placeholder =
++          MetadataString(view, "PlaceholderText")) {
++    node->SetPlaceholder(*placeholder);
++  }
++  if (view->HasFocus()) {
++    node->SetFocused(true);
++  }
++  if (const ax::mojom::CheckedState checked = data.GetCheckedState();
++      checked != ax::mojom::CheckedState::kNone) {
++    node->SetChecked(checked == ax::mojom::CheckedState::kTrue);
++  }
++  if (data.HasState(ax::mojom::State::kExpanded)) {
++    node->SetExpanded(true);
++  } else if (data.HasState(ax::mojom::State::kCollapsed)) {
++    node->SetExpanded(false);
++  }
++  if (auto* web_view = views::AsViewClass<views::WebView>(view)) {
++    // web_contents(), never GetWebContents(): the latter creates one.
++    if (content::WebContents* contents = web_view->web_contents()) {
++      node->SetTargetId(TargetIdForWebContents(contents));
++    }
++  }
++
++  auto children = std::make_unique<protocol::Array<ViewNode>>();
++  for (views::View* child : view->GetChildrenInZOrder()) {
++    if (!show_hidden && !child->GetVisible()) {
++      continue;
++    }
++    children->push_back(BuildViewNode(child, show_hidden));
++  }
++  if (!children->empty()) {
++    node->SetChildren(std::move(children));
++  }
++  return node;
++}
++
++// The member of `members` that `widget` hangs off: its parent, else its
++// bubble anchor or menu owner, else the group root.
++views::Widget* LogicalParent(views::Widget* widget,
++                             views::Widget* root,
++                             const std::set<views::Widget*>& members) {
++  if (widget == root) {
++    return nullptr;
++  }
++  if (views::Widget* parent = widget->parent();
++      parent && members.contains(parent)) {
++    return parent;
++  }
++  if (views::Widget* primary = widget->GetPrimaryWindowWidget();
++      primary && primary != widget && members.contains(primary)) {
++    return primary;
++  }
++  return root;
++}
++
++std::unique_ptr<WidgetNode> BuildWidgetNode(
++    views::Widget* widget,
++    const std::vector<views::Widget*>& front_to_back,
++    views::Widget* root,
++    const std::set<views::Widget*>& members,
++    bool show_hidden) {
++  views::View* root_view = widget->GetRootView();
++  // Expensive accessibility attributes are filled lazily, only when native
++  // accessibility is on (ui/views/view.cc). This recurses over the tree.
++  root_view->GetViewAccessibility().CompleteCacheInitialization();
++
++  views::View* contents = widget->GetContentsView();
++  std::unique_ptr<WidgetNode> node =
++      WidgetNode::Create()
++          .SetRef(RefForWidget(widget))
++          .SetClassName(contents ? std::string(contents->GetClassName())
++                                 : std::string(root_view->GetClassName()))
++          .SetWidgetType(GetWidgetType(widget))
++          .SetBounds(ToProtocolRect(widget->GetWindowBoundsInScreen()))
++          .SetVisible(widget->IsVisible())
++          .SetActive(widget->IsActive())
++          .SetRoot(BuildViewNode(root_view, show_hidden))
++          .Build();
++  if (widget->IsModal()) {
++    node->SetModal(true);
++  }
++
++  auto children = std::make_unique<protocol::Array<WidgetNode>>();
++  for (views::Widget* member : front_to_back) {
++    if (LogicalParent(member, root, members) == widget) {
++      children->push_back(BuildWidgetNode(member, front_to_back, root, members,
++                                          show_hidden));
++    }
++  }
++  if (!children->empty()) {
++    node->SetChildren(std::move(children));
++  }
++  return node;
++}
++
++std::unique_ptr<MenuItem> BuildMenuItem(const NativeMenuItem& item) {
++  std::unique_ptr<MenuItem> node = MenuItem::Create()
++                                       .SetRef(item.ref)
++                                       .SetLabel(item.label)
++                                       .SetEnabled(item.enabled)
++                                       .Build();
++  if (item.checked) {
++    node->SetChecked(true);
++  }
++  if (item.separator) {
++    node->SetSeparator(true);
++  }
++  if (item.command_id) {
++    node->SetCommandId(*item.command_id);
++  }
++  if (!item.accelerator.empty()) {
++    node->SetAccelerator(item.accelerator);
++  }
++  if (!item.children.empty()) {
++    auto children = std::make_unique<protocol::Array<MenuItem>>();
++    for (const NativeMenuItem& child : item.children) {
++      children->push_back(BuildMenuItem(child));
++    }
++    node->SetChildren(std::move(children));
++  }
++  return node;
++}
++
++std::string WindowKind(const BrowserWindowInterface* browser) {
++  if (!browser) {
++    return "other";
++  }
++  switch (browser->GetType()) {
++    case BrowserWindowInterface::TYPE_NORMAL:
++      return "normal";
++    case BrowserWindowInterface::TYPE_POPUP:
++    case BrowserWindowInterface::TYPE_APP_POPUP:
++    case BrowserWindowInterface::TYPE_PICTURE_IN_PICTURE:
++      return "popup";
++    case BrowserWindowInterface::TYPE_APP:
++      return "app";
++    case BrowserWindowInterface::TYPE_DEVTOOLS:
++      return "devtools";
++    default:
++      return "other";
++  }
++}
++
++// Views refs are views-only; other prefixes are resolved elsewhere.
++std::optional<int64_t> ParseRefNumber(std::string_view ref) {
++  int64_t value = 0;
++  if (ref.size() < 2 || !base::StringToInt64(ref.substr(1), &value)) {
++    return std::nullopt;
++  }
++  return value;
++}
++
++views::View* FindViewById(views::View* view, int32_t id) {
++  if (view->GetViewAccessibility().GetUniqueId().value() == id) {
++    return view;
++  }
++  for (views::View* child : view->children()) {
++    if (views::View* found = FindViewById(child, id)) {
++      return found;
++    }
++  }
++  return nullptr;
++}
++
++}  // namespace
++
++std::string RefForView(views::View* view) {
++  return base::StrCat(
++      {std::string(1, kViewRefPrefix),
++       base::NumberToString(
++           view->GetViewAccessibility().GetUniqueId().value())});
++}
++
++std::string RefForWidget(const views::Widget* widget) {
++  return base::StrCat({std::string(1, kWidgetRefPrefix),
++                       base::NumberToString(GetWidgetId(widget))});
++}
++
++std::unique_ptr<protocol::Executor::Rect> ToProtocolRect(const gfx::Rect& r) {
++  return protocol::Executor::Rect::Create()
++      .SetX(r.x())
++      .SetY(r.y())
++      .SetWidth(r.width())
++      .SetHeight(r.height())
++      .Build();
++}
++
++std::string TargetIdForWebContents(content::WebContents* contents) {
++  return content::DevToolsAgentHost::GetOrCreateFor(contents)->GetId();
++}
++
++std::optional<std::string> TargetIdForViewOrAncestor(views::View* view) {
++  for (; view; view = view->parent()) {
++    if (auto* web_view = views::AsViewClass<views::WebView>(view)) {
++      if (content::WebContents* contents = web_view->web_contents()) {
++        return TargetIdForWebContents(contents);
++      }
++      return std::nullopt;
++    }
++  }
++  return std::nullopt;
++}
++
++bool IsSurfaceInGroup(std::optional<int> surface_window_id,
++                      const WidgetGroup& group) {
++  if (surface_window_id) {
++    return *surface_window_id == group.window_id;
++  }
++  return group.browser &&
++         group.browser == GetLastActiveBrowserWindowInterfaceWithAnyProfile();
++}
++
++std::unique_ptr<protocol::Executor::Window> BuildWindow(
++    const WidgetGroup& group) {
++  const NativeWindowState state = GetNativeWindowState(group.root);
++  const bool last_active =
++      group.browser &&
++      group.browser == GetLastActiveBrowserWindowInterfaceWithAnyProfile();
++  std::unique_ptr<protocol::Executor::Window> window =
++      protocol::Executor::Window::Create()
++          .SetWindowId(group.window_id)
++          .SetRef(group.ref)
++          .SetKind(WindowKind(group.browser))
++          .SetProfileDir(group.browser
++                             ? ProfileDirFor(group.browser->GetProfile())
++                             : std::string())
++          .SetBounds(ToProtocolRect(group.root->GetWindowBoundsInScreen()))
++          .SetDeviceScaleFactor(state.scale_factor)
++          .SetVisible(state.visible)
++          .SetMinimized(state.minimized)
++          .SetFullscreen(state.fullscreen)
++          .SetKey(state.key)
++          .SetLastActive(last_active)
++          .Build();
++  if (group.browser) {
++    window->SetBrowserContextId(group.browser->GetProfile()->UniqueId());
++  }
++  if (!state.title.empty()) {
++    window->SetTitle(state.title);
++  }
++  return window;
++}
++
++std::unique_ptr<protocol::Executor::WindowTree> BuildWindowTree(
++    const WidgetGroup& group,
++    bool show_hidden) {
++  std::vector<views::Widget*> front_to_back;
++  std::set<views::Widget*> members;
++  for (views::Widget* widget : group.widgets) {
++    front_to_back.push_back(widget);
++    members.insert(widget);
++  }
++
++  auto widgets = std::make_unique<protocol::Array<WidgetNode>>();
++  widgets->push_back(BuildWidgetNode(group.root, front_to_back, group.root,
++                                     members, show_hidden));
++
++  auto surfaces = std::make_unique<protocol::Array<NativeSurface>>();
++  for (const NativeMenu& menu : GetOpenNativeMenus()) {
++    if (!IsSurfaceInGroup(menu.window_id, group)) {
++      continue;
++    }
++    auto items = std::make_unique<protocol::Array<MenuItem>>();
++    for (const NativeMenuItem& item : menu.items) {
++      items->push_back(BuildMenuItem(item));
++    }
++    std::unique_ptr<NativeSurface> surface = NativeSurface::Create()
++                                                 .SetRef(menu.ref)
++                                                 .SetKind(menu.kind)
++                                                 .SetModal(false)
++                                                 .Build();
++    surface->SetItems(std::move(items));
++    surfaces->push_back(std::move(surface));
++  }
++  for (const NativeWindowInfo& info : EnumerateNativeWindows()) {
++    if (!IsSurfaceInGroup(info.window_id, group)) {
++      continue;
++    }
++    std::unique_ptr<NativeSurface> surface = NativeSurface::Create()
++                                                 .SetRef(info.ref)
++                                                 .SetKind(info.kind)
++                                                 .SetModal(info.modal)
++                                                 .Build();
++    if (!info.title.empty()) {
++      surface->SetTitle(info.title);
++    }
++    surface->SetBounds(ToProtocolRect(info.bounds));
++    surfaces->push_back(std::move(surface));
++  }
++
++  return protocol::Executor::WindowTree::Create()
++      .SetWindow(BuildWindow(group))
++      .SetWidgets(std::move(widgets))
++      .SetNativeSurfaces(std::move(surfaces))
++      .Build();
++}
++
++base::expected<ResolvedRef, std::string> ResolveRef(std::string_view ref) {
++  std::optional<int64_t> number = ParseRefNumber(ref);
++  if (!number) {
++    return base::unexpected(base::StrCat({"Bad ref '", ref, "'"}));
++  }
++  ResolvedRef resolved;
++  switch (ref[0]) {
++    case kBrowserRefPrefix: {
++      std::optional<WidgetGroup> group =
++          FindWidgetGroup(static_cast<int>(*number), /*include_hidden=*/true);
++      if (!group || !group->browser) {
++        return base::unexpected(
++            base::StrCat({"No browser window ", ref}));
++      }
++      resolved.widget = group->root;
++      return resolved;
++    }
++    case kWidgetRefPrefix: {
++      resolved.widget = GetWidgetById(static_cast<uint64_t>(*number));
++      if (!resolved.widget) {
++        return base::unexpected(base::StrCat({"No widget ", ref}));
++      }
++      return resolved;
++    }
++    case kViewRefPrefix: {
++      const int32_t id = static_cast<int32_t>(*number);
++      for (const WidgetGroup& group :
++           EnumerateWidgetGroups(/*include_hidden=*/true)) {
++        for (views::Widget* widget : group.widgets) {
++          if (views::View* view = FindViewById(widget->GetRootView(), id)) {
++            resolved.widget = widget;
++            resolved.view = view;
++            return resolved;
++          }
++        }
++      }
++      return base::unexpected(base::StrCat(
++          {"No view ", ref, " (it was removed or rebuilt; take a new "
++                            "getViewTree)"}));
++    }
++    default:
++      return base::unexpected(
++          base::StrCat({"Ref '", ref, "' is not a window, widget or view"}));
++  }
++}
++
++}  // namespace executor
+diff --git a/chrome/browser/ui/views/executor/view_tree.h b/chrome/browser/ui/views/executor/view_tree.h
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/ui/views/executor/view_tree.h
+@@ -0,0 +1,78 @@
++// Copyright 2026 The Executor Browser Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_VIEWS_EXECUTOR_VIEW_TREE_H_
++#define CHROME_BROWSER_UI_VIEWS_EXECUTOR_VIEW_TREE_H_
++
++#include <memory>
++#include <optional>
++#include <string>
++#include <string_view>
++
++#include "base/memory/raw_ptr.h"
++#include "base/types/expected.h"
++#include "chrome/browser/devtools/protocol/executor.h"
++
++namespace content {
++class WebContents;
++}
++
++namespace gfx {
++class Rect;
++}
++
++namespace views {
++class View;
++class Widget;
++}  // namespace views
++
++namespace executor {
++
++struct WidgetGroup;
++
++// "v<id>": process-unique and never reused while the view lives
++// (ui/accessibility/platform/ax_unique_id.cc). A rebuilt view gets a new ref.
++std::string RefForView(views::View* view);
++// "w<id>".
++std::string RefForWidget(const views::Widget* widget);
++
++std::unique_ptr<protocol::Executor::Rect> ToProtocolRect(const gfx::Rect& r);
++
++// The CDP page targetId of `contents` (its main-frame host), as Target.* and
++// Playwright use it.
++std::string TargetIdForWebContents(content::WebContents* contents);
++
++// The CDP targetId of the WebView `view` is, or sits inside (a click on a
++// NativeViewHost lands inside its WebView). Never creates a WebContents.
++std::optional<std::string> TargetIdForViewOrAncestor(views::View* view);
++
++// Whether an AppKit surface (open NSMenu, alert, popover) attributed to
++// `surface_window_id` is shown over `group`. Surfaces with no known window
++// belong to the last-active browser window.
++bool IsSurfaceInGroup(std::optional<int> surface_window_id,
++                      const WidgetGroup& group);
++
++// Executor.Window for a group.
++std::unique_ptr<protocol::Executor::Window> BuildWindow(
++    const WidgetGroup& group);
++
++// Executor.WindowTree for a group: its widgets (nested by owner, front to
++// back), their view trees, and the native surfaces attributed to the window.
++// Subtrees of invisible views are pruned unless `show_hidden`.
++std::unique_ptr<protocol::Executor::WindowTree> BuildWindowTree(
++    const WidgetGroup& group,
++    bool show_hidden);
++
++// What a b/w/v ref points at now. Refs hold no pointers: each call re-walks.
++struct ResolvedRef {
++  // The widget that hosts the ref (the group root for "b").
++  raw_ptr<views::Widget> widget = nullptr;
++  // Null for "b" and "w" refs.
++  raw_ptr<views::View> view = nullptr;
++};
++base::expected<ResolvedRef, std::string> ResolveRef(std::string_view ref);
++
++}  // namespace executor
++
++#endif  // CHROME_BROWSER_UI_VIEWS_EXECUTOR_VIEW_TREE_H_
+diff --git a/chrome/browser/ui/views/executor/widget_capture.cc b/chrome/browser/ui/views/executor/widget_capture.cc
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/ui/views/executor/widget_capture.cc
+@@ -0,0 +1,368 @@
++// Copyright 2026 The Executor Browser Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/views/executor/widget_capture.h"
++
++#include <algorithm>
++#include <cmath>
++#include <memory>
++#include <utility>
++
++#include "base/barrier_callback.h"
++#include "base/functional/bind.h"
++#include "base/functional/callback.h"
++#include "base/functional/callback_helpers.h"
++#include "base/memory/ref_counted.h"
++#include "base/strings/strcat.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/task/sequenced_task_runner.h"
++#include "base/task/thread_pool.h"
++#include "base/time/time.h"
++#include "base/timer/timer.h"
++#include "chrome/browser/ui/views/executor/native_menu_tracker_mac.h"
++#include "chrome/browser/ui/views/executor/view_tree.h"
++#include "chrome/browser/ui/views/executor/widget_enumerator.h"
++#include "components/viz/common/frame_sinks/copy_output_request.h"
++#include "components/viz/common/frame_sinks/copy_output_result.h"
++#include "third_party/skia/include/core/SkBitmap.h"
++#include "third_party/skia/include/core/SkCanvas.h"
++#include "third_party/skia/include/core/SkColor.h"
++#include "third_party/skia/include/core/SkImage.h"
++#include "third_party/skia/include/core/SkRect.h"
++#include "third_party/skia/include/core/SkSamplingOptions.h"
++#include "ui/compositor/compositor.h"
++#include "ui/compositor/layer.h"
++#include "ui/gfx/codec/png_codec.h"
++#include "ui/views/view.h"
++#include "ui/views/widget/widget.h"
++
++namespace executor {
++
++namespace {
++
++// A suspended or busy compositor may never answer; the request then only
++// reports an error when it is destroyed, which can be arbitrarily late.
++constexpr base::TimeDelta kWidgetCaptureTimeout = base::Seconds(3);
++// Empty results are retried, as ui/snapshot/snapshot_aura.cc does.
++constexpr int kMaxCaptureAttempts = 5;
++
++// One widget readback. Replies at most once, whichever of the copy result and
++// the timeout comes first; a late copy result is dropped.
++class WidgetCaptureState : public base::RefCounted<WidgetCaptureState> {
++ public:
++  WidgetCaptureState(base::WeakPtr<views::Widget> widget,
++                     base::OnceCallback<void(SkBitmap)> done)
++      : widget_(std::move(widget)), done_(std::move(done)) {}
++  WidgetCaptureState(const WidgetCaptureState&) = delete;
++  WidgetCaptureState& operator=(const WidgetCaptureState&) = delete;
++
++  void Start() {
++    // Wakes the compositor of a window that is not visible (minimized,
++    // ordered out); see NativeWidgetMacNSWindowHost::CreateVideoCaptureLock.
++    capture_lock_ = CreateCaptureLock(widget_.get());
++    timeout_.Start(FROM_HERE, kWidgetCaptureTimeout,
++                   base::BindOnce(&WidgetCaptureState::Finish,
++                                  base::WrapRefCounted(this), SkBitmap()));
++    Request();
++  }
++
++ private:
++  friend class base::RefCounted<WidgetCaptureState>;
++  ~WidgetCaptureState() = default;
++
++  void Request() {
++    ui::Layer* layer = widget_ ? widget_->GetLayer() : nullptr;
++    ui::Compositor* compositor = widget_ ? widget_->GetCompositor() : nullptr;
++    if (!layer || !compositor) {
++      Finish(SkBitmap());
++      return;
++    }
++    auto request = std::make_unique<viz::CopyOutputRequest>(
++        viz::CopyOutputRequest::ResultFormat::RGBA,
++        viz::CopyOutputRequest::ResultDestination::kSystemMemory,
++        base::BindOnce(&WidgetCaptureState::OnResult,
++                       base::WrapRefCounted(this)));
++    request->set_result_task_runner(
++        base::SequencedTaskRunner::GetCurrentDefault());
++    layer->RequestCopyOfOutput(std::move(request));
++    // Same as content/browser/renderer_host/unbounded_surface_window_mac.mm.
++    compositor->ScheduleFullRedraw();
++  }
++
++  void OnResult(std::unique_ptr<viz::CopyOutputResult> result) {
++    if (!done_) {
++      return;
++    }
++    if (result->IsEmpty()) {
++      if (++attempts_ < kMaxCaptureAttempts) {
++        Request();
++        return;
++      }
++      Finish(SkBitmap());
++      return;
++    }
++    Finish(result->ScopedAccessSkBitmap().GetOutScopedBitmap());
++  }
++
++  void Finish(SkBitmap bitmap) {
++    timeout_.Stop();
++    capture_lock_.RunAndReset();
++    if (done_) {
++      std::move(done_).Run(std::move(bitmap));
++    }
++  }
++
++  base::WeakPtr<views::Widget> widget_;
++  base::OnceCallback<void(SkBitmap)> done_;
++  base::ScopedClosureRunner capture_lock_;
++  base::OneShotTimer timeout_;
++  int attempts_ = 0;
++};
++
++using IndexedBitmap = std::pair<size_t, SkBitmap>;
++
++std::vector<uint8_t> EncodePng(SkBitmap bitmap) {
++  std::optional<std::vector<uint8_t>> png =
++      gfx::PNGCodec::EncodeBGRASkBitmap(bitmap,
++                                        /*discard_transparency=*/false);
++  return png ? std::move(*png) : std::vector<uint8_t>();
++}
++
++void OnEncoded(CaptureResult result,
++               base::OnceCallback<void(CaptureResult)> done,
++               std::vector<uint8_t> png) {
++  if (png.empty()) {
++    result.error = "PNG encoding failed";
++  }
++  result.png = std::move(png);
++  std::move(done).Run(std::move(result));
++}
++
++void Compose(CaptureTarget target,
++             bool dip_scale,
++             base::OnceCallback<void(CaptureResult)> done,
++             std::vector<IndexedBitmap> bitmaps) {
++  std::ranges::sort(bitmaps, {}, &IndexedBitmap::first);
++
++  CaptureResult result;
++  result.bounds = target.bounds;
++  result.uncaptured = std::move(target.uncaptured);
++
++  const CaptureTarget::Member& base = target.members[0];
++  const SkBitmap& base_bitmap = bitmaps[0].second;
++  if (base_bitmap.drawsNothing() || base.bounds.IsEmpty()) {
++    result.error =
++        base::StrCat({"Readback of ", base.ref, " failed or timed out"});
++    std::move(done).Run(std::move(result));
++    return;
++  }
++
++  // The device scale factor is an integer on macOS, so this is exact.
++  const double scale =
++      static_cast<double>(base_bitmap.width()) / base.bounds.width();
++
++  SkBitmap stitched;
++  stitched.allocN32Pixels(base_bitmap.width(), base_bitmap.height());
++  stitched.eraseColor(SK_ColorTRANSPARENT);
++  {
++    SkCanvas canvas(stitched);
++    for (size_t i = 0; i < bitmaps.size(); ++i) {
++      const CaptureTarget::Member& member = target.members[i];
++      const SkBitmap& bitmap = bitmaps[i].second;
++      if (bitmap.drawsNothing()) {
++        result.uncaptured.push_back(member.ref);
++        continue;
++      }
++      // Back to front, source-over with premultiplied alpha.
++      canvas.drawImage(
++          bitmap.asImage(),
++          static_cast<SkScalar>((member.bounds.x() - base.bounds.x()) * scale),
++          static_cast<SkScalar>((member.bounds.y() - base.bounds.y()) * scale));
++      result.composed.push_back(member.ref);
++    }
++  }
++
++  // Crop to the requested area (a view) and resample to DIP if asked.
++  gfx::Rect area = target.bounds;
++  area.Offset(-base.bounds.x(), -base.bounds.y());
++  area.Intersect(gfx::Rect(base.bounds.size()));
++  if (area.IsEmpty()) {
++    result.error = "The requested area is outside its widget";
++    std::move(done).Run(std::move(result));
++    return;
++  }
++  const SkRect source = SkRect::MakeXYWH(
++      static_cast<SkScalar>(area.x() * scale),
++      static_cast<SkScalar>(area.y() * scale),
++      static_cast<SkScalar>(area.width() * scale),
++      static_cast<SkScalar>(area.height() * scale));
++  const double output_scale = dip_scale ? 1.0 : scale;
++  const int width = std::max(1, static_cast<int>(std::lround(
++                                    area.width() * output_scale)));
++  const int height = std::max(1, static_cast<int>(std::lround(
++                                     area.height() * output_scale)));
++
++  SkBitmap output;
++  if (width == stitched.width() && height == stitched.height() &&
++      area.origin().IsOrigin()) {
++    output = stitched;
++  } else {
++    output.allocN32Pixels(width, height);
++    output.eraseColor(SK_ColorTRANSPARENT);
++    SkCanvas canvas(output);
++    canvas.drawImageRect(stitched.asImage(), source,
++                         SkRect::MakeIWH(width, height),
++                         SkSamplingOptions(SkFilterMode::kLinear),
++                         /*paint=*/nullptr,
++                         SkCanvas::kStrict_SrcRectConstraint);
++  }
++
++  area.Offset(base.bounds.x(), base.bounds.y());
++  result.bounds = area;
++  result.scale = output_scale;
++
++  base::ThreadPool::PostTaskAndReplyWithResult(
++      FROM_HERE,
++      {base::TaskPriority::USER_BLOCKING,
++       base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN},
++      base::BindOnce(&EncodePng, std::move(output)),
++      base::BindOnce(&OnEncoded, std::move(result), std::move(done)));
++}
++
++void AddMember(CaptureTarget& target, views::Widget* widget) {
++  CaptureTarget::Member member;
++  member.widget = widget->GetWeakPtr();
++  member.ref = RefForWidget(widget);
++  member.bounds = widget->GetWindowBoundsInScreen();
++  target.members.push_back(std::move(member));
++}
++
++base::expected<CaptureTarget, std::string> TargetForWindow(
++    std::optional<int> window_id) {
++  // Include hidden widgets so a minimized window can still be read back.
++  std::optional<WidgetGroup> group =
++      FindWidgetGroup(window_id, /*include_hidden=*/true);
++  if (!group) {
++    return base::unexpected(
++        window_id
++            ? base::StrCat({"No window ", base::NumberToString(*window_id)})
++            : std::string("No browser window"));
++  }
++
++  CaptureTarget target;
++  // group->widgets is front to back with the root last.
++  for (auto it = group->widgets.rbegin(); it != group->widgets.rend(); ++it) {
++    views::Widget* widget = *it;
++    if (widget != group->root && !widget->IsVisible()) {
++      continue;
++    }
++    AddMember(target, widget);
++  }
++  target.bounds = group->root->GetWindowBoundsInScreen();
++
++  for (const NativeMenu& menu : GetOpenNativeMenus()) {
++    if (IsSurfaceInGroup(menu.window_id, *group)) {
++      target.uncaptured.push_back(menu.ref);
++    }
++  }
++  for (const NativeWindowInfo& info : EnumerateNativeWindows()) {
++    if (IsSurfaceInGroup(info.window_id, *group)) {
++      target.uncaptured.push_back(info.ref);
++    }
++  }
++  if (GetNativeWindowState(group->root).has_traffic_lights) {
++    target.uncaptured.push_back("trafficLights");
++  }
++  return target;
++}
++
++}  // namespace
++
++CaptureTarget::Member::Member() = default;
++CaptureTarget::Member::Member(const Member&) = default;
++CaptureTarget::Member& CaptureTarget::Member::operator=(const Member&) =
++    default;
++CaptureTarget::Member::~Member() = default;
++
++CaptureTarget::CaptureTarget() = default;
++CaptureTarget::CaptureTarget(CaptureTarget&&) = default;
++CaptureTarget& CaptureTarget::operator=(CaptureTarget&&) = default;
++CaptureTarget::~CaptureTarget() = default;
++
++CaptureResult::CaptureResult() = default;
++CaptureResult::CaptureResult(CaptureResult&&) = default;
++CaptureResult& CaptureResult::operator=(CaptureResult&&) = default;
++CaptureResult::~CaptureResult() = default;
++
++base::expected<CaptureTarget, std::string> ResolveCaptureTarget(
++    std::optional<int> window_id,
++    const std::optional<std::string>& ref) {
++  if (!ref || ref->empty()) {
++    return TargetForWindow(window_id);
++  }
++  switch ((*ref)[0]) {
++    case kBrowserRefPrefix: {
++      int id = 0;
++      if (!base::StringToInt(std::string_view(*ref).substr(1), &id)) {
++        return base::unexpected(base::StrCat({"Bad ref '", *ref, "'"}));
++      }
++      return TargetForWindow(id);
++    }
++    case kWidgetRefPrefix:
++    case kViewRefPrefix: {
++      base::expected<ResolvedRef, std::string> resolved = ResolveRef(*ref);
++      if (!resolved.has_value()) {
++        return base::unexpected(resolved.error());
++      }
++      CaptureTarget target;
++      AddMember(target, resolved->widget);
++      target.bounds = resolved->view ? resolved->view->GetBoundsInScreen()
++                                     : target.members[0].bounds;
++      return target;
++    }
++    case kMenuRefPrefix:
++    case kNativeWindowRefPrefix:
++      return base::unexpected(base::StrCat(
++          {"'", *ref,
++           "' is drawn by AppKit and is not in the compositor readback; read "
++           "it with getViewTree"}));
++    default:
++      return base::unexpected(base::StrCat({"Bad ref '", *ref, "'"}));
++  }
++}
++
++void CaptureWidget(base::WeakPtr<views::Widget> widget,
++                   base::OnceCallback<void(SkBitmap)> done) {
++  auto state = base::MakeRefCounted<WidgetCaptureState>(std::move(widget),
++                                                        std::move(done));
++  state->Start();
++}
++
++void CaptureWindowStitched(CaptureTarget target,
++                           bool dip_scale,
++                           base::OnceCallback<void(CaptureResult)> done) {
++  if (target.members.empty()) {
++    CaptureResult result;
++    result.error = "Nothing to capture";
++    std::move(done).Run(std::move(result));
++    return;
++  }
++  // Copy the members out before `target` moves into the barrier's callback.
++  const std::vector<CaptureTarget::Member> members = target.members;
++  base::RepeatingCallback<void(IndexedBitmap)> barrier =
++      base::BarrierCallback<IndexedBitmap>(
++          members.size(), base::BindOnce(&Compose, std::move(target),
++                                         dip_scale, std::move(done)));
++  for (size_t i = 0; i < members.size(); ++i) {
++    CaptureWidget(members[i].widget,
++                  base::BindOnce(
++                      [](base::RepeatingCallback<void(IndexedBitmap)> barrier,
++                         size_t index, SkBitmap bitmap) {
++                        barrier.Run(IndexedBitmap(index, std::move(bitmap)));
++                      },
++                      barrier, i));
++  }
++}
++
++}  // namespace executor
+diff --git a/chrome/browser/ui/views/executor/widget_capture.h b/chrome/browser/ui/views/executor/widget_capture.h
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/ui/views/executor/widget_capture.h
+@@ -0,0 +1,102 @@
++// Copyright 2026 The Executor Browser Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_VIEWS_EXECUTOR_WIDGET_CAPTURE_H_
++#define CHROME_BROWSER_UI_VIEWS_EXECUTOR_WIDGET_CAPTURE_H_
++
++#include <stdint.h>
++
++#include <optional>
++#include <string>
++#include <vector>
++
++#include "base/functional/callback_forward.h"
++#include "base/memory/weak_ptr.h"
++#include "base/types/expected.h"
++#include "ui/gfx/geometry/rect.h"
++
++class SkBitmap;
++
++namespace views {
++class Widget;
++}
++
++// In-process screenshots of the browser's own windows. Each widget's root
++// ui::Layer is read back with a viz::CopyOutputRequest and the widgets of a
++// window are stitched back to front. This never calls ScreenCaptureKit or
++// CoreGraphics capture APIs, so it needs no TCC grant, and it includes the
++// attached tabs' web contents. ui::GrabWindowSnapshot is not used: on macOS it
++// goes through ScreenCaptureKit/CGWindowList and drops child windows.
++namespace executor {
++
++// What to capture. UI thread only.
++struct CaptureTarget {
++  struct Member {
++    Member();
++    Member(const Member&);
++    Member& operator=(const Member&);
++    ~Member();
++
++    base::WeakPtr<views::Widget> widget;
++    std::string ref;
++    // Screen DIP at resolve time.
++    gfx::Rect bounds;
++  };
++
++  CaptureTarget();
++  CaptureTarget(CaptureTarget&&);
++  CaptureTarget& operator=(CaptureTarget&&);
++  ~CaptureTarget();
++
++  // Back to front. members[0] defines the canvas and its pixel scale.
++  std::vector<Member> members;
++  // Screen DIP area of the result: members[0]'s bounds, or a view inside it.
++  gfx::Rect bounds;
++  // Visible surfaces that will not be in the pixels: NSMenus, NSAlerts,
++  // popovers, and "trafficLights" for AppKit's window buttons.
++  std::vector<std::string> uncaptured;
++};
++
++// windowId: the stitched window (default: the last-active browser window).
++// ref: "b" a stitched window, "w" one widget, "v" a view cropped from its
++// widget. Returns an error message for refs that cannot be captured.
++base::expected<CaptureTarget, std::string> ResolveCaptureTarget(
++    std::optional<int> window_id,
++    const std::optional<std::string>& ref);
++
++struct CaptureResult {
++  CaptureResult();
++  CaptureResult(CaptureResult&&);
++  CaptureResult& operator=(CaptureResult&&);
++  ~CaptureResult();
++
++  // PNG bytes; empty with `error` set on failure.
++  std::vector<uint8_t> png;
++  std::string error;
++  // Screen DIP area of the image.
++  gfx::Rect bounds;
++  // Image pixels per DIP.
++  double scale = 1.0;
++  // Refs of the widgets drawn into the image.
++  std::vector<std::string> composed;
++  // Refs of visible surfaces not in the image (including widgets whose
++  // readback failed).
++  std::vector<std::string> uncaptured;
++};
++
++// Captures `target`. With `dip_scale` the image is resampled to one pixel per
++// DIP; otherwise it keeps the device scale (2x on Retina). Replies once, on
++// the UI thread. Each widget readback times out after a few seconds.
++void CaptureWindowStitched(CaptureTarget target,
++                           bool dip_scale,
++                           base::OnceCallback<void(CaptureResult)> done);
++
++// One widget's root layer, at device scale. Replies once with an empty bitmap
++// on failure or timeout.
++void CaptureWidget(base::WeakPtr<views::Widget> widget,
++                   base::OnceCallback<void(SkBitmap)> done);
++
++}  // namespace executor
++
++#endif  // CHROME_BROWSER_UI_VIEWS_EXECUTOR_WIDGET_CAPTURE_H_
+diff --git a/chrome/browser/ui/views/executor/widget_enumerator.h b/chrome/browser/ui/views/executor/widget_enumerator.h
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/ui/views/executor/widget_enumerator.h
+@@ -0,0 +1,135 @@
++// Copyright 2026 The Executor Browser Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_VIEWS_EXECUTOR_WIDGET_ENUMERATOR_H_
++#define CHROME_BROWSER_UI_VIEWS_EXECUTOR_WIDGET_ENUMERATOR_H_
++
++#include <stdint.h>
++
++#include <optional>
++#include <string>
++#include <vector>
++
++#include "base/functional/callback_helpers.h"
++#include "base/memory/raw_ptr.h"
++#include "ui/gfx/geometry/rect.h"
++
++class BrowserWindowInterface;
++
++namespace views {
++class Widget;
++}
++
++// C++ face of the AppKit-backed window and widget enumeration
++// (widget_enumerator_mac.mm). On macOS every views::Widget is its own NSWindow
++// with its own compositor, so "a window" as a human sees it is a group of
++// widgets: the browser window plus its bubbles, menus, popups and find bar.
++namespace executor {
++
++// Ref of a browser window: "b<SessionID>".
++inline constexpr char kBrowserRefPrefix = 'b';
++// Ref of a widget: "w<bridged_native_widget_id>".
++inline constexpr char kWidgetRefPrefix = 'w';
++// Ref of a view: "v<ViewAccessibility unique id>".
++inline constexpr char kViewRefPrefix = 'v';
++// Ref of an open native menu item: "m<serial>[.<index>]*"; the main menu bar
++// is "mm[.<index>]*".
++inline constexpr char kMenuRefPrefix = 'm';
++// Ref of a non-widget NSWindow (alert, open panel, popover): "n<windowNumber>".
++inline constexpr char kNativeWindowRefPrefix = 'n';
++
++// The id that refs and Executor.screenshot use for `widget`
++// (NativeWidgetMacNSWindowHost::bridged_native_widget_id()), or 0.
++uint64_t GetWidgetId(const views::Widget* widget);
++views::Widget* GetWidgetById(uint64_t id);
++
++// Takes the host's video-capture lock, which keeps the widget's compositor
++// drawing while its window is not visible (minimized, ordered out).
++base::ScopedClosureRunner CreateCaptureLock(views::Widget* widget);
++
++// Runs NativeWidgetMac::ExecuteCommand(command_id, CURRENT_TAB, false), the
++// main menu's own route into BrowserNativeWidgetMac. Returns false if the
++// widget has no Mac native widget or refused the command.
++bool ExecuteWidgetCommand(views::Widget* widget, int command_id);
++
++// The widget a human sees `widget` as part of: follows bubble anchors and menu
++// owners (GetPrimaryWindowWidget), then Widget::parent() for top-level popups
++// such as the omnibox popup.
++views::Widget* GetGroupRoot(views::Widget* widget);
++
++// The PDL `WidgetNode.widgetType` of `widget`.
++std::string GetWidgetType(const views::Widget* widget);
++
++// The browser window whose BrowserView widget is `root`, if any.
++BrowserWindowInterface* GetBrowserForRootWidget(const views::Widget* root);
++
++// A window as a human sees it.
++struct WidgetGroup {
++  WidgetGroup();
++  WidgetGroup(WidgetGroup&&);
++  WidgetGroup& operator=(WidgetGroup&&);
++  ~WidgetGroup();
++
++  // SessionID of the browser window, or -<widget id> for a group whose root is
++  // not a browser window (a parentless dialog or the profile picker).
++  int window_id = 0;
++  // "b<window_id>" or "w<widget id>".
++  std::string ref;
++  raw_ptr<views::Widget> root = nullptr;
++  raw_ptr<BrowserWindowInterface> browser = nullptr;
++  // Every member, `root` included, front to back (AppKit z-order).
++  std::vector<raw_ptr<views::Widget, VectorExperimental>> widgets;
++};
++
++// All groups, front to back by root. Hidden widgets (and groups whose root is
++// hidden) are skipped unless `include_hidden`.
++std::vector<WidgetGroup> EnumerateWidgetGroups(bool include_hidden);
++
++// The group with `window_id`, or for std::nullopt the last-active browser
++// window's group.
++std::optional<WidgetGroup> FindWidgetGroup(std::optional<int> window_id,
++                                           bool include_hidden);
++
++// The group `widget` belongs to.
++std::optional<WidgetGroup> FindWidgetGroupFor(views::Widget* widget,
++                                              bool include_hidden);
++
++// AppKit state of a group's root window.
++struct NativeWindowState {
++  bool visible = false;
++  bool minimized = false;
++  bool fullscreen = false;
++  bool key = false;
++  float scale_factor = 1.0f;
++  std::string title;
++  // The standard window buttons are drawn by AppKit, not by views.
++  bool has_traffic_lights = false;
++};
++NativeWindowState GetNativeWindowState(views::Widget* widget);
++
++// A visible NSWindow that is not a views::Widget and not a menu.
++struct NativeWindowInfo {
++  NativeWindowInfo();
++  NativeWindowInfo(const NativeWindowInfo&);
++  NativeWindowInfo& operator=(const NativeWindowInfo&);
++  ~NativeWindowInfo();
++
++  // "n<windowNumber>".
++  std::string ref;
++  // PDL NativeSurface.kind: alert, openPanel, savePanel, popover, printPanel
++  // or other.
++  std::string kind;
++  std::string title;
++  // Screen DIP.
++  gfx::Rect bounds;
++  // NSApp.modalWindow.
++  bool modal = false;
++  // The group this window is a sheet of or overlaps most, if any.
++  std::optional<int> window_id;
++};
++std::vector<NativeWindowInfo> EnumerateNativeWindows();
++
++}  // namespace executor
++
++#endif  // CHROME_BROWSER_UI_VIEWS_EXECUTOR_WIDGET_ENUMERATOR_H_
+diff --git a/chrome/browser/ui/views/executor/widget_enumerator_mac.mm b/chrome/browser/ui/views/executor/widget_enumerator_mac.mm
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/ui/views/executor/widget_enumerator_mac.mm
+@@ -0,0 +1,362 @@
++// Copyright 2026 The Executor Browser Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/views/executor/widget_enumerator.h"
++
++#import <AppKit/AppKit.h>
++
++#include <algorithm>
++#include <map>
++#include <set>
++#include <utility>
++
++#include "base/strings/string_number_conversions.h"
++#include "base/strings/sys_string_conversions.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
++#include "chrome/browser/ui/views/frame/browser_view.h"
++#include "components/sessions/core/session_id.h"
++#include "ui/base/window_open_disposition.h"
++#include "ui/gfx/mac/coordinate_conversion.h"
++#include "ui/gfx/native_ui_types.h"
++#include "ui/views/cocoa/native_widget_mac_ns_window_host.h"
++#include "ui/views/widget/native_widget_mac.h"
++#include "ui/views/widget/widget.h"
++#include "ui/views/widget/widget_delegate.h"
++
++namespace executor {
++
++namespace {
++
++// Guards GetGroupRoot() against an anchor cycle.
++constexpr int kMaxGroupDepth = 32;
++
++views::NativeWidgetMacNSWindowHost* HostFor(const views::Widget* widget) {
++  if (!widget) {
++    return nullptr;
++  }
++  return views::NativeWidgetMacNSWindowHost::GetFromNativeWindow(
++      widget->GetNativeWindow());
++}
++
++NSWindow* NSWindowFor(const views::Widget* widget) {
++  return widget ? widget->GetNativeWindow().GetNativeNSWindow() : nil;
++}
++
++// Front-to-back position of every on-screen window. NSApp.orderedWindows is
++// front to back (ui/views/test/widget_test_mac.mm). Windows missing from it
++// (child windows on some macOS versions, hidden windows) sort behind.
++std::map<NSInteger, size_t> GetWindowRanks() {
++  std::map<NSInteger, size_t> ranks;
++  size_t rank = 0;
++  for (NSWindow* window in NSApp.orderedWindows) {
++    ranks.emplace(window.windowNumber, rank++);
++  }
++  return ranks;
++}
++
++size_t RankOf(const std::map<NSInteger, size_t>& ranks, NSWindow* window) {
++  auto it = ranks.find(window.windowNumber);
++  return it == ranks.end() ? ranks.size() : it->second;
++}
++
++// True if `window` is a menu, tooltip or other AppKit-internal window that is
++// reported elsewhere (menus) or never actionable.
++bool IsInternalWindowClass(NSString* class_name) {
++  for (NSString* fragment in @[
++         @"Menu", @"ToolTip", @"Tooltip", @"StatusBar", @"FullScreen",
++         @"NSToolbarFullScreen"
++       ]) {
++    if ([class_name rangeOfString:fragment].location != NSNotFound) {
++      return true;
++    }
++  }
++  return false;
++}
++
++std::string NativeWindowKind(NSWindow* window) {
++  NSString* class_name = NSStringFromClass([window class]);
++  if ([window isKindOfClass:[NSOpenPanel class]]) {
++    return "openPanel";
++  }
++  if ([window isKindOfClass:[NSSavePanel class]]) {
++    return "savePanel";
++  }
++  if ([class_name rangeOfString:@"Alert"].location != NSNotFound) {
++    return "alert";
++  }
++  if ([class_name rangeOfString:@"Popover"].location != NSNotFound) {
++    return "popover";
++  }
++  if ([class_name rangeOfString:@"Print"].location != NSNotFound) {
++    return "printPanel";
++  }
++  return "other";
++}
++
++}  // namespace
++
++WidgetGroup::WidgetGroup() = default;
++WidgetGroup::WidgetGroup(WidgetGroup&&) = default;
++WidgetGroup& WidgetGroup::operator=(WidgetGroup&&) = default;
++WidgetGroup::~WidgetGroup() = default;
++
++NativeWindowInfo::NativeWindowInfo() = default;
++NativeWindowInfo::NativeWindowInfo(const NativeWindowInfo&) = default;
++NativeWindowInfo& NativeWindowInfo::operator=(const NativeWindowInfo&) =
++    default;
++NativeWindowInfo::~NativeWindowInfo() = default;
++
++uint64_t GetWidgetId(const views::Widget* widget) {
++  views::NativeWidgetMacNSWindowHost* host = HostFor(widget);
++  return host ? host->bridged_native_widget_id() : 0;
++}
++
++views::Widget* GetWidgetById(uint64_t id) {
++  if (!id) {
++    return nullptr;
++  }
++  views::NativeWidgetMacNSWindowHost* host =
++      views::NativeWidgetMacNSWindowHost::GetFromId(id);
++  if (!host || !host->native_widget_mac()) {
++    return nullptr;
++  }
++  return host->native_widget_mac()->GetWidget();
++}
++
++base::ScopedClosureRunner CreateCaptureLock(views::Widget* widget) {
++  views::NativeWidgetMacNSWindowHost* host = HostFor(widget);
++  if (!host) {
++    return base::ScopedClosureRunner();
++  }
++  return host->CreateVideoCaptureLock();
++}
++
++bool ExecuteWidgetCommand(views::Widget* widget, int command_id) {
++  views::NativeWidgetMacNSWindowHost* host = HostFor(widget);
++  if (!host || !host->native_widget_mac()) {
++    return false;
++  }
++  return host->native_widget_mac()->ExecuteCommand(
++      command_id, WindowOpenDisposition::CURRENT_TAB,
++      /*is_before_first_responder=*/false);
++}
++
++views::Widget* GetGroupRoot(views::Widget* widget) {
++  for (int depth = 0; widget && depth < kMaxGroupDepth; ++depth) {
++    // Bubble anchors and menu owners.
++    views::Widget* primary = widget->GetPrimaryWindowWidget();
++    if (primary && primary != widget) {
++      widget = primary;
++      continue;
++    }
++    // Top-level popups such as the omnibox popup only have a parent.
++    if (views::Widget* parent = widget->parent()) {
++      widget = parent;
++      continue;
++    }
++    break;
++  }
++  return widget;
++}
++
++std::string GetWidgetType(const views::Widget* widget) {
++  if (!widget->is_top_level()) {
++    return "control";
++  }
++  // MenuHost names its widget (ui/views/controls/menu/menu_host.cc).
++  if (widget->GetName() == "MenuHost") {
++    return "menu";
++  }
++  if (widget->widget_delegate() &&
++      widget->widget_delegate()->AsBubbleDialogDelegate()) {
++    return "bubble";
++  }
++  if (widget->non_client_view()) {
++    return "window";
++  }
++  return widget->parent() ? "popup" : "windowFrameless";
++}
++
++BrowserWindowInterface* GetBrowserForRootWidget(const views::Widget* root) {
++  if (!root) {
++    return nullptr;
++  }
++  for (BrowserWindowInterface* browser : GetAllBrowserWindowInterfaces()) {
++    BrowserView* browser_view = BrowserView::GetBrowserViewForBrowser(browser);
++    if (browser_view && browser_view->GetWidget() == root) {
++      return browser;
++    }
++  }
++  return nullptr;
++}
++
++std::vector<WidgetGroup> EnumerateWidgetGroups(bool include_hidden) {
++  const std::map<NSInteger, size_t> ranks = GetWindowRanks();
++
++  // NSApp.windows is the only list that has parentless widgets
++  // (components/ui_devtools/views/dom_agent_mac.mm does the same walk).
++  std::vector<views::Widget*> widgets;
++  std::set<views::Widget*> seen;
++  for (NSWindow* window in NSApp.windows) {
++    views::Widget* widget =
++        views::Widget::GetWidgetForNativeWindow(gfx::NativeWindow(window));
++    if (!widget || widget->IsClosed() || !seen.insert(widget).second) {
++      continue;
++    }
++    if (!include_hidden && !(window.visible && widget->IsVisible())) {
++      continue;
++    }
++    widgets.push_back(widget);
++  }
++
++  std::map<views::Widget*, WidgetGroup> by_root;
++  for (views::Widget* widget : widgets) {
++    views::Widget* root = GetGroupRoot(widget);
++    WidgetGroup& group = by_root[root];
++    if (!group.root) {
++      group.root = root;
++    }
++    if (widget != root) {
++      group.widgets.push_back(widget);
++    }
++  }
++
++  std::vector<WidgetGroup> groups;
++  for (auto& [root, group] : by_root) {
++    if (!include_hidden && !root->IsVisible()) {
++      continue;
++    }
++    // Children are always above their parent in AppKit; order them by
++    // window level, then by the window server's order.
++    std::stable_sort(group.widgets.begin(), group.widgets.end(),
++                     [&ranks](views::Widget* a, views::Widget* b) {
++      NSWindow* window_a = NSWindowFor(a);
++      NSWindow* window_b = NSWindowFor(b);
++      if (window_a.level != window_b.level) {
++        return window_a.level > window_b.level;
++      }
++      return RankOf(ranks, window_a) < RankOf(ranks, window_b);
++    });
++    group.widgets.push_back(root);
++
++    group.browser = GetBrowserForRootWidget(root);
++    if (group.browser) {
++      group.window_id = group.browser->GetSessionID().id();
++      group.ref = kBrowserRefPrefix + base::NumberToString(group.window_id);
++    } else {
++      const uint64_t id = GetWidgetId(root);
++      group.window_id = -static_cast<int>(id);
++      group.ref = kWidgetRefPrefix + base::NumberToString(id);
++    }
++    groups.push_back(std::move(group));
++  }
++
++  std::ranges::stable_sort(groups, [&ranks](const WidgetGroup& a,
++                                            const WidgetGroup& b) {
++    return RankOf(ranks, NSWindowFor(a.root)) <
++           RankOf(ranks, NSWindowFor(b.root));
++  });
++  return groups;
++}
++
++std::optional<WidgetGroup> FindWidgetGroup(std::optional<int> window_id,
++                                           bool include_hidden) {
++  std::vector<WidgetGroup> groups = EnumerateWidgetGroups(include_hidden);
++  if (!window_id) {
++    BrowserWindowInterface* last_active =
++        GetLastActiveBrowserWindowInterfaceWithAnyProfile();
++    if (!last_active) {
++      if (groups.empty()) {
++        return std::nullopt;
++      }
++      return std::move(groups.front());
++    }
++    window_id = last_active->GetSessionID().id();
++  }
++  for (WidgetGroup& group : groups) {
++    if (group.window_id == *window_id) {
++      return std::move(group);
++    }
++  }
++  return std::nullopt;
++}
++
++std::optional<WidgetGroup> FindWidgetGroupFor(views::Widget* widget,
++                                              bool include_hidden) {
++  views::Widget* root = GetGroupRoot(widget);
++  for (WidgetGroup& group : EnumerateWidgetGroups(include_hidden)) {
++    if (group.root == root) {
++      return std::move(group);
++    }
++  }
++  return std::nullopt;
++}
++
++NativeWindowState GetNativeWindowState(views::Widget* widget) {
++  NativeWindowState state;
++  NSWindow* window = NSWindowFor(widget);
++  if (!window) {
++    return state;
++  }
++  state.visible = window.visible;
++  state.minimized = window.miniaturized;
++  state.fullscreen = (window.styleMask & NSWindowStyleMaskFullScreen) != 0;
++  state.key = window.keyWindow && NSApp.active;
++  state.scale_factor = static_cast<float>(window.backingScaleFactor);
++  state.title = base::SysNSStringToUTF8(window.title ?: @"");
++  NSButton* close_button = [window standardWindowButton:NSWindowCloseButton];
++  state.has_traffic_lights = close_button && !close_button.hidden;
++  return state;
++}
++
++std::vector<NativeWindowInfo> EnumerateNativeWindows() {
++  std::vector<WidgetGroup> groups =
++      EnumerateWidgetGroups(/*include_hidden=*/false);
++  std::vector<NativeWindowInfo> result;
++  for (NSWindow* window in NSApp.windows) {
++    if (!window.visible ||
++        views::Widget::GetWidgetForNativeWindow(gfx::NativeWindow(window)) ||
++        IsInternalWindowClass(NSStringFromClass([window class]))) {
++      continue;
++    }
++    NativeWindowInfo info;
++    info.ref = kNativeWindowRefPrefix +
++               base::NumberToString(static_cast<int64_t>(window.windowNumber));
++    info.kind = NativeWindowKind(window);
++    info.title = base::SysNSStringToUTF8(window.title ?: @"");
++    info.bounds = gfx::ScreenRectFromNSRect(window.frame);
++    info.modal = window == NSApp.modalWindow;
++
++    // A sheet belongs to its parent; anything else to the browser window it
++    // overlaps most.
++    if (NSWindow* sheet_parent = window.sheetParent) {
++      if (views::Widget* parent = views::Widget::GetWidgetForNativeWindow(
++              gfx::NativeWindow(sheet_parent))) {
++        views::Widget* root = GetGroupRoot(parent);
++        for (const WidgetGroup& group : groups) {
++          if (group.root == root) {
++            info.window_id = group.window_id;
++          }
++        }
++      }
++    }
++    if (!info.window_id) {
++      int best_area = 0;
++      for (const WidgetGroup& group : groups) {
++        gfx::Rect overlap = group.root->GetWindowBoundsInScreen();
++        overlap.Intersect(info.bounds);
++        const int area = overlap.width() * overlap.height();
++        if (area > best_area) {
++          best_area = area;
++          info.window_id = group.window_id;
++        }
++      }
++    }
++    result.push_back(std::move(info));
++  }
++  return result;
++}
++
++}  // namespace executor

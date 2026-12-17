@@ -1,0 +1,68 @@
+diff --git a/content/browser/devtools/protocol/page_handler.cc b/content/browser/devtools/protocol/page_handler.cc
+--- a/content/browser/devtools/protocol/page_handler.cc
++++ b/content/browser/devtools/protocol/page_handler.cc
+@@ -79,6 +79,9 @@
+ #include "ui/gfx/codec/png_codec.h"
+ #include "ui/gfx/codec/webp_codec.h"
+ #include "ui/gfx/color_utils.h"
++#include "ui/gfx/geometry/rect.h"
++#include "ui/gfx/geometry/rect_conversions.h"
++#include "ui/gfx/geometry/rect_f.h"
+ #include "ui/gfx/geometry/size.h"
+ #include "ui/gfx/geometry/size_conversions.h"
+ #include "ui/gfx/image/image.h"
+@@ -505,6 +508,9 @@ struct PageHandler::PendingScreenshotRequest {
+   std::optional<blink::web_pref::WebPreferences> original_web_prefs;
+   gfx::Size original_view_size;
+   gfx::Size requested_image_size;
++  // Executor Browser: the clip, in bitmap pixels, of a capture taken without
++  // emulation (an auto-resizing widget); empty for other captures.
++  gfx::Rect crop_rect;
+ };
+ 
+ PageHandler::PageHandler(
+@@ -1495,6 +1501,25 @@ void PageHandler::CaptureScreenshot(
+     return;
+   }
+ 
++  // Executor Browser: a widget that sizes itself to its content (an extension
++  // popup) is never emulated or resized for a screenshot: the renderer does
++  // not support device emulation in auto-resize mode and crashes, which also
++  // ends the extension's process. Capture it as it is and crop to the clip.
++  if (widget_host->auto_resize_enabled()) {
++    if (clip) {
++      const float device_scale = widget_host->GetDeviceScaleFactor();
++      pending_request->crop_rect = gfx::ToEnclosingRect(
++          gfx::RectF(clip->GetX() * device_scale, clip->GetY() * device_scale,
++                     clip->GetWidth() * device_scale,
++                     clip->GetHeight() * device_scale));
++    }
++    widget_host->GetSnapshotFromBrowser(
++        base::BindOnce(&PageHandler::ScreenshotCaptured,
++                       weak_factory_.GetWeakPtr(), std::move(pending_request)),
++        true);
++    return;
++  }
++
+   // Welcome to the neural net of capturing screenshot while emulating device
+   // metrics!
+   bool emulation_enabled = emulation_handler_->device_emulation_enabled();
+@@ -2014,7 +2039,17 @@ void PageHandler::ScreenshotCaptured(
+   std::optional<std::vector<uint8_t>> encoded_bitmap;
+   const SkBitmap& bitmap = *image.ToSkBitmap();
+ 
+-  if (!request->requested_image_size.IsEmpty() &&
++  if (!request->crop_rect.IsEmpty()) {
++    gfx::Rect crop = request->crop_rect;
++    crop.Intersect(gfx::Rect(image.Width(), image.Height()));
++    if (crop.IsEmpty()) {
++      request->callback->sendFailure(
++          Response::ServerError("The clip is outside the page"));
++      return;
++    }
++    encoded_bitmap = request->encoder.Run(SkBitmapOperations::CreateTiledBitmap(
++        bitmap, crop.x(), crop.y(), crop.width(), crop.height()));
++  } else if (!request->requested_image_size.IsEmpty() &&
+       (image.Width() != request->requested_image_size.width() ||
+        image.Height() != request->requested_image_size.height())) {
+     SkBitmap cropped = SkBitmapOperations::CreateTiledBitmap(

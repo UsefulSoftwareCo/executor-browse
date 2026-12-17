@@ -1,0 +1,49 @@
+diff --git a/chrome/browser/ui/views/executor/ui_input_injector.mm b/chrome/browser/ui/views/executor/ui_input_injector.mm
+--- a/chrome/browser/ui/views/executor/ui_input_injector.mm
++++ b/chrome/browser/ui/views/executor/ui_input_injector.mm
+@@ -244,9 +244,18 @@ void CancelMenusOutside(views::Widget* widget) {
+ 
+ // A person's click elsewhere in the window deactivates an open bubble, and
+ // most bubbles close then. Bubbles an agent opened were never activated, so
+-// close them the same way when the agent clicks outside them: in another
+-// widget of the window, but not on the bubble's anchor (which toggles it).
+-void CloseBubblesOutside(views::Widget* widget, views::View* clicked) {
++// close them the same way when the agent clicks outside them, in another
++// widget of the window.
++//
++// That includes the bubble's own anchor button. For a person the bubble
++// closes on deactivation before the button sees the press, and the buttons
++// are written for that order: the widget is still alive (closing is
++// asynchronous), so the button sees its bubble as showing and does not open
++// it again. The downloads button skips the press then
++// (PinnedActionToolbarButton::OnMousePressed); others toggle the closing
++// bubble shut. Leaving the bubble open for the button to handle would leave
++// the downloads bubble open for good.
++void CloseBubblesOutside(views::Widget* widget) {
+   std::optional<WidgetGroup> group =
+       FindWidgetGroupFor(widget, /*include_hidden=*/false);
+   if (!group) {
+@@ -263,10 +272,6 @@ void CloseBubblesOutside(views::Widget* widget, views::View* clicked) {
+     if (!bubble || !bubble->ShouldCloseOnDeactivate()) {
+       continue;
+     }
+-    views::View* anchor = bubble->GetAnchorView();
+-    if (anchor && clicked && (anchor == clicked || anchor->Contains(clicked))) {
+-      continue;
+-    }
+     member->CloseWithReason(views::Widget::ClosedReason::kLostFocus);
+   }
+ }
+@@ -309,11 +314,7 @@ HitResult ClickAt(const Target& target, const ClickRequest& request) {
+       target.expected
+           ? target.expected.get()
+           : widget->GetRootView()->GetEventHandlerForPoint(target.in_root));
+-  CloseBubblesOutside(
+-      widget, target.expected
+-                  ? target.expected.get()
+-                  : widget->GetRootView()->GetEventHandlerForPoint(
+-                        target.in_root));
++  CloseBubblesOutside(widget);
+   CancelMenusOutside(widget);
+   // Cancelling runs the menus' close callbacks synchronously, and they can
+   // close widgets. `widget` and `target.expected` are not used past here.

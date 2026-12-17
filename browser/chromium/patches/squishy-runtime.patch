@@ -1,0 +1,44 @@
+diff --git a/chrome/BUILD.gn b/chrome/BUILD.gn
+--- a/chrome/BUILD.gn
++++ b/chrome/BUILD.gn
+@@ -1667,7 +1667,10 @@
+ 
+   # Malleable's config.json: ChromeMainDelegate applies its userDataDir.
+   if (is_mac || is_linux || is_win) {
+-    public_deps += [ "//chrome/browser/executor/malleable_config" ]
++    public_deps += [
++      "//chrome/browser/executor/malleable_config",
++      "//chrome/browser/ui/views/squishy_shell:host_runtime",
++    ]
+   }
+ 
+   if (is_chromeos) {
+diff --git a/chrome/app/chrome_main.cc b/chrome/app/chrome_main.cc
+--- a/chrome/app/chrome_main.cc
++++ b/chrome/app/chrome_main.cc
+@@ -11,6 +11,9 @@
+ #include <optional>
+ 
+ #include "base/command_line.h"
++#if (BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)) && !defined(BUILDING_CHROME_RENDERER)
++#include "chrome/browser/ui/views/squishy_shell/host_startup.h"
++#endif
+ #include "base/environment.h"
+ #include "base/functional/bind.h"
+ #include "base/functional/callback_helpers.h"
+@@ -197,6 +200,15 @@
+   // function, which are now redundant.
+   base::PoissonAllocationSampler::Init();
+ 
++#if (BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)) && !defined(BUILDING_CHROME_RENDERER)
++  // Select a persistent profile before headless mode chooses a temporary one.
++  if (!command_line->HasSwitch(switches::kProcessType)) {
++    if (auto result = squishy_shell::PrepareHostStartup(*command_line)) {
++      return *result;
++    }
++  }
++#endif
++
+   // Chrome-specific process modes.
+   std::unique_ptr<headless::HeadlessModeHandle> headless_mode_handle;
+   if (headless::IsHeadlessMode()) {

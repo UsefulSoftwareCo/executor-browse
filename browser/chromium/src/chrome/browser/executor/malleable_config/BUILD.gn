@@ -1,0 +1,33 @@
+# Copyright 2026 The Malleable Authors
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+# Malleable's config file (~/.config/malleable/config.json, the file
+# packages/config reads): the defaults for the --malleable-* switches that the
+# shell and the sync client read. A switch given on the command line wins.
+if (is_mac || is_linux || is_win) {
+  source_set("malleable_config") {
+    sources = [
+      "malleable_config.cc",
+      "malleable_config.h",
+    ]
+    public_deps = [
+      "//base",
+      "//url",
+    ]
+    deps = [ "//crypto" ]
+    if (is_win) {
+      public_deps += [ ":win_files" ]
+    }
+  }
+}
+
+if (is_win) {
+  source_set("win_files") {
+    sources = [
+      "win_files.cc",
+      "win_files.h",
+    ]
+    public_deps = [ "//base" ]
+  }
+}

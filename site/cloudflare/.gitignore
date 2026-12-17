@@ -1,0 +1,4 @@
+.wrangler/
+__pycache__/
+image/knot-server
+image/knot.toml

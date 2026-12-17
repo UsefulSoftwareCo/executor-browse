@@ -1,0 +1,58 @@
+diff --git a/chrome/browser/ui/views/frame/BUILD.gn b/chrome/browser/ui/views/frame/BUILD.gn
+--- a/chrome/browser/ui/views/frame/BUILD.gn
++++ b/chrome/browser/ui/views/frame/BUILD.gn
+@@ -1196,9 +1196,11 @@ source_set("tab_modal_dialog_host_impl") {
+   ]
+   deps = [
+     ":contents_container_view",
++    ":contents_web_view",
+     ":multi_contents_resize_area",
+     ":multi_contents_view",
+     ":top_container_view",
++    "//chrome/browser/executor:agent_registry",
+     "//chrome/browser/ui:ui_features",
+     "//chrome/browser/ui/browser_window",
+     "//chrome/browser/ui/views/frame:browser_view_header",
+diff --git a/chrome/browser/ui/views/frame/tab_modal_dialog_host.cc b/chrome/browser/ui/views/frame/tab_modal_dialog_host.cc
+--- a/chrome/browser/ui/views/frame/tab_modal_dialog_host.cc
++++ b/chrome/browser/ui/views/frame/tab_modal_dialog_host.cc
+@@ -6,15 +6,18 @@
+ 
+ #include "base/feature_list.h"
+ #include "base/scoped_observation.h"
++#include "chrome/browser/executor/agent_registry.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+ #include "chrome/browser/ui/ui_features.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+ #include "chrome/browser/ui/views/frame/contents_container_view.h"
++#include "chrome/browser/ui/views/frame/contents_web_view.h"
+ #include "chrome/browser/ui/views/frame/multi_contents_resize_area.h"
+ #include "chrome/browser/ui/views/frame/multi_contents_view.h"
+ #include "chrome/browser/ui/views/frame/top_container_view.h"
+ #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
+ #include "components/split_tabs/split_tab_visual_data.h"
++#include "components/tabs/public/tab_interface.h"
+ #include "components/web_modal/modal_dialog_host.h"
+ #include "components/web_modal/web_contents_modal_dialog_host.h"
+ #include "ui/gfx/geometry/point.h"
+@@ -62,6 +65,20 @@ gfx::Point TabModalDialogHost::GetDialogPosition(const gfx::Size& dialog_size) {
+ }
+ 
+ bool TabModalDialogHost::ShouldActivateDialog() const {
++  // Executor Browser: a dialog of an agent session's tab (an external protocol
++  // prompt, a passkey sheet) is shown inactive unless the person is using this
++  // window. Activating it would raise the window and activate the app over
++  // whatever the person is doing. A dialog is shown when its tab is the
++  // visible tab of this container, so that tab is the dialog's.
++  if (content::WebContents* contents =
++          contents_container_view_->contents_view()->web_contents()) {
++    const tabs::TabInterface* tab =
++        tabs::TabInterface::MaybeGetFromContents(contents);
++    if (tab && executor::AgentRegistry::Get().FindTab(tab->GetHandle()) &&
++        !browser_view_->GetWidget()->IsActive()) {
++      return false;
++    }
++  }
+   // The browser Widget may be inactive if showing a bubble so instead check
+   // against the last active browser window when determining whether to
+   // activate the dialog.

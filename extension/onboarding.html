@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Set up Squishy</title>
+    <link rel="icon" href="icons/icon-32.png" />
+    <link rel="stylesheet" href="shared.css" />
+    <link rel="stylesheet" href="onboarding.css" />
+    <script src="setup.js" defer></script>
+    <script src="installer.js" defer></script>
+    <script src="onboarding.js" defer></script>
+  </head>
+  <body>
+    <svg aria-hidden="true" width="0" height="0" class="symbols">
+      <symbol id="i-copy" viewBox="0 0 24 24">
+        <rect x="8" y="8" width="13" height="13" rx="2.5" />
+        <path d="M16 5V4a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h1" />
+      </symbol>
+      <symbol id="i-check" viewBox="0 0 24 24">
+        <path d="m5 12 5 5 9-10" stroke-width="2.6" />
+      </symbol>
+    </svg>
+    <main>
+      <header>
+        <h1>
+          <svg class="mochi" viewBox="0 0 165 125" aria-hidden="true"><use href="icons/mochi.svg#face" /></svg>
+          Set up Squishy
+        </h1>
+        <nav aria-label="Setup steps">
+          <a href="#install" aria-controls="step1"><span>1</span>Install sq</a>
+          <a href="#sync" aria-controls="step2"><span>2</span>Sync browser</a>
+          <a href="#devices" aria-controls="step3"><span>3</span>Connect devices</a>
+        </nav>
+      </header>
+
+      <section class="guide" id="step1" aria-label="Install sq">
+        <div class="methods" role="group" aria-label="Setup method">
+          <button id="agent" aria-pressed="true">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M10 4q1 8 8 9-7 1-8 9-1-8-8-9 7-1 8-9Zm9-2v6m-3-3h6" />
+            </svg>
+            Ask your agent
+          </button>
+          <button id="manual" aria-pressed="false">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+              <rect x="2.5" y="4" width="19" height="16" rx="3" />
+              <path d="m6.5 9 3 3-3 3m6 0h5" />
+            </svg>
+            Use the terminal
+          </button>
+        </div>
+        <div class="variants">
+          <h2 id="agentTitle">Give this to your agent</h2>
+          <h2 id="terminalTitle" aria-hidden="true">Run this in a terminal</h2>
+        </div>
+        <p>
+          The installer adds <code>sq</code> and keeps it running on this computer.
+          Install Chromium where your agent runs.
+        </p>
+        <div class="copyRow">
+          <div class="variants">
+            <pre id="prompt" tabindex="0" aria-label="Prompt for your agent"></pre>
+            <div id="terminalSetup" aria-hidden="true">
+              <pre id="setupText" tabindex="0" aria-label="Install command"></pre>
+              <p>Open a fresh terminal and run <code>sq doctor</code> to verify the install.</p>
+            </div>
+          </div>
+          <button id="copySetup" class="copy" aria-label="Copy install prompt"></button>
+        </div>
+        <div class="next">
+          <a href="#sync">Already installed? Continue →</a>
+          <button id="checkInstall" class="primary">Check connection</button>
+        </div>
+        <p id="installStatus" role="status" class="error" hidden></p>
+      </section>
+
+      <section class="guide" id="step2" aria-labelledby="linkTitle" hidden>
+        <h2 id="linkTitle">Sync this browser</h2>
+        <div id="consent"></div>
+        <div id="linked" hidden>
+          <p id="linkedDetail"></p>
+          <a href="#devices">Connect devices →</a>
+        </div>
+        <div class="variants setupFeedback">
+          <p id="declineText" aria-hidden="true">Sync is off. No browsing data was sent.</p>
+          <p id="setupStatus" role="status" hidden></p>
+        </div>
+      </section>
+
+      <section id="step3" aria-label="Devices and agents" hidden>
+        <div id="overview">
+          <section class="guide" aria-labelledby="devicesTitle">
+            <div class="heading">
+              <h2 id="devicesTitle">Devices</h2>
+              <span id="activeIdentity" hidden></span>
+            </div>
+            <p id="connectionStatus" role="status"></p>
+            <a id="linkBrowser" href="#sync">Sync this browser →</a>
+            <ul id="deviceList" role="list" aria-live="polite"></ul>
+          </section>
+          <section class="guide task">
+            <div class="heading">
+              <h2>Try a first agent task</h2>
+              <button id="copyTask" class="copy" aria-label="Copy first task for your agent"></button>
+            </div>
+            <p id="testDetail" class="variants" aria-live="polite">
+              <span id="taskOff">Turn on sync first. Your agent then opens tabs with this browser’s signed-in sessions.</span>
+              <span id="taskPaused" aria-hidden="true">Resume sync from the Squishy toolbar button to try this task.</span>
+              <span id="taskWaiting" aria-hidden="true">Waiting for sq on this computer. Squishy reconnects automatically.</span>
+              <span id="taskReady" aria-hidden="true">Paste this task into your agent’s chat. It should open example.com, report “Example Domain” and close the test tab.</span>
+            </p>
+          </section>
+          <button id="add" class="alt" aria-controls="pairStep">
+            <img src="devices.svg" alt="" /> Add a device
+          </button>
+        </div>
+
+        <section class="guide devices" id="pairStep" aria-labelledby="addTitle" hidden>
+          <button id="back" type="button">← Devices</button>
+          <h2 id="addTitle" tabindex="-1">Add a device</h2>
+          <div id="pairOptions"></div>
+          <div id="ticketBox" hidden></div>
+          <form id="joinForm" class="join" hidden>
+            <label for="ticketInput"
+              >Only pair devices you trust with your signed-in accounts. Paste the code from <code>sq pair</code> on the other device.</label
+            >
+            <span class="joinRow">
+              <input
+                id="ticketInput"
+                placeholder="sq-pair:…"
+                spellcheck="false"
+                autocomplete="off"
+                required
+              />
+              <button type="submit" class="primary" id="connect">Pair</button>
+            </span>
+          </form>
+        </section>
+        <p id="pairStatus" role="status" hidden></p>
+      </section>
+      <div class="feedback">
+        <p id="notice" role="status" hidden></p>
+        <textarea id="fallback" aria-label="Text to copy" rows="3" hidden readonly></textarea>
+      </div>
+    </main>
+  </body>
+</html>

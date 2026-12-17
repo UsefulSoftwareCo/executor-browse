@@ -1,0 +1,1514 @@
+diff --git a/chrome/BUILD.gn b/chrome/BUILD.gn
+--- a/chrome/BUILD.gn
++++ b/chrome/BUILD.gn
+@@ -1665,6 +1665,11 @@
+     public_deps += [ "//printing" ]
+   }
+ 
++  # Malleable's config.json: ChromeMainDelegate applies its userDataDir.
++  if (is_mac || is_linux || is_win) {
++    public_deps += [ "//chrome/browser/executor/malleable_config" ]
++  }
++
+   if (is_chromeos) {
+     public_deps += [
+       "//ash/constants",
+diff --git a/chrome/app/BUILD.gn b/chrome/app/BUILD.gn
+--- a/chrome/app/BUILD.gn
++++ b/chrome/app/BUILD.gn
+@@ -189,6 +189,11 @@
+     deps += [ "//components/webapps/isolated_web_apps:scheme" ]
+   }
+ 
++  # Malleable's config.json: ChromeMainDelegate applies its userDataDir.
++  if (is_mac || is_linux || is_win) {
++    deps += [ "//chrome/browser/executor/malleable_config" ]
++  }
++
+   if (is_android) {
+     deps += [
+       "//chrome/browser/android",
+diff --git a/chrome/app/chrome_main_delegate.cc b/chrome/app/chrome_main_delegate.cc
+--- a/chrome/app/chrome_main_delegate.cc
++++ b/chrome/app/chrome_main_delegate.cc
+@@ -195,6 +195,9 @@
+ #include "chrome/browser/lifetime/browser_shutdown.h"  // nogncheck
+ #include "chrome/browser/metrics/chrome_feature_list_creator.h"  // nogncheck
+ #include "chrome/browser/startup_data.h"  // nogncheck
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++#include "chrome/browser/executor/malleable_config/malleable_config.h"
++#endif
+ #include "chrome/gpu/chrome_content_gpu_client.h"  // nogncheck
+ #include "chrome/utility/chrome_content_utility_client.h"  // nogncheck
+ #include "components/devtools/devtools_pipe/devtools_pipe.h"  // nogncheck
+@@ -1558,6 +1561,14 @@
+ #endif
+ 
+ #if !defined(BUILDING_CHROME_RENDERER)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++  // Malleable: config.json's userDataDir, unless the command line names a
++  // directory. Children get the browser's --user-data-dir.
++  if (process_type.empty()) {
++    malleable_config::ApplyUserDataDir(
++        *base::CommandLine::ForCurrentProcess());
++  }
++#endif
+   // Initialize the user data dir for any process type that needs it.
+   if (chrome::ProcessNeedsProfileDir(process_type)) {
+     InitializeUserDataDir(base::CommandLine::ForCurrentProcess());
+diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1517,6 +1517,11 @@ source_set("core") {
+     }
+   }
+ 
++  # The Squishy shell (--malleable-shell).
++  if (is_mac || is_linux || is_win) {
++    deps += [ "//chrome/browser/ui/views/squishy_shell" ]
++  }
++
+   if (is_mac) {
+     sources += [
+       "app_controller_mac.mm",
+diff --git a/chrome/browser/chrome_browser_main.cc b/chrome/browser/chrome_browser_main.cc
+--- a/chrome/browser/chrome_browser_main.cc
++++ b/chrome/browser/chrome_browser_main.cc
+@@ -238,6 +238,10 @@
+ #endif
+ #endif  // BUILDFLAG(IS_MAC)
+ 
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++#include "chrome/browser/ui/views/squishy_shell/squishy_shell_main_extra_parts.h"
++#endif
++
+ #if (BUILDFLAG(IS_MAC) && defined(ARCH_CPU_X86_64)) || \
+     BUILDFLAG(CHROME_FOR_TESTING)
+ #include "base/logging.h"
+@@ -825,6 +829,11 @@ std::unique_ptr<content::BrowserMainParts> ChromeBrowserMainParts::Create(
+   main_parts->AddParts(std::make_unique<ExecutorBrowserMainExtraParts>());
+ #endif
+ 
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++  main_parts->AddParts(
++      std::make_unique<squishy_shell::SquishyShellMainExtraParts>());
++#endif
++
+ #if BUILDFLAG(IS_CHROMEOS)
+   // TODO(jamescook): Combine with `ChromeBrowserMainPartsAsh`.
+   main_parts->AddParts(std::make_unique<ChromeBrowserMainExtraPartsAsh>());
+diff --git a/chrome/browser/devtools/BUILD.gn b/chrome/browser/devtools/BUILD.gn
+--- a/chrome/browser/devtools/BUILD.gn
++++ b/chrome/browser/devtools/BUILD.gn
+@@ -324,6 +324,7 @@ static_library("devtools") {
+       "//chrome/browser/ui/views/frame:contents_container_view",
+       "//chrome/browser/ui/views/frame:contents_web_view",
+       "//chrome/browser/ui/views/frame:scrim_view",
++      "//chrome/browser/ui/views/squishy_shell:hooks",
+       "//chrome/browser/ui/webui_browser:headers",
+       "//chrome/browser/user_education",
+       "//chrome/browser/web_applications",
+diff --git a/chrome/browser/devtools/devtools_ui_controller.cc b/chrome/browser/devtools/devtools_ui_controller.cc
+--- a/chrome/browser/devtools/devtools_ui_controller.cc
++++ b/chrome/browser/devtools/devtools_ui_controller.cc
+@@ -11,6 +11,7 @@
+ #include "chrome/browser/ui/views/frame/contents_container_view.h"
+ #include "chrome/browser/ui/views/frame/contents_web_view.h"
+ #include "chrome/browser/ui/views/frame/scrim_view.h"
++#include "chrome/browser/ui/views/squishy_shell/squishy_shell_hooks.h"
+ #include "ui/views/focus/external_focus_tracker.h"
+ 
+ DEFINE_USER_DATA(DevtoolsUIController);
+@@ -48,6 +49,12 @@ bool DevtoolsUIController::UpdateDevtools(
+         return entry.first->contents_view()->web_contents() == web_contents;
+       });
+   if (it == devtools_web_view_controllers_.end()) {
++    // Malleable: a shell window shows its tabs, and their docked DevTools, in
++    // its own panes.
++    if (squishy_shell::WindowShell* shell =
++            squishy_shell::GetActiveWindowShellForTab(web_contents)) {
++      return shell->UpdateDevTools(web_contents);
++    }
+     return false;
+   }
+ 
+diff --git a/chrome/browser/ui/BUILD.gn b/chrome/browser/ui/BUILD.gn
+--- a/chrome/browser/ui/BUILD.gn
++++ b/chrome/browser/ui/BUILD.gn
+@@ -610,6 +610,7 @@ if (!is_android) {
+       "//chrome/browser/ui/tabs:tab_enums",
+       "//chrome/browser/ui/tabs:tab_group",
+       "//chrome/browser/ui/tabs:tab_strip",
++      "//chrome/browser/ui/views/squishy_shell:hooks",
+       "//chrome/browser/ui/web_applications",
+       "//chrome/browser/web_applications",
+       "//chrome/common:chrome_features",
+@@ -715,6 +716,7 @@ if (!is_android) {
+       "//chrome/browser/ui/toolbar/chrome_labs",
+       "//chrome/browser/ui/user_education",
+       "//chrome/browser/ui/views/frame:browser_view_header",
++      "//chrome/browser/ui/views/squishy_shell:hooks",
+       "//chrome/browser/ui/web_applications",
+       "//chrome/browser/ui/web_applications:launch_utils",
+       "//chrome/browser/ui/webui/inspect",
+@@ -3816,6 +3818,7 @@ static_library("ui") {
+       "//chrome/browser/ui/views/location_bar:impl",
+       "//chrome/browser/ui/views/location_bar/cookie_controls",
+       "//chrome/browser/ui/views/location_bar/cookie_controls:impl",
++      "//chrome/browser/ui/views/squishy_shell:hooks",
+       "//chrome/browser/ui/views/media_router",
+       "//chrome/browser/ui/views/media_router:impl",
+       "//chrome/browser/ui/views/omnibox",
+diff --git a/chrome/browser/ui/browser.cc b/chrome/browser/ui/browser.cc
+--- a/chrome/browser/ui/browser.cc
++++ b/chrome/browser/ui/browser.cc
+@@ -110,6 +110,7 @@
+ #include "chrome/browser/ui/tabs/tab_utils.h"
+ #include "chrome/browser/ui/ui_features.h"
+ #include "chrome/browser/ui/unload_controller.h"
++#include "chrome/browser/ui/views/squishy_shell/squishy_shell_hooks.h"
+ #include "chrome/browser/ui/views/tabs/dragging/tab_drag_controller.h"
+ #include "chrome/browser/ui/web_applications/app_browser_controller.h"
+ #include "chrome/browser/ui/web_modal/browser_window_modal_dialog_delegate.h"
+@@ -623,6 +624,13 @@ void Browser::TabStripEmpty() {
+     return;
+   }
+ 
++  // Malleable: an OS Mode window (the desktop: empty stage, dock, ⌘K) stays
++  // open with no tabs; a normal window closes with its last tab, as stock.
++  if (auto* shell = squishy_shell::GetWindowShell(this);
++      shell && shell->KeepAliveWhenTabStripEmpty()) {
++    return;
++  }
++
+   // Note: even though the tab strip is empty, the call to Close() may not
+   // result in closing this Browser. This can happen in the case of closing
+   // the last Browser with ongoing downloads.
+diff --git a/chrome/browser/ui/browser_command_controller.cc b/chrome/browser/ui/browser_command_controller.cc
+--- a/chrome/browser/ui/browser_command_controller.cc
++++ b/chrome/browser/ui/browser_command_controller.cc
+@@ -96,6 +96,7 @@
+ #include "chrome/browser/ui/user_education/browser_user_education_interface.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+ #include "chrome/browser/ui/views/side_panel/tabs_from_other_devices/tabs_from_other_devices_side_panel_coordinator.h"
++#include "chrome/browser/ui/views/squishy_shell/squishy_shell_hooks.h"
+ #include "chrome/browser/ui/web_applications/app_browser_controller.h"
+ #include "chrome/browser/ui/web_applications/web_app_dialog_utils.h"
+ #include "chrome/browser/ui/web_applications/web_app_launch_utils.h"
+@@ -639,6 +640,12 @@ bool BrowserCommandController::ExecuteCommandWithDispositionAndContext(
+     WindowOpenDisposition disposition,
+     std::optional<actions::ActionInvocationContext> context,
+     base::TimeTicks time_stamp) {
++  // Malleable: the window's shell takes its commands (Cmd+T, Cmd+W, File >
++  // New Tab, ...) before stock chrome, whose tab strip and omnibox it hides.
++  if (squishy_shell::HandleBrowserCommand(browser_, id)) {
++    return true;
++  }
++
+   if (!SupportsCommand(id) || !IsCommandEnabled(id)) {
+     return false;
+   }
+diff --git a/chrome/browser/ui/browser_web_contents_delegate/BUILD.gn b/chrome/browser/ui/browser_web_contents_delegate/BUILD.gn
+--- a/chrome/browser/ui/browser_web_contents_delegate/BUILD.gn
++++ b/chrome/browser/ui/browser_web_contents_delegate/BUILD.gn
+@@ -38,6 +38,7 @@ if (!is_android) {
+       "//chrome/browser/ui/views:status_bubble",
+       "//chrome/browser/ui/views/frame:browser_view_header",
+       "//chrome/browser/ui/views/frame:contents_web_view",
++      "//chrome/browser/ui/views/squishy_shell:hooks",
+       "//chrome/browser/ui/web_applications",
+       "//components/find_in_page",
+       "//components/headless/console_message_logger",
+diff --git a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
+--- a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
++++ b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
+@@ -54,6 +54,7 @@
+ #include "chrome/browser/ui/unload_controller.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+ #include "chrome/browser/ui/views/frame/contents_web_view.h"
++#include "chrome/browser/ui/views/squishy_shell/squishy_shell_hooks.h"
+ #include "chrome/browser/ui/views/status_bubble_views.h"
+ #include "chrome/browser/ui/web_applications/app_browser_controller.h"
+ #include "chrome/browser/web_applications/web_app_provider.h"
+@@ -340,9 +341,32 @@ BrowserWebContentsDelegate::PreHandleKeyboardEvent(
+     return content::KeyboardEventProcessingResult::HANDLED;
+   }
+ 
++  // Malleable: the shell's recovery accelerator and registered shortcuts come
++  // before the page and the browser's own (it is asked even while stock chrome
++  // is shown, so the recovery accelerator can bring the shell back).
++  if (squishy_shell::WindowShell* shell =
++          squishy_shell::GetWindowShell(&*browser_)) {
++    const content::KeyboardEventProcessingResult result =
++        shell->PreHandleKeyboardEvent(event);
++    if (result != content::KeyboardEventProcessingResult::NOT_HANDLED) {
++      return result;
++    }
++  }
++
+   return window_->PreHandleKeyboardEvent(event);
+ }
+ 
++bool BrowserWebContentsDelegate::HandleContextMenu(
++    content::RenderFrameHost& render_frame_host,
++    const content::ContextMenuParams& params) {
++  // Malleable: the shell draws tab context menus (ContextMenuRequested).
++  if (squishy_shell::WindowShell* shell =
++          squishy_shell::GetActiveWindowShell(&*browser_)) {
++    return shell->HandleContextMenu(render_frame_host, params);
++  }
++  return false;
++}
++
+ bool BrowserWebContentsDelegate::HandleKeyboardEvent(
+     content::WebContents* source,
+     const input::NativeWebKeyboardEvent& event) {
+@@ -720,6 +744,14 @@ content::WebContents* BrowserWebContentsDelegate::AddNewContents(
+   }
+ #endif
+ 
++  // Malleable: the shell lays every window out as a pane, so a page's new
++  // windows and popups stay tabs of this window (NewWindowRequested).
++  if (squishy_shell::WindowShell* shell =
++          squishy_shell::GetActiveWindowShell(&*browser_)) {
++    shell->OnAddNewContents(source, new_contents.get(), target_url,
++                            &disposition);
++  }
++
+   // At this point the |new_contents| is beyond the popup blocker, but we use
+   // the same logic for determining if the popup tracker needs to be attached.
+   if (source && blocked_content::ConsiderForPopupBlocking(disposition)) {
+@@ -842,6 +874,13 @@ void BrowserWebContentsDelegate::SetContentsBounds(content::WebContents* source,
+ 
+ void BrowserWebContentsDelegate::UpdateTargetURL(content::WebContents* source,
+                                                  const GURL& url) {
++  // Malleable: the shell shows the hovered link (TabTargetUrlChanged).
++  if (squishy_shell::WindowShell* shell =
++          squishy_shell::GetActiveWindowShell(&*browser_)) {
++    if (shell->OnTargetUrlChanged(source, url)) {
++      return;
++    }
++  }
+   std::vector<StatusBubble*> status_bubbles =
+       browser_ui_controller_->GetStatusBubbles();
+   for (StatusBubble* status_bubble : status_bubbles) {
+@@ -1159,6 +1198,14 @@ void BrowserWebContentsDelegate::RendererResponsive(
+ content::JavaScriptDialogManager*
+ BrowserWebContentsDelegate::GetJavaScriptDialogManager(
+     content::WebContents* source) {
++  // Malleable: the shell shows JavaScript dialogs (DialogRequested).
++  if (squishy_shell::WindowShell* shell =
++          squishy_shell::GetActiveWindowShell(&*browser_)) {
++    if (content::JavaScriptDialogManager* manager =
++            shell->GetJavaScriptDialogManager(source)) {
++      return manager;
++    }
++  }
+   return javascript_dialogs::TabModalDialogManager::FromWebContents(source);
+ }
+ 
+diff --git a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.h b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.h
+--- a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.h
++++ b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.h
+@@ -59,6 +59,8 @@ class BrowserWebContentsDelegate : public content::WebContentsDelegate {
+       const input::NativeWebKeyboardEvent& event) override;
+   bool HandleKeyboardEvent(content::WebContents* source,
+                            const input::NativeWebKeyboardEvent& event) override;
++  bool HandleContextMenu(content::RenderFrameHost& render_frame_host,
++                         const content::ContextMenuParams& params) override;
+   void RequestPointerLock(content::WebContents* web_contents,
+                           bool user_gesture,
+                           bool last_unlocked_by_target) override;
+diff --git a/chrome/browser/ui/views/BUILD.gn b/chrome/browser/ui/views/BUILD.gn
+--- a/chrome/browser/ui/views/BUILD.gn
++++ b/chrome/browser/ui/views/BUILD.gn
+@@ -111,6 +111,7 @@ source_set("bubble_anchor_util_views_impl") {
+     "//chrome/browser/ui/views/frame:browser_view_header",
+     "//chrome/browser/ui/views/frame:picture_in_picture_browser_frame_view",
+     "//chrome/browser/ui/views/location_bar",
++    "//chrome/browser/ui/views/squishy_shell:hooks",
+     "//chrome/browser/ui/views/payments",
+     "//chrome/browser/ui/views/permissions/chip",
+     "//chrome/browser/ui/views/picture_in_picture",
+@@ -1604,6 +1605,7 @@ source_set("session_crashed_bubble_view") {
+     "//chrome/browser/ui:bubble_anchor_util",
+     "//chrome/browser/ui/browser_window",
+     "//chrome/browser/ui/views/frame:browser_view_header",
++    "//chrome/browser/ui/views/squishy_shell:hooks",
+     "//chrome/browser/ui/views/toolbar",
+     "//chrome/installer/util:with_no_strings",
+     "//components/strings:components_strings",
+diff --git a/chrome/browser/ui/views/bubble_anchor_util_views.cc b/chrome/browser/ui/views/bubble_anchor_util_views.cc
+--- a/chrome/browser/ui/views/bubble_anchor_util_views.cc
++++ b/chrome/browser/ui/views/bubble_anchor_util_views.cc
+@@ -18,6 +18,7 @@
+ #include "chrome/browser/ui/views/permissions/chip/permission_chip_view.h"
+ #include "chrome/browser/ui/views/permissions/chip/permission_dashboard_view.h"
+ #include "chrome/browser/ui/views/picture_in_picture/document_pip_host.h"
++#include "chrome/browser/ui/views/squishy_shell/squishy_shell_hooks.h"
+ #include "chrome/browser/ui/views/toolbar/app_menu_control.h"
+ #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
+ #include "chrome/browser/ui/webui/webui_embedding_context.h"
+@@ -35,6 +36,14 @@ namespace bubble_anchor_util {
+ AnchorConfiguration GetPageInfoAnchorConfiguration(
+     BrowserWindowInterface* browser,
+     Anchor anchor) {
++  // Malleable: the shell hides the location bar and the toolbar; bubbles
++  // point at the active tab's page instead of the window's corner.
++  if (views::View* shell_anchor =
++          squishy_shell::GetBubbleAnchorView(browser)) {
++    return {views::BubbleAnchor(shell_anchor), std::nullopt,
++            views::BubbleBorder::TOP_LEFT};
++  }
++
+   BrowserView* browser_view = BrowserView::GetBrowserViewForBrowser(browser);
+   auto* location_bar_view =
+       browser_view ? browser_view->GetLocationBarView() : nullptr;
+diff --git a/chrome/browser/ui/views/frame/BUILD.gn b/chrome/browser/ui/views/frame/BUILD.gn
+--- a/chrome/browser/ui/views/frame/BUILD.gn
++++ b/chrome/browser/ui/views/frame/BUILD.gn
+@@ -476,6 +476,7 @@ source_set("app_menu_button_impl") {
+   public_deps = [ ":app_menu_button" ]
+   deps = [
+     ":app_menu_button_observer",
++    ":browser_view_header",
+     "//chrome/browser/ui:browser_actions",
+     "//chrome/browser/ui:browser_element_identifiers",
+     "//chrome/browser/ui:browser_window_header",
+@@ -486,6 +487,7 @@ source_set("app_menu_button_impl") {
+     "//chrome/browser/ui/views:layout_provider",
+     "//chrome/browser/ui/views/app_menu",
+     "//chrome/browser/ui/views/interaction",
++    "//chrome/browser/ui/views/squishy_shell:hooks",
+     "//chrome/browser/ui/views/toolbar",
+     "//ui/views",
+   ]
+diff --git a/chrome/browser/ui/views/frame/app_menu_button.cc b/chrome/browser/ui/views/frame/app_menu_button.cc
+--- a/chrome/browser/ui/views/frame/app_menu_button.cc
++++ b/chrome/browser/ui/views/frame/app_menu_button.cc
+@@ -19,7 +19,9 @@
+ #include "chrome/browser/ui/views/app_menu/action_app_menu.h"
+ #include "chrome/browser/ui/views/chrome_typography.h"
+ #include "chrome/browser/ui/views/frame/app_menu_button_observer.h"
++#include "chrome/browser/ui/views/frame/browser_view.h"
+ #include "chrome/browser/ui/views/interaction/browser_elements_views.h"
++#include "chrome/browser/ui/views/squishy_shell/squishy_shell_hooks.h"
+ #include "chrome/browser/ui/views/toolbar/app_menu.h"
+ #include "chrome/browser/ui/views/toolbar/toolbar_ink_drop_util.h"
+ #include "ui/base/metadata/metadata_impl_macros.h"
+@@ -27,6 +29,7 @@
+ #include "ui/views/bubble/bubble_anchor.h"
+ #include "ui/views/controls/button/menu_button_controller.h"
+ #include "ui/views/view_class_properties.h"
++#include "ui/views/widget/widget.h"
+ 
+ AppMenuButton::AppMenuButton(PressedCallback callback)
+     : ToolbarButton(PressedCallback()) {
+@@ -51,6 +54,20 @@ views::BubbleAnchor AppMenuButton::GetAnchor() {
+   if (IsDrawn()) {
+     return views::BubbleAnchor(this);
+   }
++  // Malleable: the shell hides the toolbar, and with it this button and the
++  // fallback popup anchor. Bubbles anchored to the app menu (session crashed,
++  // update, extensions, downloads) point at the active tab's page instead.
++  const views::Widget* widget =
++      GetWidget() ? GetWidget()->GetTopLevelWidget() : nullptr;
++  if (widget) {
++    if (BrowserView* browser_view = BrowserView::GetBrowserViewForNativeWindow(
++            widget->GetNativeWindow())) {
++      if (views::View* shell_anchor =
++              squishy_shell::GetBubbleAnchorView(browser_view->browser())) {
++        return views::BubbleAnchor(shell_anchor);
++      }
++    }
++  }
+   // The app menu button is always present but might be non-visible or offscreen
+   // in certain cases (e.g. content-fullscreen). In this case, use the fallback
+   // anchor instead.
+diff --git a/chrome/browser/ui/unload_controller.cc b/chrome/browser/ui/unload_controller.cc
+--- a/chrome/browser/ui/unload_controller.cc
++++ b/chrome/browser/ui/unload_controller.cc
+@@ -32,6 +32,7 @@
+ #include "chrome/browser/ui/tabs/tab_group_model.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model_delegate.h"
++#include "chrome/browser/ui/views/squishy_shell/squishy_shell_hooks.h"
+ #include "chrome/browser/ui/web_applications/app_browser_controller.h"
+ #include "chrome/browser/ui/web_applications/web_app_tabbed_utils.h"
+ #include "chrome/browser/web_applications/policy/web_app_policy_manager.h"
+@@ -631,6 +632,12 @@
+   // Set state_ here, so that extensions, etc, do not attempt to add tabs to the
+   // browser before it closes.
+   if (state_ == State::kIdle) {
++    // Match Browser::TabStripEmpty. Marking a reusable window unloaded
++    // would make a later tab detach close its other tabs.
++    if (auto* shell = squishy_shell::GetWindowShell(browser_);
++        shell && shell->KeepAliveWhenTabStripEmpty()) {
++      return;
++    }
+     TransitionTo(State::kUnloadCompleted);
+   }
+ }
+diff --git a/chrome/browser/ui/views/frame/browser_frame_view_mac.mm b/chrome/browser/ui/views/frame/browser_frame_view_mac.mm
+--- a/chrome/browser/ui/views/frame/browser_frame_view_mac.mm
++++ b/chrome/browser/ui/views/frame/browser_frame_view_mac.mm
+@@ -249,7 +249,11 @@ void BrowserFrameViewMac::UpdateFullscreenTopUI() {
+   BrowserWindowInterface* browser = GetBrowserView()->browser();
+   // Update to the new toolbar style if needed.
+   FullscreenToolbarStyle new_style;
+-  if (fullscreen_utils::IsInContentFullscreen(browser)) {
++  // Malleable: the shell draws the window's whole top UI, so AppKit's
++  // fullscreen keeps no toolbar strip for the hidden stock top chrome (it
++  // showed as black bands over and under the shell).
++  if (fullscreen_utils::IsInContentFullscreen(browser) ||
++      GetBrowserView()->IsSquishyShellUiActive()) {
+     new_style = FullscreenToolbarStyle::TOOLBAR_NONE;
+   } else {
+     bool always_show = fullscreen_utils::IsAlwaysShowToolbarEnabled(browser);
+@@ -505,6 +509,12 @@ void BrowserFrameViewMac::OnPaint(gfx::Canvas* canvas) {
+     return;
+   }
+ 
++  // Malleable: the shell's Layer 0 paints the whole window; where it is
++  // transparent the window's vibrancy (window.setVibrancy) shows through.
++  if (GetBrowserView()->IsSquishyShellUiActive()) {
++    return;
++  }
++
+   const SkColor frame_color =
+       GetFrameColor(BrowserFrameActiveState::kUseCurrent);
+   canvas->DrawColor(frame_color);
+diff --git a/chrome/browser/ui/views/frame/browser_view.cc b/chrome/browser/ui/views/frame/browser_view.cc
+--- a/chrome/browser/ui/views/frame/browser_view.cc
++++ b/chrome/browser/ui/views/frame/browser_view.cc
+@@ -212,6 +212,7 @@
+ #include "chrome/browser/ui/views/side_panel/side_panel.h"
+ #include "chrome/browser/ui/views/side_panel/side_panel_animation_content_view.h"
+ #include "chrome/browser/ui/views/side_panel/side_panel_coordinator.h"
++#include "chrome/browser/ui/views/squishy_shell/squishy_shell_hooks.h"
+ #include "chrome/browser/ui/views/status_bubble_views.h"
+ #include "chrome/browser/ui/views/tab_contents/chrome_web_contents_view_focus_helper.h"
+ #include "chrome/browser/ui/views/tab_search_bubble_host.h"
+@@ -1108,6 +1109,10 @@ BrowserView::BrowserView(BrowserWindowInterface* browser)
+ }
+ 
+ BrowserView::~BrowserView() {
++  // Malleable: the shell detaches its views and stops observing the tab strip
++  // before any of the window goes away.
++  squishy_shell_.reset();
++
+   // Remove the layout manager to avoid dangling. This needs to be earlier than
+   // other cleanups that destroy views referenced in the layout manager.
+   SetLayoutManager(nullptr);
+@@ -1425,6 +1430,11 @@ bool BrowserView::ShouldDrawTabStrokes() const {
+ }
+ 
+ bool BrowserView::ShouldDrawTabStrip() const {
++  // Malleable: the shell draws its own tab strip.
++  if (IsSquishyShellUiActive()) {
++    return false;
++  }
++
+   // Return false if this window does not normally display a tabstrip or if the
+   // tabstrip is currently hidden, e.g. because we're in fullscreen.
+   if (!WindowFeatureController::From(browser_)->SupportsWindowFeature(
+@@ -1980,8 +1990,11 @@ void BrowserView::OnActiveTabChanged(content::WebContents* old_contents,
+   views::WebView* active_contents_view = GetActiveContentsWebView();
+   bool tab_change_in_split_view =
+       IsTabChangeInSplitView(old_contents, new_contents);
++  // Malleable: the shell owns the window's keyboard focus (its declared focus
++  // target): a tab switch neither stores, clears nor restores it.
++  const bool shell_owns_focus = IsSquishyShellUiActive();
+ 
+-  if (old_contents && !old_contents->IsBeingDestroyed()) {
++  if (old_contents && !old_contents->IsBeingDestroyed() && !shell_owns_focus) {
+     // We do not store the focus when closing the tab to work-around bug 4633.
+     // Some reports seem to show that the focus manager and/or focused view can
+     // be garbage at that point, it is not clear why.
+@@ -2010,6 +2023,9 @@ void BrowserView::OnActiveTabChanged(content::WebContents* old_contents,
+       !browser_->GetTabStripModel()->closing_all() && GetWidget()->IsActive() &&
+       GetWidget()->IsVisible() && !tab_change_in_split_view;
+ #endif
++  if (shell_owns_focus) {
++    will_restore_focus = false;
++  }
+   // Update various elements that are interested in knowing the current
+   // WebContents.
+ 
+@@ -2074,7 +2090,10 @@ void BrowserView::OnActiveTabChanged(content::WebContents* old_contents,
+ 
+     const tabs::TabInterface* active_tab =
+         tabs::TabInterface::GetFromContents(new_contents);
+-    if (active_tab->IsSplit()) {
++    if (IsSquishyShellUiActive()) {
++      // Malleable: the shell's panes host the tabs' WebContents; the stock
++      // contents views stay empty.
++    } else if (active_tab->IsSplit()) {
+       ShowSplitView(/*focus_active_view=*/false);
+     } else {
+       if (multi_contents_view_->IsInSplitView()) {
+@@ -2108,7 +2127,7 @@ void BrowserView::OnActiveTabChanged(content::WebContents* old_contents,
+     // We only restore focus if our window is visible, to avoid invoking blur
+     // handlers when we are eventually shown.
+     new_contents->RestoreFocus();
+-  } else if (!GetWidget()->IsActive()) {
++  } else if (!shell_owns_focus && !GetWidget()->IsActive()) {
+     // When the window is inactive during tab switch, restore focus for the
+     // active web content on activation.
+     GetFocusManager()->SetStoredFocusView(nullptr);
+@@ -3026,6 +3045,10 @@ void BrowserView::MaybeShowReadingListInSidePanelIPH() {
+ }
+ 
+ bool BrowserView::IsBookmarkBarVisible() const {
++  // Malleable: the shell shows bookmarks itself.
++  if (IsSquishyShellUiActive()) {
++    return false;
++  }
+   if (!WindowFeatureController::From(browser_)->SupportsWindowFeature(
+           WindowFeatureController::WindowFeature::kFeatureBookmarkBar)) {
+     return false;
+@@ -3064,6 +3087,10 @@ void BrowserView::DisableTabStripEditingForTesting() {
+ }
+ 
+ bool BrowserView::IsToolbarVisible() const {
++  // Malleable: the shell draws its own toolbar and omnibox.
++  if (IsSquishyShellUiActive()) {
++    return false;
++  }
+ #if BUILDFLAG(IS_MAC)
+   // Immersive full screen makes it possible to display the toolbar when
+   // kShowFullscreenToolbar is not set.
+@@ -4318,6 +4345,11 @@ void BrowserView::UpdateTabSearchBubbleHost() {
+ }
+ 
+ void BrowserView::ShowSplitView(bool focus_active_view) {
++  // Malleable: the shell lays out split tabs as panes of its own.
++  if (IsSquishyShellUiActive()) {
++    return;
++  }
++
+   const int active_index = browser_->GetTabStripModel()->active_index();
+ 
+   std::optional<split_tabs::SplitTabId> split_tab_id =
+@@ -4620,6 +4652,15 @@ views::CloseRequestResult BrowserView::OnWindowCloseRequested() {
+ }
+ 
+ int BrowserView::NonClientHitTest(const gfx::Point& point) {
++  // The frame supplies parent coordinates. Test the shell's drag regions
++  // in BrowserView coordinates and leave the native title bar and resize
++  // borders outside the client bounds to the frame.
++  if (IsSquishyShellUiActive()) {
++    gfx::Point local(point);
++    views::View::ConvertPointToTarget(parent(), this, &local);
++    return squishy_shell_->NonClientHitTest(local);
++  }
++
+ #if BUILDFLAG(IS_MAC)
+   // The top container while in immersive fullscreen on macOS lives in another
+   // Widget (OverlayWidgetMac). This means that BrowserView does not need to
+@@ -4887,6 +4928,11 @@ void BrowserView::Layout(PassKey) {
+ 
+   LayoutSuperclass<views::View>(this);
+ 
++  // Malleable: the shell covers the window, over the (hidden) stock views.
++  if (squishy_shell_) {
++    squishy_shell_->Layout();
++  }
++
+   // TODO(jamescook): Why was this in the middle of layout code?
+   toolbar_->location_bar()->UpdateFocusBehavior(IsToolbarVisible());
+   GetFrameView()->UpdateMinimumSize();
+@@ -5177,6 +5223,54 @@ void BrowserView::AddedToWidget() {
+       kFallbackPopupAnchorElementId, *this);
+ 
+   initialized_ = true;
++
++  // Malleable: with --malleable-shell, a normal window's tabs, tab strip and
++  // toolbar are a web shell (chrome/browser/ui/views/squishy_shell/).
++  squishy_shell_ = squishy_shell::CreateWindowShell(this);
++  if (squishy_shell_) {
++    OnSquishyShellUiChanged();
++  }
++}
++
++bool BrowserView::IsSquishyShellUiActive() const {
++  return squishy_shell_ && squishy_shell_->IsShellUiActive();
++}
++
++void BrowserView::OnSquishyShellUiChanged() {
++  TabStripModel* const tab_strip_model = browser_->GetTabStripModel();
++  if (IsSquishyShellUiActive()) {
++    // The shell's panes take the tabs' WebContents: release them here first,
++    // a WebContents can be attached to one view only.
++    if (multi_contents_view_->IsInSplitView()) {
++      HideSplitView();
++    }
++    multi_contents_view_->GetInactiveContentsView()->SetWebContents(nullptr);
++    multi_contents_view_->GetActiveContentsView()->SetWebContents(nullptr);
++  } else if (content::WebContents* active =
++                 tab_strip_model->GetActiveWebContents()) {
++    // Stock chrome again (the shell already released its panes).
++    const tabs::TabInterface* active_tab =
++        tabs::TabInterface::GetFromContents(active);
++    if (active_tab->IsSplit()) {
++      ShowSplitView(/*focus_active_view=*/true);
++    } else {
++      multi_contents_view_->GetActiveContentsView()->SetWebContents(active);
++    }
++    if (auto* devtools_ui_controller = DevtoolsUIController::From(browser())) {
++      devtools_ui_controller->UpdateDevtools(active);
++    }
++  }
++  if (content::WebContents* active = tab_strip_model->GetActiveWebContents()) {
++    UpdateUIForContents(active, true);
++  }
++  // AppKit's fullscreen toolbar strip is stock chrome's only.
++  if (IsFullscreen()) {
++    GetFrameView()->UpdateFullscreenTopUI();
++  }
++  InvalidateLayout();
++  if (GetWidget()) {
++    GetWidget()->non_client_view()->InvalidateLayout();
++  }
+ }
+ 
+ void BrowserView::RemovedFromWidget() {
+@@ -5254,6 +5348,14 @@ bool BrowserView::AcceleratorPressed(const ui::Accelerator& accelerator) {
+     return true;
+   }
+ 
++  // Focus can be between WebContents while a tab opens. Resolve a registered
++  // shell shortcut before Chromium translates it to a different command,
++  // such as Inspect Element for Ctrl+Shift+C.
++  if (IsSquishyShellUiActive() &&
++      squishy_shell_->PreHandleKeyboardEvent(native_event) ==
++          content::KeyboardEventProcessingResult::HANDLED) {
++    return true;
++  }
+   int command_id;
+   // Though AcceleratorManager should not send unknown |accelerator| to us, it's
+   // still possible the command cannot be executed now.
+diff --git a/chrome/browser/ui/views/frame/browser_view.h b/chrome/browser/ui/views/frame/browser_view.h
+--- a/chrome/browser/ui/views/frame/browser_view.h
++++ b/chrome/browser/ui/views/frame/browser_view.h
+@@ -104,6 +104,10 @@ class TopControlsSlideControllerTest;
+ class VerticalTabStripRegionView;
+ class WebAppFrameToolbarView;
+ 
++namespace squishy_shell {
++class WindowShell;
++}  // namespace squishy_shell
++
+ namespace gfx {
+ class AnimationRunner;
+ }  // namespace gfx
+@@ -337,6 +341,17 @@ class BrowserView : public BrowserWindow,
+   // On macOS, it is possible that the top UI is drawn but hidden.
+   bool ShouldDrawTabStrip() const;
+ 
++  // Malleable (--malleable-shell): the window's web shell, or null.
++  squishy_shell::WindowShell* squishy_shell() {
++    return squishy_shell_.get();
++  }
++  // Whether the shell UI replaces stock chrome right now.
++  bool IsSquishyShellUiActive() const;
++  // The shell turned its UI on or off (window.toggleStockChrome): hands the
++  // active tab's WebContents back to, or takes it from, the stock contents
++  // views, and lays the window out again.
++  void OnSquishyShellUiChanged();
++
+   // Returns whether a vertical tabstrip should be shown.
+   bool ShouldDrawVerticalTabStrip() const;
+ 
+@@ -1268,6 +1283,9 @@ class BrowserView : public BrowserWindow,
+   // True if we have already been initialized.
+   bool initialized_ = false;
+ 
++  // Malleable: the web shell replacing stock chrome (--malleable-shell).
++  std::unique_ptr<squishy_shell::WindowShell> squishy_shell_;
++
+   // True if layout should be suppressed (used during teardown).
+   bool suppress_layout_for_teardown_ = false;
+ 
+diff --git a/chrome/browser/ui/views/frame/immersive_mode_controller_mac.mm b/chrome/browser/ui/views/frame/immersive_mode_controller_mac.mm
+--- a/chrome/browser/ui/views/frame/immersive_mode_controller_mac.mm
++++ b/chrome/browser/ui/views/frame/immersive_mode_controller_mac.mm
+@@ -102,8 +102,9 @@ void ImmersiveModeControllerMac::SetEnabled(bool enabled) {
+   enabled_ = enabled;
+   if (enabled) {
+     // Vertical tab strip should stay visible and will not be reparented to the
+-    // tab overlay.
+-    if (separate_tab_strip_ && !browser_view_->ShouldDrawVerticalTabStrip()) {
++    // tab overlay. Malleable: neither is the tab strip the shell hides.
++    if (separate_tab_strip_ && !browser_view_->ShouldDrawVerticalTabStrip() &&
++        !browser_view_->IsSquishyShellUiActive()) {
+       tab_widget_height_ = browser_view_->tab_strip_view()->height();
+       tab_widget_height_ += static_cast<BrowserFrameViewMac*>(
+                                 browser_view_->browser_widget()->GetFrameView())
+@@ -360,8 +361,9 @@ void ImmersiveModeControllerMac::OnViewBoundsChanged(
+   // vertical tabs while in immersive leaves behind the horizontal tab, and
+   // OnViewBoundsChanged does not get called.
+   // tab_overlay_widget size should only be set if we aren't drawing the
+-  // vertical tabstrip.
+-  if (separate_tab_strip_ && !browser_view_->ShouldDrawVerticalTabStrip()) {
++  // vertical tabstrip, nor while the Squishy shell hides the tab strip.
++  if (separate_tab_strip_ && !browser_view_->ShouldDrawVerticalTabStrip() &&
++      !browser_view_->IsSquishyShellUiActive()) {
+     gfx::Size new_size(bounds.width(), tab_widget_height_);
+     browser_view_->tab_overlay_widget()->SetSize(new_size);
+     browser_view_->tab_overlay_view()->SetSize(new_size);
+diff --git a/chrome/browser/ui/views/frame/opaque_browser_frame_view.cc b/chrome/browser/ui/views/frame/opaque_browser_frame_view.cc
+--- a/chrome/browser/ui/views/frame/opaque_browser_frame_view.cc
++++ b/chrome/browser/ui/views/frame/opaque_browser_frame_view.cc
+@@ -591,6 +591,12 @@ bool OpaqueBrowserFrameView::UseCustomFrame() const {
+ }
+ 
+ bool OpaqueBrowserFrameView::IsFrameCondensed() const {
++  // Malleable: the shell's window has no caption buttons, yet a restored
++  // window keeps its border (the resize edges and the client-drawn shadow the
++  // window manager was told about).
++  if (GetBrowserView()->IsSquishyShellUiActive()) {
++    return BrowserFrameView::IsFrameCondensed();
++  }
+   return BrowserFrameView::IsFrameCondensed() || !ShouldShowCaptionButtons();
+ }
+ 
+@@ -881,6 +887,12 @@ bool OpaqueBrowserFrameView::GetShowWindowTitleBar() const {
+     return false;
+   }
+ 
++  // Malleable: the shell draws the whole window, its own window controls
++  // included; its -webkit-app-region: drag areas move the window.
++  if (GetBrowserView()->IsSquishyShellUiActive()) {
++    return false;
++  }
++
+   // Do not show caption buttons if the window manager is forcefully providing a
+   // title bar (e.g., in Ubuntu Unity, if the window is maximized).
+   return !views::ViewsDelegate::GetInstance()->WindowManagerProvidesTitleBar(
+diff --git a/chrome/browser/ui/views/permissions/BUILD.gn b/chrome/browser/ui/views/permissions/BUILD.gn
+--- a/chrome/browser/ui/views/permissions/BUILD.gn
++++ b/chrome/browser/ui/views/permissions/BUILD.gn
+@@ -146,6 +146,7 @@ if (toolkit_views) {
+       "//chrome/browser/ui/views/frame:contents_web_view",
+       "//chrome/browser/ui/views/infobars",
+       "//chrome/browser/ui/views/location_bar",
++      "//chrome/browser/ui/views/squishy_shell:hooks",
+       "//chrome/browser/ui/views/omnibox",
+       "//chrome/browser/ui/views/page_info",
+       "//chrome/browser/ui/views/permissions:permission_prompt_observer",
+diff --git a/chrome/browser/ui/views/permissions/permission_prompt_factory.cc b/chrome/browser/ui/views/permissions/permission_prompt_factory.cc
+--- a/chrome/browser/ui/views/permissions/permission_prompt_factory.cc
++++ b/chrome/browser/ui/views/permissions/permission_prompt_factory.cc
+@@ -25,6 +25,7 @@
+ #include "chrome/browser/ui/views/permissions/permission_prompt_bubble.h"
+ #include "chrome/browser/ui/views/permissions/permission_prompt_chip.h"
+ #include "chrome/browser/ui/views/permissions/permission_prompt_quiet_icon.h"
++#include "chrome/browser/ui/views/squishy_shell/squishy_shell_hooks.h"
+ #include "chrome/browser/ui/web_applications/app_browser_controller.h"
+ #include "chrome/browser/ui/webui/webui_embedding_context.h"
+ #include "chrome/common/webui_url_constants.h"
+@@ -301,6 +302,15 @@ std::unique_ptr<permissions::PermissionPrompt> CreatePermissionPrompt(
+     return nullptr;
+   }
+ 
++  // Malleable: a tab of a shell window asks the shell (PermissionRequested).
++  if (squishy_shell::WindowShell* shell =
++          squishy_shell::GetActiveWindowShellForTab(web_contents)) {
++    if (std::unique_ptr<permissions::PermissionPrompt> prompt =
++            shell->CreatePermissionPrompt(web_contents, delegate)) {
++      return prompt;
++    }
++  }
++
+ #if BUILDFLAG(IS_MAC)
+   // If this is a notification permission request coming from a PWA (or a PWA
+   // associated tab), and this is the first time we show a permission prompt for
+diff --git a/chrome/browser/ui/views/session_crashed_bubble_view.cc b/chrome/browser/ui/views/session_crashed_bubble_view.cc
+--- a/chrome/browser/ui/views/session_crashed_bubble_view.cc
++++ b/chrome/browser/ui/views/session_crashed_bubble_view.cc
+@@ -33,6 +33,7 @@
+ #include "chrome/browser/ui/views/frame/app_menu_button.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+ #include "chrome/browser/ui/views/frame/toolbar_button_provider.h"
++#include "chrome/browser/ui/views/squishy_shell/squishy_shell_hooks.h"
+ #include "chrome/browser/ui/views/toolbar/app_menu_control.h"
+ #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
+ #include "chrome/grit/branded_strings.h"
+@@ -226,6 +227,19 @@ void SessionCrashedBubble::ShowIfNotOffTheRecordProfile(
+     return;
+   }
+ 
++  // Malleable: a shell window has no "Restore pages?" bubble. The shell
++  // restores its workspaces itself, and hides the toolbar the bubble anchors
++  // to. The crash is acknowledged as closing the bubble would (a crashed lock
++  // released at once): session saving resumes and a clean exit is recorded,
++  // so the profile is not reported crashed on every later start.
++  if (squishy_shell::GetActiveWindowShell(browser)) {
++    if (ExitTypeService* exit_type_service =
++            ExitTypeService::GetInstanceForProfile(browser->GetProfile())) {
++      exit_type_service->CreateCrashedLock().reset();
++    }
++    return;
++  }
++
+   // Observes possible browser removal before Show is called.
+   auto browser_observer =
+       std::make_unique<SessionCrashedBubbleView::BrowserRemovalObserver>(
+diff --git a/chrome/browser/ui/views/toolbar/BUILD.gn b/chrome/browser/ui/views/toolbar/BUILD.gn
+--- a/chrome/browser/ui/views/toolbar/BUILD.gn
++++ b/chrome/browser/ui/views/toolbar/BUILD.gn
+@@ -309,6 +309,7 @@ source_set("impl") {
+     "//chrome/browser/ui/views/glic",
+     "//chrome/browser/ui/views/global_media_controls",
+     "//chrome/browser/ui/views/interaction",
++    "//chrome/browser/ui/views/squishy_shell:hooks",
+     "//chrome/browser/ui/views/page_action",
+     "//chrome/browser/ui/views/performance_controls",
+     "//chrome/browser/ui/views/profiles:avatar_toolbar_button",
+diff --git a/chrome/browser/ui/views/toolbar/toolbar_view.cc b/chrome/browser/ui/views/toolbar/toolbar_view.cc
+--- a/chrome/browser/ui/views/toolbar/toolbar_view.cc
++++ b/chrome/browser/ui/views/toolbar/toolbar_view.cc
+@@ -95,6 +95,7 @@
+ #include "chrome/browser/ui/views/performance_controls/performance_intervention_button.h"
+ #include "chrome/browser/ui/views/profiles/avatar_toolbar_button.h"
+ #include "chrome/browser/ui/views/side_panel/side_panel.h"
++#include "chrome/browser/ui/views/squishy_shell/squishy_shell_hooks.h"
+ #include "chrome/browser/ui/views/tabs/glic/glic_and_actor_buttons_container.h"
+ #include "chrome/browser/ui/views/tabs/tab_strip.h"
+ #include "chrome/browser/ui/views/tabs/tab_strip_controller.h"
+@@ -2012,6 +2013,13 @@ views::AccessiblePaneView* ToolbarView::GetAsAccessiblePaneView() {
+ 
+ views::BubbleAnchor ToolbarView::GetBubbleAnchor(
+     std::optional<actions::ActionId> action_id) {
++  // Malleable: the shell hides the toolbar and the location bar; bubbles
++  // (passwords, autofill) point at the active tab's page.
++  if (views::View* shell_anchor =
++          squishy_shell::GetBubbleAnchorView(browser_)) {
++    return views::BubbleAnchor(shell_anchor);
++  }
++
+   // If a pinned toolbar actions button exists for the action_id, return that.
+   if (pinned_toolbar_actions_ && action_id.has_value() &&
+       pinned_toolbar_actions_->IsActionPinnedOrPoppedOut(action_id.value())) {
+diff --git a/components/remote_cocoa/app_shim/native_widget_mac_nswindow.h b/components/remote_cocoa/app_shim/native_widget_mac_nswindow.h
+--- a/components/remote_cocoa/app_shim/native_widget_mac_nswindow.h
++++ b/components/remote_cocoa/app_shim/native_widget_mac_nswindow.h
+@@ -118,6 +118,13 @@ REMOTE_COCOA_APP_SHIM_EXPORT
+ // Prevents the window from becoming the key window.
+ @property(assign, nonatomic) BOOL preventKeyWindow;
+ 
++// Lets the window's frame cover its whole screen, the menu bar strip and the
++// camera housing included: AppKit neither constrains it to the area below the
++// menu bar (constrainFrameRect:toScreen:) nor adjusts it there after a screen
++// layout change. For a window that keeps its frame on its screen itself
++// (Malleable's OS Mode).
++@property(assign, nonatomic) BOOL allowsFrameOverMenuBar;
++
+ // Called whenever a child window is added to the receiver.
+ @property(nonatomic, copy) void (^childWindowAddedHandler)(NSWindow* child);
+ 
+diff --git a/components/remote_cocoa/app_shim/native_widget_mac_nswindow.mm b/components/remote_cocoa/app_shim/native_widget_mac_nswindow.mm
+--- a/components/remote_cocoa/app_shim/native_widget_mac_nswindow.mm
++++ b/components/remote_cocoa/app_shim/native_widget_mac_nswindow.mm
+@@ -234,6 +234,7 @@ struct NSEdgeAndCornerThicknesses {
+ @synthesize isTooltip = _isTooltip;
+ @synthesize isShufflingForOrdering = _isShufflingForOrdering;
+ @synthesize preventKeyWindow = _preventKeyWindow;
++@synthesize allowsFrameOverMenuBar = _allowsFrameOverMenuBar;
+ @synthesize childWindowAddedHandler = _childWindowAddedHandler;
+ @synthesize childWindowRemovedHandler = _childWindowRemovedHandler;
+ @synthesize commandDispatchParentOverride = _commandDispatchParentOverride;
+@@ -526,6 +527,10 @@ struct NSEdgeAndCornerThicknesses {
+     return frameRect;
+   }
+ 
++  if (_allowsFrameOverMenuBar) {
++    return frameRect;
++  }
++
+   if (base::FeatureList::IsEnabled(
+           remote_cocoa::features::
+               kSuppressAppKitFrameAdjustmentsDuringMoveLoop) &&
+@@ -548,7 +553,7 @@ struct NSEdgeAndCornerThicknesses {
+     fromAdjustmentToScreen:(NSScreen*)screen
+             anchorIfNeeded:(const CGPoint*)anchor
+                    animate:(BOOL)animate {
+-  if (self.isHeadless ||
++  if (self.isHeadless || _allowsFrameOverMenuBar ||
+       (base::FeatureList::IsEnabled(
+            remote_cocoa::features::
+                kSuppressAppKitFrameAdjustmentsDuringMoveLoop) &&
+diff --git a/content/app_shim_remote_cocoa/web_contents_ns_view_bridge.h b/content/app_shim_remote_cocoa/web_contents_ns_view_bridge.h
+--- a/content/app_shim_remote_cocoa/web_contents_ns_view_bridge.h
++++ b/content/app_shim_remote_cocoa/web_contents_ns_view_bridge.h
+@@ -8,6 +8,8 @@
+ #import <Cocoa/Cocoa.h>
+ 
+ #include <memory>
++#include <optional>
++#include <vector>
+ 
+ #include "base/task/sequenced_task_runner.h"
+ #include "components/remote_cocoa/app_shim/ns_view_ids.h"
+@@ -56,6 +58,8 @@ class CONTENT_EXPORT WebContentsNSViewBridge : public mojom::WebContentsNSView {
+   void SetBounds(const gfx::Rect& bounds_in_superview,
+                  int32_t superview_height) override;
+   void SetVisible(bool visible) override;
++  void SetMouseHitTestRects(
++      const std::optional<std::vector<gfx::Rect>>& rects) override;
+   void MakeFirstResponder() override;
+   void TakeFocus(bool reverse) override;
+   void StartDrag(content::ChildProcessId render_process_id,
+diff --git a/content/app_shim_remote_cocoa/web_contents_ns_view_bridge.mm b/content/app_shim_remote_cocoa/web_contents_ns_view_bridge.mm
+--- a/content/app_shim_remote_cocoa/web_contents_ns_view_bridge.mm
++++ b/content/app_shim_remote_cocoa/web_contents_ns_view_bridge.mm
+@@ -115,6 +115,11 @@ void WebContentsNSViewBridge::SetVisible(bool visible) {
+   [ns_view_ setHidden:!visible];
+ }
+ 
++void WebContentsNSViewBridge::SetMouseHitTestRects(
++    const std::optional<std::vector<gfx::Rect>>& rects) {
++  [ns_view_ setMouseHitTestRects:rects];
++}
++
+ void WebContentsNSViewBridge::MakeFirstResponder() {
+   if ([ns_view_ acceptsFirstResponder])
+     [[ns_view_ window] makeFirstResponder:ns_view_];
+diff --git a/content/app_shim_remote_cocoa/web_contents_view_cocoa.h b/content/app_shim_remote_cocoa/web_contents_view_cocoa.h
+--- a/content/app_shim_remote_cocoa/web_contents_view_cocoa.h
++++ b/content/app_shim_remote_cocoa/web_contents_view_cocoa.h
+@@ -5,6 +5,9 @@
+ #ifndef CONTENT_APP_SHIM_REMOTE_COCOA_WEB_CONTENTS_VIEW_COCOA_H_
+ #define CONTENT_APP_SHIM_REMOTE_COCOA_WEB_CONTENTS_VIEW_COCOA_H_
+ 
++#include <optional>
++#include <vector>
++
+ #include "base/memory/raw_ptr.h"
+ #include "content/common/content_export.h"
+ #include "content/common/web_contents_ns_view_bridge.mojom.h"
+@@ -36,6 +39,14 @@ CONTENT_EXPORT
+ 
+ - (void)setMouseDownCanMoveWindow:(BOOL)canMove;
+ 
++// Restricts the mouse events this view (and the page in it) receives to
++// `rects`, in the view's own coordinates with the origin at the top left:
++// elsewhere -hitTest: returns nil, so AppKit hands the point to the views
++// beneath. std::nullopt restores normal hit testing; an empty list makes the
++// view fully click-through (ui::ViewsHostableView::
++// ViewsHostableSetMouseHitTestRects).
++- (void)setMouseHitTestRects:(std::optional<std::vector<gfx::Rect>>)rects;
++
+ // Enable the workaround for https://crbug.com/1148078. This is called by
+ // in-PWA-process instances, to limit the workaround's effect to just PWAs.
+ - (void)enableDroppedScreenShotCopier;
+diff --git a/content/app_shim_remote_cocoa/web_contents_view_cocoa.mm b/content/app_shim_remote_cocoa/web_contents_view_cocoa.mm
+--- a/content/app_shim_remote_cocoa/web_contents_view_cocoa.mm
++++ b/content/app_shim_remote_cocoa/web_contents_view_cocoa.mm
+@@ -122,6 +122,10 @@ gfx::PointF GetSanitizedFlippedPoint(NSPoint point, CGFloat height) {
+ 
+   BOOL _mouseDownCanMoveWindow;
+ 
++  // Set: mouse events reach this view only inside these rects (top-left
++  // origin, view coordinates); see -setMouseHitTestRects:.
++  std::optional<std::vector<gfx::Rect>> _mouseHitTestRects;
++
+   // Utility to copy screenshots to a usable directory for PWAs. This utility
+   // will maintain a temporary directory for such screenshot files until this
+   // WebContents is destroyed.
+@@ -224,6 +228,30 @@ gfx::PointF GetSanitizedFlippedPoint(NSPoint point, CGFloat height) {
+   _mouseDownCanMoveWindow = canMove;
+ }
+ 
++- (void)setMouseHitTestRects:(std::optional<std::vector<gfx::Rect>>)rects {
++  _mouseHitTestRects = std::move(rects);
++}
++
++- (NSView*)hitTest:(NSPoint)point {
++  if (_mouseHitTestRects) {
++    // `point` is in the superview's coordinates.
++    NSPoint local = [self convertPoint:point fromView:self.superview];
++    const gfx::Point top_left(
++        local.x, self.isFlipped ? local.y : NSHeight(self.bounds) - local.y);
++    bool inside = false;
++    for (const gfx::Rect& rect : *_mouseHitTestRects) {
++      if (rect.Contains(top_left)) {
++        inside = true;
++        break;
++      }
++    }
++    if (!inside) {
++      return nil;
++    }
++  }
++  return [super hitTest:point];
++}
++
+ - (BOOL)mouseDownCanMoveWindow {
+   // This is needed to prevent mouseDowns from moving the window
+   // around. The default implementation returns YES only for opaque
+diff --git a/content/browser/web_contents/web_contents_view_mac.h b/content/browser/web_contents/web_contents_view_mac.h
+--- a/content/browser/web_contents/web_contents_view_mac.h
++++ b/content/browser/web_contents/web_contents_view_mac.h
+@@ -136,6 +136,8 @@ class CONTENT_EXPORT WebContentsViewMac
+   void ViewsHostableSetBounds(const gfx::Rect& bounds_in_superview,
+                               int superview_height) override;
+   void ViewsHostableSetVisible(bool visible) override;
++  void ViewsHostableSetMouseHitTestRects(
++      std::optional<std::vector<gfx::Rect>> rects) override;
+   void ViewsHostableMakeFirstResponder() override;
+   void ViewsHostableSetParentAccessible(
+       gfx::NativeViewAccessible parent_accessibility_element) override;
+diff --git a/content/browser/web_contents/web_contents_view_mac.mm b/content/browser/web_contents/web_contents_view_mac.mm
+--- a/content/browser/web_contents/web_contents_view_mac.mm
++++ b/content/browser/web_contents/web_contents_view_mac.mm
+@@ -865,6 +865,16 @@ void WebContentsViewMac::ViewsHostableSetVisible(bool visible) {
+     remote_ns_view_->SetVisible(visible);
+ }
+ 
++void WebContentsViewMac::ViewsHostableSetMouseHitTestRects(
++    std::optional<std::vector<gfx::Rect>> rects) {
++  // Both NSViews: the in-process one hit-tests in browser windows, the remote
++  // one in app shim windows.
++  in_process_ns_view_bridge_->SetMouseHitTestRects(rects);
++  if (remote_ns_view_) {
++    remote_ns_view_->SetMouseHitTestRects(rects);
++  }
++}
++
+ void WebContentsViewMac::ViewsHostableMakeFirstResponder() {
+   // Only make the true NSView become the first responder.
+   if (remote_ns_view_)
+diff --git a/content/common/web_contents_ns_view_bridge.mojom b/content/common/web_contents_ns_view_bridge.mojom
+--- a/content/common/web_contents_ns_view_bridge.mojom
++++ b/content/common/web_contents_ns_view_bridge.mojom
+@@ -39,6 +39,12 @@ interface WebContentsNSView {
+   // Short or hide the NSView.
+   SetVisible(bool visible);
+ 
++  // Restricts the mouse events the NSView receives to `rects` (in its own
++  // coordinates, origin top-left); elsewhere it is click-through. Null
++  // restores normal hit testing (ui::ViewsHostableView::
++  // ViewsHostableSetMouseHitTestRects).
++  SetMouseHitTestRects(array<gfx.mojom.Rect>? rects);
++
+   // Make the NSView be the first responder for its window.
+   MakeFirstResponder();
+ 
+diff --git a/ui/base/cocoa/views_hostable.h b/ui/base/cocoa/views_hostable.h
+--- a/ui/base/cocoa/views_hostable.h
++++ b/ui/base/cocoa/views_hostable.h
+@@ -5,6 +5,9 @@
+ #ifndef UI_BASE_COCOA_VIEWS_HOSTABLE_H_
+ #define UI_BASE_COCOA_VIEWS_HOSTABLE_H_
+ 
++#include <optional>
++#include <vector>
++
+ #include "base/component_export.h"
+ #include "base/functional/callback_helpers.h"
+ #include "ui/gfx/geometry/rect.h"
+@@ -84,6 +87,15 @@ class ViewsHostableView {
+ 
+   // Retrieve the WebContentsView's accessibility element.
+   virtual gfx::NativeViewAccessible ViewsHostableGetAccessibilityElement() = 0;
++
++  // Restricts the mouse events (clicks, wheel, moves) the hosted NSView
++  // receives to `rects`, in its own coordinates (DIP, origin top-left):
++  // anywhere else -hitTest: passes the point on to the views beneath it, as if
++  // this view were not there. std::nullopt (the default) restores normal hit
++  // testing; an empty list makes the view fully click-through. Drawing is not
++  // affected.
++  virtual void ViewsHostableSetMouseHitTestRects(
++      std::optional<std::vector<gfx::Rect>> rects) {}
+ };
+ 
+ }  // namespace ui
+diff --git a/ui/views/controls/native/native_view_host.cc b/ui/views/controls/native/native_view_host.cc
+--- a/ui/views/controls/native/native_view_host.cc
++++ b/ui/views/controls/native/native_view_host.cc
+@@ -97,6 +97,15 @@ int NativeViewHost::GetHitTestTopInset() const {
+   return native_wrapper_->GetHitTestTopInset();
+ }
+ 
++void NativeViewHost::SetNativeViewMouseHitTestRects(
++    std::optional<std::vector<gfx::Rect>> rects) {
++  mouse_hit_test_rects_ = std::move(rects);
++  // Without a widget there is no wrapper yet; it gets the rects when made.
++  if (native_wrapper_) {
++    native_wrapper_->SetMouseHitTestRects(mouse_hit_test_rects_);
++  }
++}
++
+ void NativeViewHost::SetNativeViewSize(const gfx::Size& size) {
+   if (native_view_size_ == size) {
+     return;
+@@ -256,6 +265,9 @@ void NativeViewHost::ViewHierarchyChanged(
+   if (details.is_add && this_widget) {
+     if (!native_wrapper_.get()) {
+       native_wrapper_.reset(NativeViewHostWrapper::CreateWrapper(this));
++      if (mouse_hit_test_rects_) {
++        native_wrapper_->SetMouseHitTestRects(mouse_hit_test_rects_);
++      }
+     }
+     native_wrapper_->AddedToWidget();
+   } else if (!details.is_add && native_wrapper_) {
+diff --git a/ui/views/controls/native/native_view_host.h b/ui/views/controls/native/native_view_host.h
+--- a/ui/views/controls/native/native_view_host.h
++++ b/ui/views/controls/native/native_view_host.h
+@@ -7,8 +7,10 @@
+ 
+ #include <memory>
+ #include <optional>
++#include <vector>
+ 
+ #include "base/memory/raw_ptr.h"
++#include "ui/gfx/geometry/rect.h"
+ #include "ui/gfx/native_ui_types.h"
+ #include "ui/views/view.h"
+ 
+@@ -73,6 +75,15 @@ class VIEWS_EXPORT NativeViewHost : public View {
+   void SetHitTestTopInset(int top_inset);
+   int GetHitTestTopInset() const;
+ 
++  // Restricts the mouse events the native view receives to `rects` (in this
++  // View's coordinates); elsewhere they pass through to whatever is beneath
++  // it. std::nullopt (the default) restores normal hit testing, an empty list
++  // makes the native view fully click-through. Kept across re-attaching.
++  // Implemented on macOS and on Aura when layer_managed_by_views() (the
++  // default); a no-op elsewhere.
++  void SetNativeViewMouseHitTestRects(
++      std::optional<std::vector<gfx::Rect>> rects);
++
+   // Sets the size for the NativeView that may or may not match the size of this
+   // View when it is being captured. If the size does not match, scaling will
+   // occur. Pass an empty size to revert to the default behavior, where the
+@@ -193,6 +204,9 @@ class VIEWS_EXPORT NativeViewHost : public View {
+   // yet.
+   std::unique_ptr<NativeViewHostWrapper> native_wrapper_;
+ 
++  // SetNativeViewMouseHitTestRects(), kept for wrappers made later.
++  std::optional<std::vector<gfx::Rect>> mouse_hit_test_rects_;
++
+   raw_ptr<ui::EventHandler> mouse_event_fallback_ = nullptr;
+ };
+ 
+diff --git a/ui/views/controls/native/native_view_host_aura.cc b/ui/views/controls/native/native_view_host_aura.cc
+--- a/ui/views/controls/native/native_view_host_aura.cc
++++ b/ui/views/controls/native/native_view_host_aura.cc
+@@ -24,6 +24,7 @@
+ #include "ui/base/hit_test.h"
+ #include "ui/compositor/layer.h"
+ #include "ui/compositor/paint_recorder.h"
++#include "ui/events/event.h"
+ #include "ui/gfx/geometry/insets.h"
+ #include "ui/gfx/geometry/rect.h"
+ #include "ui/views/controls/native/native_view_host.h"
+@@ -36,6 +37,43 @@
+ 
+ namespace views {
+ 
++namespace {
++
++// Malleable: takes only the located events (mouse, wheel, touch) inside
++// `rects`, in the native view's own coordinates. Elsewhere the native view is
++// not a target, so they reach whatever is beneath it, as if it were not there
++// (NativeViewHost::SetNativeViewMouseHitTestRects()). Drawing is unaffected.
++class MouseHitTestRectsTargeter : public aura::WindowTargeter {
++ public:
++  explicit MouseHitTestRectsTargeter(std::vector<gfx::Rect> rects)
++      : rects_(std::move(rects)) {}
++  MouseHitTestRectsTargeter(const MouseHitTestRectsTargeter&) = delete;
++  MouseHitTestRectsTargeter& operator=(const MouseHitTestRectsTargeter&) =
++      delete;
++  ~MouseHitTestRectsTargeter() override = default;
++
++ protected:
++  // aura::WindowTargeter:
++  bool EventLocationInsideBounds(aura::Window* target,
++                                 const ui::LocatedEvent& event) const override {
++    const bool inside =
++        aura::WindowTargeter::EventLocationInsideBounds(target, event);
++    if (!inside || target != window()) {
++      return inside;
++    }
++    const gfx::Point point =
++        ConvertEventLocationToWindowCoordinates(target, event);
++    return std::ranges::any_of(rects_, [&point](const gfx::Rect& rect) {
++      return rect.Contains(point);
++    });
++  }
++
++ private:
++  const std::vector<gfx::Rect> rects_;
++};
++
++}  // namespace
++
+ NativeViewHostAura::NativeViewHostAura(NativeViewHost* host) : host_(host) {}
+ 
+ NativeViewHostAura::~NativeViewHostAura() {
+@@ -86,6 +124,7 @@ void NativeViewHostAura::AttachNativeView() {
+   original_transform_ = host_->native_view()->transform();
+   original_transform_changed_ = false;
+   UpdateLayerClip();
++  UpdateMouseHitTestRects();
+   if (host_->layer_managed_by_views() && host_->GetWidget()) {
+     host_->GetWidget()->ReorderNativeViews();
+   }
+@@ -164,6 +203,7 @@ void NativeViewHostAura::AddedToWidget() {
+   }
+   host_->InvalidateLayout();
+   UpdateLayerClip();
++  UpdateMouseHitTestRects();
+ }
+ 
+ void NativeViewHostAura::RemovedFromWidget() {
+@@ -218,6 +258,27 @@ int NativeViewHostAura::GetHitTestTopInset() const {
+   return top_inset_;
+ }
+ 
++void NativeViewHostAura::SetMouseHitTestRects(
++    std::optional<std::vector<gfx::Rect>> rects) {
++  const bool had_rects = mouse_hit_test_rects_.has_value();
++  mouse_hit_test_rects_ = std::move(rects);
++  if (mouse_hit_test_rects_ || had_rects) {
++    UpdateMouseHitTestRects();
++  }
++}
++
++void NativeViewHostAura::UpdateMouseHitTestRects() {
++  aura::Window* window = host_->native_view();
++  if (!window || window->is_destroying() || !window->parent()) {
++    return;
++  }
++  // Detaching resets the native view's targeter; attaching installs it again.
++  window->SetEventTargeter(
++      mouse_hit_test_rects_
++          ? std::make_unique<MouseHitTestRectsTargeter>(*mouse_hit_test_rects_)
++          : nullptr);
++}
++
+ bool NativeViewHostAura::HasInstalledClip() {
+   return clip_rect_.has_value();
+ }
+diff --git a/ui/views/controls/native/native_view_host_aura.h b/ui/views/controls/native/native_view_host_aura.h
+--- a/ui/views/controls/native/native_view_host_aura.h
++++ b/ui/views/controls/native/native_view_host_aura.h
+@@ -7,6 +7,7 @@
+ 
+ #include <memory>
+ #include <optional>
++#include <vector>
+ 
+ #include "base/memory/raw_ptr.h"
+ #include "base/scoped_observation.h"
+@@ -47,6 +48,8 @@ class NativeViewHostAura : public NativeViewHostWrapper,
+ 
+   void SetHitTestTopInset(int top_inset) override;
+   int GetHitTestTopInset() const override;
++  void SetMouseHitTestRects(
++      std::optional<std::vector<gfx::Rect>> rects) override;
+   void InstallClip(int x, int y, int w, int h) override;
+   bool HasInstalledClip() override;
+   void UninstallClip() override;
+@@ -76,6 +79,10 @@ class NativeViewHostAura : public NativeViewHostWrapper,
+   // Updates the clip on the native view's layer.
+   void UpdateLayerClip();
+ 
++  // Installs (or removes) the targeter that limits the native view's mouse
++  // events to `mouse_hit_test_rects_`.
++  void UpdateMouseHitTestRects();
++
+   // Returns the actual clip rect to be applied, combining layout clip and top
+   // inset.
+   gfx::Rect GetActualClipRect() const;
+@@ -87,6 +94,9 @@ class NativeViewHostAura : public NativeViewHostWrapper,
+   // native view.
+   std::optional<gfx::Rect> clip_rect_;
+ 
++  // SetMouseHitTestRects(), in the host's coordinates.
++  std::optional<std::vector<gfx::Rect>> mouse_hit_test_rects_;
++
+   // Holds the corner_radii to be applied.
+   gfx::RoundedCornersF corner_radii_;
+ 
+diff --git a/ui/views/controls/native/native_view_host_mac.h b/ui/views/controls/native/native_view_host_mac.h
+--- a/ui/views/controls/native/native_view_host_mac.h
++++ b/ui/views/controls/native/native_view_host_mac.h
+@@ -53,6 +53,8 @@ class NativeViewHostMac : public NativeViewHostWrapper,
+ 
+   void SetHitTestTopInset(int top_inset) override;
+   int GetHitTestTopInset() const override;
++  void SetMouseHitTestRects(
++      std::optional<std::vector<gfx::Rect>> rects) override;
+   void InstallClip(int x, int y, int w, int h) override;
+   bool HasInstalledClip() override;
+   void UninstallClip() override;
+@@ -83,6 +85,9 @@ class NativeViewHostMac : public NativeViewHostWrapper,
+   // the corresponding ViewsHostableView interface (which is implemeted only
+   // by WebContents and tests).
+   raw_ptr<ui::ViewsHostableView> native_view_hostable_ = nullptr;
++
++  // SetMouseHitTestRects(), applied to every attached hostable view.
++  std::optional<std::vector<gfx::Rect>> mouse_hit_test_rects_;
+ };
+ 
+ }  // namespace views
+diff --git a/ui/views/controls/native/native_view_host_mac.mm b/ui/views/controls/native/native_view_host_mac.mm
+--- a/ui/views/controls/native/native_view_host_mac.mm
++++ b/ui/views/controls/native/native_view_host_mac.mm
+@@ -159,6 +159,10 @@ void NativeViewHostMac::AttachNativeView() {
+     // may be overridden (e.g, by views::WebView).
+     native_view_hostable_->ViewsHostableSetParentAccessible(
+         host_->parent()->GetNativeViewAccessible());
++    if (mouse_hit_test_rects_) {
++      native_view_hostable_->ViewsHostableSetMouseHitTestRects(
++          mouse_hit_test_rects_);
++    }
+   }
+ 
+   window_host->OnNativeViewHostAttach(host_, native_view_);
+@@ -180,6 +184,10 @@ void NativeViewHostMac::NativeViewDetaching(bool destroyed) {
+   DCHECK(native_view_ == host_native_view);
+ 
+   if (native_view_hostable_) {
++    // The view may be hosted elsewhere next: hit-test it normally there.
++    if (mouse_hit_test_rects_) {
++      native_view_hostable_->ViewsHostableSetMouseHitTestRects(std::nullopt);
++    }
+     native_view_hostable_->ViewsHostableDetach();
+     native_view_hostable_ = nullptr;
+   } else {
+@@ -259,6 +267,15 @@ int NativeViewHostMac::GetHitTestTopInset() const {
+   return 0;
+ }
+ 
++void NativeViewHostMac::SetMouseHitTestRects(
++    std::optional<std::vector<gfx::Rect>> rects) {
++  mouse_hit_test_rects_ = std::move(rects);
++  if (native_view_hostable_) {
++    native_view_hostable_->ViewsHostableSetMouseHitTestRects(
++        mouse_hit_test_rects_);
++  }
++}
++
+ void NativeViewHostMac::InstallClip(int x, int y, int w, int h) {
+   NOTIMPLEMENTED();
+ }
+diff --git a/ui/views/controls/native/native_view_host_wrapper.h b/ui/views/controls/native/native_view_host_wrapper.h
+--- a/ui/views/controls/native/native_view_host_wrapper.h
++++ b/ui/views/controls/native/native_view_host_wrapper.h
+@@ -5,7 +5,11 @@
+ #ifndef UI_VIEWS_CONTROLS_NATIVE_NATIVE_VIEW_HOST_WRAPPER_H_
+ #define UI_VIEWS_CONTROLS_NATIVE_NATIVE_VIEW_HOST_WRAPPER_H_
+ 
++#include <optional>
++#include <vector>
++
+ #include "ui/base/cursor/cursor.h"
++#include "ui/gfx/geometry/rect.h"
+ #include "ui/gfx/native_ui_types.h"
+ #include "ui/views/views_export.h"
+ 
+@@ -62,6 +66,11 @@ class NativeViewHostWrapper {
+   virtual void SetHitTestTopInset(int top_inset) = 0;
+   virtual int GetHitTestTopInset() const = 0;
+ 
++  // See NativeViewHost::SetNativeViewMouseHitTestRects(). Not implemented by
++  // default.
++  virtual void SetMouseHitTestRects(
++      std::optional<std::vector<gfx::Rect>> rects) {}
++
+   // Installs a clip on the gfx::NativeView. These values are in the coordinate
+   // space of the Widget, so if this method is called from ShowWidget
+   // then the values need to be translated.
+diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -3,6 +3,9 @@
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/chrome_content_browser_client.h"
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++#include "chrome/browser/ui/views/squishy_shell/shell_assets.h"
++#endif
+ 
+ #include <algorithm>
+ #include <iterator>
+@@ -2331,6 +2334,11 @@
+ }
+ 
+ bool ChromeContentBrowserClient::IsHandledURL(const GURL& url) {
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++  if (url.SchemeIs("squishy-shell")) {
++    return true;
++  }
++#endif
+   return ProfileIOData::IsHandledURL(url);
+ }
+ 
+@@ -6264,6 +6272,11 @@
+ ChromeContentBrowserClient::CreateNonNetworkNavigationURLLoaderFactory(
+     const std::string& scheme,
+     content::FrameTreeNodeId frame_tree_node_id) {
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++  if (scheme == "squishy-shell") {
++    return squishy_shell::CreateAssetNavigationFactory(frame_tree_node_id);
++  }
++#endif
+ #if BUILDFLAG(ENABLE_EXTENSIONS_CORE) || BUILDFLAG(IS_CHROMEOS) || \
+     !BUILDFLAG(IS_ANDROID)
+   content::WebContents* web_contents =
+@@ -6369,6 +6382,9 @@
+         const std::optional<url::Origin>& request_initiator,
+         network::mojom::RequestDestination request_destination,
+         NonNetworkURLLoaderFactoryMap* factories) {
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++  squishy_shell::RegisterAssetFactory(request_initiator, factories);
++#endif
+   DCHECK(browser_context);
+   DCHECK(factories);
+ 
+@@ -6682,6 +6698,9 @@
+         int render_frame_id,
+         const std::optional<url::Origin>& request_initiator_origin,
+         NonNetworkURLLoaderFactoryMap* factories) {
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++  squishy_shell::RegisterAssetFactory(request_initiator_origin, factories, render_process_id, render_frame_id);
++#endif
+ #if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(ENABLE_EXTENSIONS_CORE) || \
+     !BUILDFLAG(IS_ANDROID)
+   content::RenderFrameHost* frame_host =
+diff --git a/chrome/common/chrome_content_client.cc b/chrome/common/chrome_content_client.cc
+--- a/chrome/common/chrome_content_client.cc
++++ b/chrome/common/chrome_content_client.cc
+@@ -203,6 +203,11 @@
+ };
+ 
+ void ChromeContentClient::AddAdditionalSchemes(Schemes* schemes) {
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++  schemes->standard_schemes.push_back("squishy-shell");
++  schemes->secure_schemes.push_back("squishy-shell");
++  schemes->cors_enabled_schemes.push_back("squishy-shell");
++#endif
+   for (auto* standard_scheme : kChromeStandardURLSchemes)
+     schemes->standard_schemes.push_back(standard_scheme);
+ 
+diff --git a/chrome/renderer/chrome_content_renderer_client.cc b/chrome/renderer/chrome_content_renderer_client.cc
+--- a/chrome/renderer/chrome_content_renderer_client.cc
++++ b/chrome/renderer/chrome_content_renderer_client.cc
+@@ -448,6 +448,12 @@
+       blink::Platform::Current()->GetBrowserInterfaceBroker();
+ 
+   chrome_observer_ = std::make_unique<ChromeRenderThreadObserver>();
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++  WebSecurityPolicy::RegisterURLSchemeAsSupportingFetchAPI(
++      WebString::FromAscii("squishy-shell"));
++  WebSecurityPolicy::RegisterURLSchemeAsDisplayIsolated(
++      WebString::FromAscii("squishy-shell"));
++#endif
+   web_cache_impl_ = std::make_unique<web_cache::WebCacheImpl>();
+ 
+ #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)

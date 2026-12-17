@@ -1,0 +1,45 @@
+[package]
+name = "squishy"
+version = "0.7.7"
+edition = "2024"
+default-run = "sq"
+
+[lib]
+crate-type = ["rlib", "staticlib"]
+
+[[bin]]
+name = "sq"
+path = "src/main.rs"
+
+[dependencies]
+aes-gcm = "0.11"
+anyhow = "1"
+axum = { version = "0.8", features = ["ws"] }
+base64 = "0.22"
+blake3 = "1.8"
+flate2 = "1"
+futures-util = "0.3"
+hex = "0.4"
+iroh = "1.7"
+psl = "2"
+rand = "0.9"
+rusqlite = { version = "0.35", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+tokio = { version = "1", features = ["full"] }
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+zeroize = "1"
+
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+clap = { version = "4", features = ["derive", "env"] }
+jsonc-parser = { version = "0.34.2", features = ["cst", "serde_json"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+rustix = { version = "1", features = ["process"] }
+tempfile = "3"
+tokio-tungstenite = "0.26"
+toml_edit = "0.25"
+
+[dev-dependencies]
+tear-pbt = { git = "https://github.com/anomalyco/tear", rev = "420eb2bd1605e2c41bb7038d3b2c7428a21c1960" }

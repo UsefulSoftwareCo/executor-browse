@@ -1,0 +1,301 @@
+diff --git a/chrome/browser/executor/BUILD.gn b/chrome/browser/executor/BUILD.gn
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/executor/BUILD.gn
+@@ -0,0 +1,18 @@
++# Copyright 2026 The Executor Browser Authors
++# Use of this source code is governed by the MIT license that can be
++# found in the LICENSE file.
++
++# Leaf target: interfaces and registries shared by //chrome/browser/devtools
++# (the gated `Executor` domain slot) and //chrome/browser/ui/views/executor
++# (the domain implementation). It must not depend on other //chrome targets.
++source_set("api") {
++  sources = [
++    "executor_domain_factory.cc",
++    "executor_domain_factory.h",
++    "native_escape.cc",
++    "native_escape.h",
++    "private_cdp_client.cc",
++    "private_cdp_client.h",
++  ]
++  deps = [ "//base" ]
++}
+diff --git a/chrome/browser/executor/executor_domain_factory.cc b/chrome/browser/executor/executor_domain_factory.cc
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/executor/executor_domain_factory.cc
+@@ -0,0 +1,31 @@
++// Copyright 2026 The Executor Browser Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/executor/executor_domain_factory.h"
++
++#include "base/check.h"
++
++namespace executor {
++
++namespace {
++
++constinit DomainHandlerFactory g_factory = nullptr;
++
++}  // namespace
++
++void SetDomainHandlerFactory(DomainHandlerFactory factory) {
++  CHECK(!g_factory || !factory);
++  g_factory = factory;
++}
++
++std::unique_ptr<DomainHandler> CreateDomainHandler(
++    crdtp::UberDispatcher* dispatcher,
++    const content::DevToolsAgentHostClient* owner) {
++  if (!g_factory) {
++    return nullptr;
++  }
++  return g_factory(dispatcher, owner);
++}
++
++}  // namespace executor
+diff --git a/chrome/browser/executor/executor_domain_factory.h b/chrome/browser/executor/executor_domain_factory.h
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/executor/executor_domain_factory.h
+@@ -0,0 +1,52 @@
++// Copyright 2026 The Executor Browser Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_EXECUTOR_EXECUTOR_DOMAIN_FACTORY_H_
++#define CHROME_BROWSER_EXECUTOR_EXECUTOR_DOMAIN_FACTORY_H_
++
++#include <memory>
++
++namespace content {
++class DevToolsAgentHostClient;
++}  // namespace content
++
++// `protocol::UberDispatcher` in chrome/browser/devtools/protocol/protocol.h is
++// a type alias of `crdtp::UberDispatcher`, so it cannot be forward-declared in
++// namespace `protocol`. Callers pass `dispatcher()` unchanged.
++namespace crdtp {
++class UberDispatcher;
++}  // namespace crdtp
++
++namespace executor {
++
++// The `Executor` CDP domain handler of one `ChromeDevToolsSession`.
++//
++// The implementation lives in //chrome/browser/ui/views/executor, which
++// //chrome/browser/devtools cannot depend on, so the session creates it
++// through a factory registered at startup. The handler is destroyed with its
++// session, before the session's dispatcher.
++class DomainHandler {
++ public:
++  virtual ~DomainHandler() = default;
++};
++
++// `owner` is the root DevToolsAgentHostClient of the session. Use it for
++// identity only (for example to attribute state to the issuing client).
++using DomainHandlerFactory = std::unique_ptr<DomainHandler> (*)(
++    crdtp::UberDispatcher* dispatcher,
++    const content::DevToolsAgentHostClient* owner);
++
++// Registers the factory. Call once on the UI thread, from
++// ChromeBrowserMainExtraParts::PreProfileInit(), which runs before
++// remote debugging can attach any client. Passing nullptr clears it (tests).
++void SetDomainHandlerFactory(DomainHandlerFactory factory);
++
++// Returns nullptr if no factory is registered. UI thread.
++std::unique_ptr<DomainHandler> CreateDomainHandler(
++    crdtp::UberDispatcher* dispatcher,
++    const content::DevToolsAgentHostClient* owner);
++
++}  // namespace executor
++
++#endif  // CHROME_BROWSER_EXECUTOR_EXECUTOR_DOMAIN_FACTORY_H_
+diff --git a/chrome/browser/executor/native_escape.cc b/chrome/browser/executor/native_escape.cc
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/executor/native_escape.cc
+@@ -0,0 +1,33 @@
++// Copyright 2026 The Executor Browser Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/executor/native_escape.h"
++
++#include <atomic>
++
++#include "base/check.h"
++
++namespace executor {
++
++namespace {
++
++constinit std::atomic<NativeEscapeHandler> g_handler{nullptr};
++
++}  // namespace
++
++void SetNativeEscapeHandler(NativeEscapeHandler handler) {
++  NativeEscapeHandler previous = g_handler.exchange(handler);
++  CHECK(!previous || !handler);
++}
++
++bool RunNativeEscape(bool abort_modal) {
++  NativeEscapeHandler handler = g_handler.load();
++  if (!handler) {
++    return false;
++  }
++  handler(abort_modal);
++  return true;
++}
++
++}  // namespace executor
+diff --git a/chrome/browser/executor/native_escape.h b/chrome/browser/executor/native_escape.h
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/executor/native_escape.h
+@@ -0,0 +1,35 @@
++// Copyright 2026 The Executor Browser Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_EXECUTOR_NATIVE_ESCAPE_H_
++#define CHROME_BROWSER_EXECUTOR_NATIVE_ESCAPE_H_
++
++namespace executor {
++
++// Escape hatch for a wedged UI thread (for example an AppKit nested loop that
++// does not run application tasks).
++//
++// The private CDP channel answers a root-session
++// `{"id":N,"method":"Executor.escape","params":{"abortModal":bool}}` frame on
++// its reader thread, without posting to the UI thread, by calling the
++// registered handler. It replies `{"id":N,"result":{}}`, or -32601 when no
++// handler is registered. `Executor.escape` is deliberately not in
++// executor_protocol.pdl: it never reaches the session dispatcher.
++//
++// The handler runs on the channel's reader thread, NOT the UI thread. It must
++// only schedule work on the main run loop (CFRunLoopPerformBlock plus
++// CFRunLoopWakeUp) and return promptly. `abort_modal` asks it to also abort
++// an application-modal session; otherwise it only cancels open menus.
++using NativeEscapeHandler = void (*)(bool abort_modal);
++
++// Call once on the UI thread, from ChromeBrowserMainExtraParts::
++// PreProfileInit(). Passing nullptr clears it (tests).
++void SetNativeEscapeHandler(NativeEscapeHandler handler);
++
++// Any thread. Returns false, and does nothing, if no handler is registered.
++bool RunNativeEscape(bool abort_modal);
++
++}  // namespace executor
++
++#endif  // CHROME_BROWSER_EXECUTOR_NATIVE_ESCAPE_H_
+diff --git a/chrome/browser/executor/private_cdp_client.cc b/chrome/browser/executor/private_cdp_client.cc
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/executor/private_cdp_client.cc
+@@ -0,0 +1,65 @@
++// Copyright 2026 The Executor Browser Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/executor/private_cdp_client.h"
++
++#include <cstdint>
++
++#include "base/check.h"
++#include "base/containers/flat_set.h"
++#include "base/no_destructor.h"
++
++namespace executor {
++
++namespace {
++
++// Stores addresses as integers: they are compared, never dereferenced.
++// UI thread only. There is deliberately no SequenceChecker: unit tests run
++// many UI task environments in one process, and every ChromeDevToolsSession
++// consults this set.
++class PrivateClientSet {
++ public:
++  PrivateClientSet() = default;
++  PrivateClientSet(const PrivateClientSet&) = delete;
++  PrivateClientSet& operator=(const PrivateClientSet&) = delete;
++
++  void Add(uintptr_t id) {
++    bool inserted = ids_.insert(id).second;
++    CHECK(inserted);
++  }
++
++  void Remove(uintptr_t id) { ids_.erase(id); }
++
++  bool Contains(uintptr_t id) const { return ids_.contains(id); }
++
++ private:
++  base::flat_set<uintptr_t> ids_;
++};
++
++PrivateClientSet& GetSet() {
++  static base::NoDestructor<PrivateClientSet> set;
++  return *set;
++}
++
++uintptr_t ToId(const content::DevToolsAgentHostClient* client) {
++  return reinterpret_cast<uintptr_t>(client);
++}
++
++}  // namespace
++
++void RegisterPrivateCdpClient(const content::DevToolsAgentHostClient* client) {
++  CHECK(client);
++  GetSet().Add(ToId(client));
++}
++
++void UnregisterPrivateCdpClient(
++    const content::DevToolsAgentHostClient* client) {
++  GetSet().Remove(ToId(client));
++}
++
++bool IsPrivateCdpClient(const content::DevToolsAgentHostClient* client) {
++  return client && GetSet().Contains(ToId(client));
++}
++
++}  // namespace executor
+diff --git a/chrome/browser/executor/private_cdp_client.h b/chrome/browser/executor/private_cdp_client.h
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/executor/private_cdp_client.h
+@@ -0,0 +1,32 @@
++// Copyright 2026 The Executor Browser Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_EXECUTOR_PRIVATE_CDP_CLIENT_H_
++#define CHROME_BROWSER_EXECUTOR_PRIVATE_CDP_CLIENT_H_
++
++namespace content {
++class DevToolsAgentHostClient;
++}  // namespace content
++
++namespace executor {
++
++// Identity registry for the agent server's private CDP channel.
++//
++// The `Executor` CDP domain is gated on the identity of the root client
++// rather than on `AllowUnsafeOperations()`, so that agent page sessions and
++// `Target.exposeDevToolsProtocol` connectors inherit nothing (see
++// chrome/browser/devtools/chrome_devtools_session.cc). Pointers are compared
++// for identity only and are never dereferenced.
++//
++// All functions must be called on the UI thread. A client must be registered
++// before it calls `DevToolsAgentHost::AttachClient()`, because the
++// `ChromeDevToolsSession` that evaluates the gate is created synchronously
++// inside that call. It must be unregistered after `DetachClient()`.
++void RegisterPrivateCdpClient(const content::DevToolsAgentHostClient* client);
++void UnregisterPrivateCdpClient(const content::DevToolsAgentHostClient* client);
++bool IsPrivateCdpClient(const content::DevToolsAgentHostClient* client);
++
++}  // namespace executor
++
++#endif  // CHROME_BROWSER_EXECUTOR_PRIVATE_CDP_CLIENT_H_

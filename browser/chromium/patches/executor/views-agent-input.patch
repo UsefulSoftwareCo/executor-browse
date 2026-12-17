@@ -1,0 +1,255 @@
+diff --git a/ui/views/BUILD.gn b/ui/views/BUILD.gn
+--- a/ui/views/BUILD.gn
++++ b/ui/views/BUILD.gn
+@@ -123,6 +123,7 @@ component("views") {
+     "accessible_pane_view.h",
+     "actions/action_view_controller.h",
+     "actions/action_view_interface.h",
++    "agent_input_scope.h",
+     "animation/animation_abort_handle.h",
+     "animation/animation_builder.h",
+     "animation/animation_delegate_views.h",
+@@ -390,6 +391,7 @@ component("views") {
+     "accessible_pane_view.cc",
+     "actions/action_view_controller.cc",
+     "actions/action_view_interface.cc",
++    "agent_input_scope.cc",
+     "animation/animation_abort_handle.cc",
+     "animation/animation_builder.cc",
+     "animation/animation_delegate_views.cc",
+diff --git a/ui/views/agent_input_scope.cc b/ui/views/agent_input_scope.cc
+new file mode 100644
+--- /dev/null
++++ b/ui/views/agent_input_scope.cc
+@@ -0,0 +1,32 @@
++// Copyright 2026 The Executor Browser Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#include "ui/views/agent_input_scope.h"
++
++#include "base/check_op.h"
++
++namespace views {
++
++namespace {
++
++// Number of live ScopedAgentInput instances. UI thread only.
++int g_agent_input_depth = 0;
++
++}  // namespace
++
++ScopedAgentInput::ScopedAgentInput() {
++  ++g_agent_input_depth;
++}
++
++ScopedAgentInput::~ScopedAgentInput() {
++  DCHECK_GT(g_agent_input_depth, 0);
++  --g_agent_input_depth;
++}
++
++// static
++bool ScopedAgentInput::IsActive() {
++  return g_agent_input_depth > 0;
++}
++
++}  // namespace views
+diff --git a/ui/views/agent_input_scope.h b/ui/views/agent_input_scope.h
+new file mode 100644
+--- /dev/null
++++ b/ui/views/agent_input_scope.h
+@@ -0,0 +1,41 @@
++// Copyright 2026 The Executor Browser Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#ifndef UI_VIEWS_AGENT_INPUT_SCOPE_H_
++#define UI_VIEWS_AGENT_INPUT_SCOPE_H_
++
++#include "ui/views/views_export.h"
++
++namespace views {
++
++// Marks UI-thread work that an automation agent drives on the person's
++// behalf: injected mouse, key and text input, browser commands and menu
++// activation. While at least one instance is alive:
++//
++// - Showing or activating a widget never activates it. On Mac, a request to
++//   show and activate a window leaves an already visible window where it is,
++//   and shows a hidden one without making it key or activating the app.
++// - Context menus that would open as native NSMenus on Mac are drawn by views
++//   instead, so they run no nested run loop.
++// - Views menus opened in the scope take no mouse capture and install no
++//   app-wide key monitor, so the person's own input never reaches them. The
++//   agent drives such menus directly (see MenuController::opened_by_agent()).
++//
++// With no instance alive, nothing changes. Scopes nest. Use only on the UI
++// thread, and only as a local variable around a single synchronous dispatch:
++// anything the dispatch posts as a later task runs outside the scope.
++class VIEWS_EXPORT ScopedAgentInput {
++ public:
++  ScopedAgentInput();
++  ScopedAgentInput(const ScopedAgentInput&) = delete;
++  ScopedAgentInput& operator=(const ScopedAgentInput&) = delete;
++  ~ScopedAgentInput();
++
++  // Returns true while at least one ScopedAgentInput is alive.
++  static bool IsActive();
++};
++
++}  // namespace views
++
++#endif  // UI_VIEWS_AGENT_INPUT_SCOPE_H_
+diff --git a/ui/views/cocoa/native_widget_mac_ns_window_host.mm b/ui/views/cocoa/native_widget_mac_ns_window_host.mm
+--- a/ui/views/cocoa/native_widget_mac_ns_window_host.mm
++++ b/ui/views/cocoa/native_widget_mac_ns_window_host.mm
+@@ -45,6 +45,7 @@
+ #include "ui/gfx/mac/coordinate_conversion.h"
+ #include "ui/gfx/native_ui_types.h"
+ #include "ui/native_theme/native_theme_mac.h"
++#include "ui/views/agent_input_scope.h"
+ #include "ui/views/bubble/bubble_dialog_delegate_view.h"
+ #include "ui/views/cocoa/immersive_mode_reveal_client.h"
+ #include "ui/views/cocoa/native_widget_mac_event_monitor.h"
+@@ -890,6 +891,18 @@ bool NativeWidgetMacNSWindowHost::IsWindowKey() const {
+ 
+ void NativeWidgetMacNSWindowHost::SetVisibilityState(
+     remote_cocoa::mojom::WindowVisibilityState new_state) {
++  // Input and commands injected by an automation agent must never raise a
++  // window, make it key or activate the app over whatever the person is
++  // doing. A visible window stays where it is. A hidden one is shown inactive,
++  // as session restore does.
++  if (new_state == WindowVisibilityState::kShowAndActivateWindow &&
++      ScopedAgentInput::IsActive()) {
++    if (is_visible_) {
++      return;
++    }
++    new_state = WindowVisibilityState::kShowInactive;
++  }
++
+   // On macOS 14 an application can't generally activate themselves. If we're
+   // trying to activate a window in a remote application host, this yield
+   // should make sure this works as long as chrome is the currently active
+diff --git a/ui/views/controls/menu/menu_controller.cc b/ui/views/controls/menu/menu_controller.cc
+--- a/ui/views/controls/menu/menu_controller.cc
++++ b/ui/views/controls/menu/menu_controller.cc
+@@ -40,6 +40,7 @@
+ #include "ui/gfx/native_ui_types.h"
+ #include "ui/native_theme/native_theme.h"
+ #include "ui/views/accessibility/view_accessibility.h"
++#include "ui/views/agent_input_scope.h"
+ #include "ui/views/controls/button/menu_button.h"
+ #include "ui/views/controls/menu/menu_config.h"
+ #include "ui/views/controls/menu/menu_controller_delegate.h"
+@@ -768,12 +769,19 @@ void MenuController::Run(Widget* parent,
+       }
+     }
+     SetShowing(true);
++    opened_by_agent_ = ScopedAgentInput::IsActive();
+ 
+     native_view_for_gestures_ = native_view_for_gestures;
+ 
+     // Only create a MenuPreTargetHandler for non-nested menus. Nested menus
+-    // will use the existing one.
+-    menu_pre_target_handler_ = MenuPreTargetHandler::Create(this, owner_);
++    // will use the existing one. A menu opened by an agent gets none: on Mac
++    // the handler is an app-wide key monitor, which would send the person's
++    // typing in any window to the agent's menu.
++    if (opened_by_agent_) {
++      menu_pre_target_handler_.reset();
++    } else {
++      menu_pre_target_handler_ = MenuPreTargetHandler::Create(this, owner_);
++    }
+   }
+ 
+ #if BUILDFLAG(IS_MAC)
+@@ -2752,7 +2760,11 @@ void MenuController::OpenMenuImpl(MenuItemView* item, bool show) {
+                                 &resulting_direction, &anchor);
+ 
+   SetChildMenuOpenDirectionAtDepth(menu_depth, resulting_direction);
+-  bool do_capture = (!did_capture_ && !for_drop_ && !IsEditableCombobox());
++  // A menu opened by an agent never takes capture. On Mac capture is a local
++  // and global mouse monitor, so the person's real mouse would drive the menu
++  // and their clicks anywhere would close it.
++  bool do_capture = (!did_capture_ && !for_drop_ && !IsEditableCombobox() &&
++                     !opened_by_agent_);
+   showing_submenu_ = true;
+ 
+   // Register alerted MenuItemViews so we can animate them. We do this here to
+diff --git a/ui/views/controls/menu/menu_controller.h b/ui/views/controls/menu/menu_controller.h
+--- a/ui/views/controls/menu/menu_controller.h
++++ b/ui/views/controls/menu/menu_controller.h
+@@ -167,6 +167,13 @@ class VIEWS_EXPORT MenuController final : public gfx::AnimationDelegate,
+ 
+   bool for_drop() const { return for_drop_; }
+ 
++  // Whether the running menu was opened while views::ScopedAgentInput was
++  // active. Such a menu takes no mouse capture and installs no
++  // MenuPreTargetHandler, so the person's input elsewhere never reaches it.
++  // An agent drives it directly, for example by sending keys through
++  // OnWillDispatchKeyEvent(). Nested menus inherit the root menu's value.
++  bool opened_by_agent() const { return opened_by_agent_; }
++
+   // Whether or not drag operation is in progress.
+   bool drag_in_progress() const { return drag_in_progress_; }
+ 
+@@ -756,6 +763,9 @@ class VIEWS_EXPORT MenuController final : public gfx::AnimationDelegate,
+   // when the first menu is opened, and is not re-taken for later submenus.
+   bool did_capture_ = false;
+ 
++  // See opened_by_agent(). Set when the root menu starts running.
++  bool opened_by_agent_ = false;
++
+   // As the user drags the mouse around pending_state_ changes immediately.
+   // When the user stops moving/dragging the mouse (or clicks the mouse)
+   // pending_state_ is committed to state_, potentially resulting in
+diff --git a/ui/views/controls/menu/menu_runner_impl_mac.h b/ui/views/controls/menu/menu_runner_impl_mac.h
+--- a/ui/views/controls/menu/menu_runner_impl_mac.h
++++ b/ui/views/controls/menu/menu_runner_impl_mac.h
+@@ -50,6 +50,10 @@ class VIEWS_EXPORT MenuRunnerImplMac : public MenuRunnerImplInterface {
+   base::RepeatingClosure on_menu_closed_callback_;
+ 
+   raw_ptr<MenuRunnerImplInterface> implementation_ = nullptr;
++
++  // Whether `implementation_` draws the menu with views because it was
++  // created while views::ScopedAgentInput was active.
++  bool implementation_is_views_ = false;
+ };
+ 
+ }  // namespace views::internal
+diff --git a/ui/views/controls/menu/menu_runner_impl_mac.mm b/ui/views/controls/menu/menu_runner_impl_mac.mm
+--- a/ui/views/controls/menu/menu_runner_impl_mac.mm
++++ b/ui/views/controls/menu/menu_runner_impl_mac.mm
+@@ -5,6 +5,7 @@
+ #include "ui/views/controls/menu/menu_runner_impl_mac.h"
+ 
+ #include "components/remote_cocoa/browser/window.h"
++#include "ui/views/agent_input_scope.h"
+ #include "ui/views/controls/menu/menu_runner_impl_adapter.h"
+ #include "ui/views/controls/menu/menu_runner_impl_cocoa.h"
+ #include "ui/views/controls/menu/menu_runner_impl_remote_cocoa.h"
+@@ -50,8 +51,23 @@ void MenuRunnerImplMac::RunMenuAt(
+     gfx::NativeView native_view_for_gestures,
+     std::optional<gfx::RoundedCornersF> corners,
+     std::optional<std::string> show_menu_host_duration_histogram) {
++  // A menu opened by an automation agent is drawn by views rather than as an
++  // NSMenu, whose nested run loop would stall every UI-thread task (including
++  // the agent's own CDP traffic) until the menu closes. The choice is made per
++  // run: an agent run always gets a fresh views implementation, and the next
++  // run outside the scope gets the native one back.
++  const bool use_views = ScopedAgentInput::IsActive();
++  if (implementation_ && !implementation_->IsRunning() &&
++      (use_views || implementation_is_views_)) {
++    implementation_.ExtractAsDangling()->Release();
++  }
++
+   if (!implementation_) {
+-    if (remote_cocoa::IsWindowRemote(parent->GetNativeWindow())) {
++    implementation_is_views_ = use_views;
++    if (use_views) {
++      implementation_ =
++          new MenuRunnerImplAdapter(menu_model_, on_menu_closed_callback_);
++    } else if (remote_cocoa::IsWindowRemote(parent->GetNativeWindow())) {
+       implementation_ =
+           new MenuRunnerImplRemoteCocoa(menu_model_, on_menu_closed_callback_);
+     } else {

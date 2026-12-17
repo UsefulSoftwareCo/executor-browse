@@ -1,0 +1,689 @@
+diff --git a/chrome/browser/devtools/executor_protocol.pdl b/chrome/browser/devtools/executor_protocol.pdl
+--- a/chrome/browser/devtools/executor_protocol.pdl
++++ b/chrome/browser/devtools/executor_protocol.pdl
+@@ -358,6 +358,19 @@ experimental domain Executor
+       # The page that asked.
+       optional string url
+ 
++  # =================== unpacked extensions ("extensions") ===================
++  type UnpackedExtension extends object
++    properties
++      string id
++      string name
++      string version
++      # The directory it loads from.
++      string path
++      boolean enabled
++      # Manifest and install warnings, verbatim (chrome://extensions lists
++      # them under Errors).
++      array of string warnings
++
+   # ======================= commands =======================
+   # M1. Feature probe; stock browsers answer -32601.
+   command getInfo
+@@ -630,6 +643,33 @@ experimental domain Executor
+       # What the dialog's caller received; empty unless select.
+       array of string paths
+ 
++  # "extensions". Async. chrome://extensions' Load unpacked for the folder
++  # `path` (absolute) in the profile, which is loaded first if needed.
++  # Unpacked extensions need developer mode: it is turned on when it is off,
++  # and off again when the load fails. A load error (a manifest error, a
++  # missing folder) is the command's error message, verbatim.
++  command loadUnpackedExtension
++    parameters
++      string path
++      string profileDir
++    returns
++      UnpackedExtension extension
++      # Developer mode was off in the profile and is now on.
++      boolean developerModeEnabled
++
++  # "extensions". Async. chrome://extensions' reload button (or Retry after a
++  # failed reload) for an unpacked extension: by extensionId, or by the
++  # absolute, resolved directory it was loaded from. Answers once it has
++  # loaded again. A load error is the command's error message, verbatim; the
++  # extension then stays disabled until a reload succeeds.
++  command reloadExtension
++    parameters
++      string profileDir
++      optional string extensionId
++      optional string path
++    returns
++      UnpackedExtension extension
++
+   # ======================= events =======================
+   # M2 (settings page End), M3 (sidebar End session).
+   event endSessionRequested
+diff --git a/chrome/browser/devtools/inspector_protocol_config.json b/chrome/browser/devtools/inspector_protocol_config.json
+--- a/chrome/browser/devtools/inspector_protocol_config.json
++++ b/chrome/browser/devtools/inspector_protocol_config.json
+@@ -72,7 +72,7 @@
+             },
+             {
+                 "domain": "Executor",
+-                "async": [ "screenshot", "click", "dispatchMouseEvent", "pressKeys", "insertText", "runCommand", "loadProfile", "createTab", "setNativeControlValue", "answerFileDialog" ]
++                "async": [ "screenshot", "click", "dispatchMouseEvent", "pressKeys", "insertText", "runCommand", "loadProfile", "createTab", "setNativeControlValue", "answerFileDialog", "loadUnpackedExtension", "reloadExtension" ]
+             }
+         ]
+     },
+diff --git a/chrome/browser/ui/views/executor/BUILD.gn b/chrome/browser/ui/views/executor/BUILD.gn
+--- a/chrome/browser/ui/views/executor/BUILD.gn
++++ b/chrome/browser/ui/views/executor/BUILD.gn
+@@ -39,6 +39,7 @@ source_set("executor") {
+     "executor_browser_main_extra_parts.cc",
+     "executor_handler.cc",
+     "executor_handler.h",
++    "executor_handler_extensions.cc",
+     "executor_handler_file_dialogs.cc",
+     "key_parser.cc",
+     "key_parser.h",
+@@ -50,6 +51,8 @@ source_set("executor") {
+     "profiles.h",
+     "tab_model.cc",
+     "tab_model.h",
++    "unpacked_extensions.cc",
++    "unpacked_extensions.h",
+     "ui_input_injector.h",
+     "ui_input_injector.mm",
+     "view_tree.cc",
+@@ -70,6 +73,7 @@ source_set("executor") {
+     "//chrome/browser:app_controller_mac",
+     "//chrome/browser:browser_process",
+     "//chrome/browser:global_keyboard_shortcuts_mac",
++    "//chrome/common:constants",
+ 
+     # The generated protocol/executor.h (Executor::Backend, Frontend,
+     # Dispatcher and types). Its visibility must include this directory.
+@@ -77,6 +81,7 @@ source_set("executor") {
+     "//chrome/browser/executor:agent_registry",
+     "//chrome/browser/executor:api",
+     "//chrome/browser/executor:virtual_menus",
++    "//chrome/browser/extensions",
+     "//chrome/browser/profiles:profile",
+     "//chrome/browser/profiles:profile_manager",
+     "//chrome/browser/profiles:profile_util",
+@@ -97,6 +102,7 @@ source_set("executor") {
+     "//components/constrained_window",
+     "//components/input",
+     "//components/permissions",
++    "//components/prefs",
+     "//components/remote_cocoa/common:mojo",
+     "//components/sessions:session_id",
+     "//components/split_tabs",
+@@ -104,6 +110,8 @@ source_set("executor") {
+     "//components/tabs:public",
+     "//components/viz/common",
+     "//content/public/browser",
++    "//extensions/browser",
++    "//extensions/common",
+     "//skia",
+     "//third_party/inspector_protocol:crdtp",
+     "//ui/accessibility:ax_base",
+diff --git a/chrome/browser/ui/views/executor/executor_handler.cc b/chrome/browser/ui/views/executor/executor_handler.cc
+--- a/chrome/browser/ui/views/executor/executor_handler.cc
++++ b/chrome/browser/ui/views/executor/executor_handler.cc
+@@ -58,7 +58,7 @@ constexpr char kProtocolVersion[] = "1.3";
+ // detect partial builds.
+ constexpr const char* kFeatures[] = {
+     "ui",     "tabs",        "profiles",       "sessions", "downloads",
+-    "agents", "permissions", "nativeSurfaces", "fileDialogs"};
++    "agents", "permissions", "nativeSurfaces", "fileDialogs", "extensions"};
+ 
+ // A menu the agent opened takes no mouse capture and no key monitor, so the
+ // person cannot dismiss it with Escape or a click elsewhere in the window. It
+diff --git a/chrome/browser/ui/views/executor/executor_handler.h b/chrome/browser/ui/views/executor/executor_handler.h
+--- a/chrome/browser/ui/views/executor/executor_handler.h
++++ b/chrome/browser/ui/views/executor/executor_handler.h
+@@ -174,6 +174,17 @@ class ExecutorHandler : public DomainHandler,
+   void OnFileDialogClosed(const std::string& id,
+                           std::string_view reason) override;
+ 
++  // Unpacked extensions ("extensions"), in executor_handler_extensions.cc.
++  void LoadUnpackedExtension(
++      const std::string& path,
++      const std::string& profile_dir,
++      std::unique_ptr<LoadUnpackedExtensionCallback> callback) override;
++  void ReloadExtension(
++      const std::string& profile_dir,
++      std::optional<std::string> extension_id,
++      std::optional<std::string> path,
++      std::unique_ptr<ReloadExtensionCallback> callback) override;
++
+  private:
+   void OnProfilesChanged();
+   // AgentServerInfo regeneration request (settings page "Regenerate").
+diff --git a/chrome/browser/ui/views/executor/executor_handler_extensions.cc b/chrome/browser/ui/views/executor/executor_handler_extensions.cc
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/ui/views/executor/executor_handler_extensions.cc
+@@ -0,0 +1,85 @@
++// Copyright 2026 The Executor Browser Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++// The `Executor` domain's unpacked extensions ("extensions"): ExecutorHandler's
++// LoadUnpackedExtension and ReloadExtension. The work is in
++// unpacked_extensions.{h,cc}.
++
++#include <memory>
++#include <optional>
++#include <string>
++#include <utility>
++
++#include "base/files/file_path.h"
++#include "base/functional/bind.h"
++#include "base/types/expected.h"
++#include "chrome/browser/devtools/protocol/executor.h"
++#include "chrome/browser/ui/views/executor/executor_handler.h"
++#include "chrome/browser/ui/views/executor/unpacked_extensions.h"
++
++namespace executor {
++
++namespace {
++
++using protocol::Response;
++using Backend = protocol::Executor::Backend;
++
++std::unique_ptr<protocol::Executor::UnpackedExtension> ToProtocol(
++    const UnpackedExtensionInfo& info) {
++  return protocol::Executor::UnpackedExtension::Create()
++      .SetId(info.id)
++      .SetName(info.name)
++      .SetVersion(info.version)
++      .SetPath(info.path.AsUTF8Unsafe())
++      .SetEnabled(info.enabled)
++      .SetWarnings(std::make_unique<protocol::Array<std::string>>(info.warnings))
++      .Build();
++}
++
++void SendLoaded(std::unique_ptr<Backend::LoadUnpackedExtensionCallback> callback,
++                base::expected<LoadedUnpackedExtension, std::string> loaded) {
++  if (!loaded.has_value()) {
++    // The message is the extension system's, verbatim.
++    callback->sendFailure(Response::ServerError(loaded.error()));
++    return;
++  }
++  callback->sendSuccess(ToProtocol(loaded->extension),
++                        loaded->developer_mode_enabled);
++}
++
++void SendReloaded(std::unique_ptr<Backend::ReloadExtensionCallback> callback,
++                  base::expected<UnpackedExtensionInfo, std::string> reloaded) {
++  if (!reloaded.has_value()) {
++    callback->sendFailure(Response::ServerError(reloaded.error()));
++    return;
++  }
++  callback->sendSuccess(ToProtocol(*reloaded));
++}
++
++}  // namespace
++
++void ExecutorHandler::LoadUnpackedExtension(
++    const std::string& path,
++    const std::string& profile_dir,
++    std::unique_ptr<LoadUnpackedExtensionCallback> callback) {
++  executor::LoadUnpackedExtension(
++      base::FilePath::FromUTF8Unsafe(path), profile_dir,
++      base::BindOnce(&SendLoaded, std::move(callback)));
++}
++
++void ExecutorHandler::ReloadExtension(
++    const std::string& profile_dir,
++    std::optional<std::string> extension_id,
++    std::optional<std::string> path,
++    std::unique_ptr<ReloadExtensionCallback> callback) {
++  std::optional<base::FilePath> directory;
++  if (path) {
++    directory = base::FilePath::FromUTF8Unsafe(*path);
++  }
++  ReloadUnpackedExtension(std::move(extension_id), std::move(directory),
++                          profile_dir,
++                          base::BindOnce(&SendReloaded, std::move(callback)));
++}
++
++}  // namespace executor
+diff --git a/chrome/browser/ui/views/executor/unpacked_extensions.cc b/chrome/browser/ui/views/executor/unpacked_extensions.cc
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/ui/views/executor/unpacked_extensions.cc
+@@ -0,0 +1,364 @@
++// Copyright 2026 The Executor Browser Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/views/executor/unpacked_extensions.h"
++
++#include <utility>
++
++#include "base/functional/bind.h"
++#include "base/location.h"
++#include "base/memory/raw_ptr.h"
++#include "base/memory/scoped_refptr.h"
++#include "base/one_shot_event.h"
++#include "base/scoped_observation.h"
++#include "base/strings/strcat.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/strings/utf_string_conversions.h"
++#include "base/task/sequenced_task_runner.h"
++#include "base/time/time.h"
++#include "base/timer/timer.h"
++#include "chrome/browser/extensions/extension_util.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ui/views/executor/profiles.h"
++#include "chrome/common/pref_names.h"
++#include "components/prefs/pref_service.h"
++#include "extensions/browser/disable_reason.h"
++#include "extensions/browser/extension_prefs.h"
++#include "extensions/browser/extension_registrar.h"
++#include "extensions/browser/extension_registry.h"
++#include "extensions/browser/extension_registry_observer.h"
++#include "extensions/browser/extension_system.h"
++#include "extensions/browser/load_error_reporter.h"
++#include "extensions/browser/unpacked_installer.h"
++#include "extensions/common/extension.h"
++#include "extensions/common/extension_set.h"
++#include "extensions/common/install_warning.h"
++#include "extensions/common/manifest.h"
++
++namespace executor {
++
++namespace {
++
++// A reload the registrar silently skips must not leave the agent waiting.
++// Shorter than the agent server's 15 s command timeout, so the agent gets
++// this answer rather than a timeout.
++constexpr base::TimeDelta kReloadTimeout = base::Seconds(10);
++
++using ProfileCallback =
++    base::OnceCallback<void(base::expected<Profile*, std::string>)>;
++
++UnpackedExtensionInfo InfoFor(Profile* profile,
++                              const extensions::Extension& extension) {
++  UnpackedExtensionInfo info;
++  info.id = extension.id();
++  info.name = extension.name();
++  info.version = extension.VersionString();
++  info.path = extension.path();
++  info.enabled = extensions::ExtensionRegistry::Get(profile)
++                     ->enabled_extensions()
++                     .Contains(extension.id());
++  for (const extensions::InstallWarning& warning :
++       extension.install_warnings()) {
++    info.warnings.push_back(warning.message);
++  }
++  return info;
++}
++
++std::string Describe(const extensions::Extension& extension) {
++  return base::StrCat({"'", extension.name(), "' (", extension.id(), ")"});
++}
++
++void RunWhenProfileReady(std::string profile_dir, ProfileCallback task) {
++  Profile* profile = FindLoadedProfile(profile_dir);
++  if (!profile) {
++    std::move(task).Run(base::unexpected(
++        base::StrCat({"Profile '", profile_dir, "' closed"})));
++    return;
++  }
++  std::move(task).Run(profile);
++}
++
++// Runs `task` with the profile of `profile_dir` (loaded first if needed) once
++// its extension system is ready, as extensions load only then.
++void WithExtensionsReady(const std::string& profile_dir, ProfileCallback task) {
++  LoadProfileAsync(
++      profile_dir,
++      base::BindOnce(
++          [](std::string profile_dir, ProfileCallback task,
++             base::expected<Profile*, std::string> profile) {
++            if (!profile.has_value()) {
++              std::move(task).Run(base::unexpected(profile.error()));
++              return;
++            }
++            extensions::ExtensionSystem::Get(*profile)->ready().Post(
++                FROM_HERE, base::BindOnce(&RunWhenProfileReady,
++                                          std::move(profile_dir),
++                                          std::move(task)));
++          },
++          profile_dir, std::move(task)));
++}
++
++void OnUnpackedLoaded(LoadUnpackedExtensionCallback callback,
++                      std::string profile_dir,
++                      bool developer_mode_enabled,
++                      const extensions::Extension* extension,
++                      const base::FilePath& path,
++                      const std::u16string& error) {
++  if (!extension) {
++    // Nothing loaded, so developer mode goes back to how the person left it.
++    if (developer_mode_enabled) {
++      if (Profile* profile = FindLoadedProfile(profile_dir)) {
++        extensions::util::SetDeveloperModeForProfile(profile, false);
++      }
++    }
++    // The extension system's own message ("Manifest file is missing or
++    // unreadable", a JSON error with its line), verbatim.
++    std::move(callback).Run(base::unexpected(base::UTF16ToUTF8(error)));
++    return;
++  }
++  Profile* profile = FindLoadedProfile(profile_dir);
++  if (!profile) {
++    std::move(callback).Run(base::unexpected(
++        base::StrCat({"Profile '", profile_dir, "' closed"})));
++    return;
++  }
++  LoadedUnpackedExtension loaded;
++  loaded.extension = InfoFor(profile, *extension);
++  loaded.developer_mode_enabled = developer_mode_enabled;
++  std::move(callback).Run(std::move(loaded));
++}
++
++void StartLoad(base::FilePath path,
++               std::string profile_dir,
++               LoadUnpackedExtensionCallback callback,
++               base::expected<Profile*, std::string> profile) {
++  if (!profile.has_value()) {
++    std::move(callback).Run(base::unexpected(profile.error()));
++    return;
++  }
++  // Without developer mode an unpacked extension loads disabled
++  // (DISABLE_UNSUPPORTED_DEVELOPER_EXTENSION); the person turns it on before
++  // Load unpacked, so do the same. A failed load turns it off again
++  // (OnUnpackedLoaded).
++  const bool developer_mode_enabled =
++      !(*profile)->GetPrefs()->GetBoolean(prefs::kExtensionsUIDeveloperMode);
++  if (developer_mode_enabled) {
++    extensions::util::SetDeveloperModeForProfile(*profile, true);
++  }
++  scoped_refptr<extensions::UnpackedInstaller> installer =
++      extensions::UnpackedInstaller::Create(*profile);
++  // No alert on failure: the agent gets the error.
++  installer->set_be_noisy_on_failure(false);
++  installer->set_completion_callback(
++      base::BindOnce(&OnUnpackedLoaded, std::move(callback),
++                     std::move(profile_dir), developer_mode_enabled));
++  installer->Load(path);
++}
++
++// Waits for one reload: the extension loaded again, or its load failed.
++// Deletes itself when done.
++class ReloadWaiter : public extensions::ExtensionRegistryObserver,
++                     public extensions::LoadErrorReporter::Observer {
++ public:
++  static void Start(Profile* profile,
++                    const extensions::Extension& extension,
++                    ReloadExtensionCallback callback) {
++    // Owned by itself until Finish().
++    auto* waiter = new ReloadWaiter(profile, extension.id(), extension.path(),
++                                    std::move(callback));
++    // Quiet: a failure is the agent's answer, not an alert.
++    extensions::ExtensionRegistrar::Get(profile)
++        ->ReloadExtensionWithQuietFailure(waiter->id_);
++  }
++
++  ReloadWaiter(const ReloadWaiter&) = delete;
++  ReloadWaiter& operator=(const ReloadWaiter&) = delete;
++  ~ReloadWaiter() override = default;
++
++  // extensions::ExtensionRegistryObserver:
++  void OnExtensionLoaded(content::BrowserContext* browser_context,
++                         const extensions::Extension* extension) override {
++    if (extension->id() == id_) {
++      Finish(InfoFor(profile_, *extension));
++    }
++  }
++  void OnShutdown(extensions::ExtensionRegistry* registry) override {
++    Finish(
++        base::unexpected(std::string("The profile closed during the reload")));
++  }
++
++  // extensions::LoadErrorReporter::Observer:
++  void OnLoadFailure(content::BrowserContext* browser_context,
++                     const base::FilePath& extension_path,
++                     const std::u16string& error) override {
++    if (browser_context == profile_.get() && extension_path == path_) {
++      // Verbatim. The extension stays disabled until a reload succeeds.
++      Finish(base::unexpected(base::UTF16ToUTF8(error)));
++    }
++  }
++
++ private:
++  ReloadWaiter(Profile* profile,
++               std::string id,
++               base::FilePath path,
++               ReloadExtensionCallback callback)
++      : profile_(profile),
++        id_(std::move(id)),
++        path_(std::move(path)),
++        callback_(std::move(callback)) {
++    registry_observation_.Observe(extensions::ExtensionRegistry::Get(profile));
++    error_observation_.Observe(extensions::LoadErrorReporter::GetInstance());
++    timeout_.Start(
++        FROM_HERE, kReloadTimeout,
++        base::BindOnce(&ReloadWaiter::Finish, base::Unretained(this),
++                       base::unexpected(base::StrCat(
++                           {"The extension did not reload within ",
++                            base::NumberToString(kReloadTimeout.InSeconds()),
++                            " s"}))));
++  }
++
++  void Finish(base::expected<UnpackedExtensionInfo, std::string> result) {
++    if (!callback_) {
++      return;
++    }
++    registry_observation_.Reset();
++    error_observation_.Reset();
++    timeout_.Stop();
++    // Not used again, and from OnShutdown() the profile is freed before the
++    // deletion below runs.
++    profile_ = nullptr;
++    std::move(callback_).Run(std::move(result));
++    // Not now: this may run inside an observer list's notification.
++    base::SequencedTaskRunner::GetCurrentDefault()->DeleteSoon(FROM_HERE,
++                                                               this);
++  }
++
++  raw_ptr<Profile> profile_;
++  const std::string id_;
++  const base::FilePath path_;
++  ReloadExtensionCallback callback_;
++  base::OneShotTimer timeout_;
++  base::ScopedObservation<extensions::ExtensionRegistry,
++                          extensions::ExtensionRegistryObserver>
++      registry_observation_{this};
++  base::ScopedObservation<extensions::LoadErrorReporter,
++                          extensions::LoadErrorReporter::Observer>
++      error_observation_{this};
++};
++
++void StartReload(std::optional<std::string> extension_id,
++                 std::optional<base::FilePath> path,
++                 std::string profile_dir,
++                 ReloadExtensionCallback callback,
++                 base::expected<Profile*, std::string> loaded_profile) {
++  if (!loaded_profile.has_value()) {
++    std::move(callback).Run(base::unexpected(loaded_profile.error()));
++    return;
++  }
++  Profile* profile = *loaded_profile;
++  extensions::ExtensionRegistry* registry =
++      extensions::ExtensionRegistry::Get(profile);
++  const extensions::Extension* extension = nullptr;
++  if (extension_id) {
++    extension = registry->GetInstalledExtension(*extension_id);
++    if (!extension) {
++      std::move(callback).Run(base::unexpected(base::StrCat(
++          {"No extension '", *extension_id, "' in profile '", profile_dir,
++           "'"})));
++      return;
++    }
++  } else {
++    const base::FilePath wanted = path->StripTrailingSeparators();
++    for (const scoped_refptr<const extensions::Extension>& candidate :
++         registry->GenerateInstalledExtensionsSet()) {
++      if (extensions::Manifest::IsUnpackedLocation(candidate->location()) &&
++          candidate->path() == wanted) {
++        // The registry keeps it alive.
++        extension = candidate.get();
++        break;
++      }
++    }
++    if (!extension) {
++      std::move(callback).Run(base::unexpected(base::StrCat(
++          {"No unpacked extension is loaded from '", wanted.AsUTF8Unsafe(),
++           "' in profile '", profile_dir, "'; load it first"})));
++      return;
++    }
++  }
++  if (!extensions::Manifest::IsUnpackedLocation(extension->location())) {
++    std::move(callback).Run(base::unexpected(
++        base::StrCat({Describe(*extension),
++                      " is not an unpacked extension; only unpacked "
++                      "extensions reload from their folder"})));
++    return;
++  }
++  const std::string& id = extension->id();
++  if (registry->blocklisted_extensions().Contains(id) ||
++      registry->blocked_extensions().Contains(id)) {
++    std::move(callback).Run(base::unexpected(
++        base::StrCat({Describe(*extension), " is blocked"})));
++    return;
++  }
++  // A failed reload leaves it disabled for DISABLE_RELOAD, and reloading
++  // retries it; any other disabled extension stays disabled, so no load
++  // would follow.
++  if (registry->disabled_extensions().Contains(id) &&
++      !extensions::ExtensionPrefs::Get(profile)->HasDisableReason(
++          id, extensions::disable_reason::DISABLE_RELOAD)) {
++    std::move(callback).Run(base::unexpected(base::StrCat(
++        {Describe(*extension),
++         " is disabled; turn it on in chrome://extensions, then reload"})));
++    return;
++  }
++  ReloadWaiter::Start(profile, *extension, std::move(callback));
++}
++
++}  // namespace
++
++UnpackedExtensionInfo::UnpackedExtensionInfo() = default;
++UnpackedExtensionInfo::UnpackedExtensionInfo(const UnpackedExtensionInfo&) =
++    default;
++UnpackedExtensionInfo& UnpackedExtensionInfo::operator=(
++    const UnpackedExtensionInfo&) = default;
++UnpackedExtensionInfo::UnpackedExtensionInfo(UnpackedExtensionInfo&&) =
++    default;
++UnpackedExtensionInfo& UnpackedExtensionInfo::operator=(
++    UnpackedExtensionInfo&&) = default;
++UnpackedExtensionInfo::~UnpackedExtensionInfo() = default;
++
++void LoadUnpackedExtension(const base::FilePath& path,
++                           const std::string& profile_dir,
++                           LoadUnpackedExtensionCallback callback) {
++  if (!path.IsAbsolute() || path.ReferencesParent()) {
++    std::move(callback).Run(base::unexpected(
++        base::StrCat({"path must be absolute, without '..': '",
++                      path.AsUTF8Unsafe(), "'"})));
++    return;
++  }
++  WithExtensionsReady(profile_dir, base::BindOnce(&StartLoad, path, profile_dir,
++                                                  std::move(callback)));
++}
++
++void ReloadUnpackedExtension(std::optional<std::string> extension_id,
++                             std::optional<base::FilePath> path,
++                             const std::string& profile_dir,
++                             ReloadExtensionCallback callback) {
++  if (extension_id.has_value() == path.has_value()) {
++    std::move(callback).Run(
++        base::unexpected(std::string("Give extensionId or path, not both")));
++    return;
++  }
++  if (path && (!path->IsAbsolute() || path->ReferencesParent())) {
++    std::move(callback).Run(base::unexpected(
++        base::StrCat({"path must be absolute, without '..': '",
++                      path->AsUTF8Unsafe(), "'"})));
++    return;
++  }
++  WithExtensionsReady(
++      profile_dir,
++      base::BindOnce(&StartReload, std::move(extension_id), std::move(path),
++                     profile_dir, std::move(callback)));
++}
++
++}  // namespace executor
+diff --git a/chrome/browser/ui/views/executor/unpacked_extensions.h b/chrome/browser/ui/views/executor/unpacked_extensions.h
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/ui/views/executor/unpacked_extensions.h
+@@ -0,0 +1,70 @@
++// Copyright 2026 The Executor Browser Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_VIEWS_EXECUTOR_UNPACKED_EXTENSIONS_H_
++#define CHROME_BROWSER_UI_VIEWS_EXECUTOR_UNPACKED_EXTENSIONS_H_
++
++#include <optional>
++#include <string>
++#include <vector>
++
++#include "base/files/file_path.h"
++#include "base/functional/callback.h"
++#include "base/types/expected.h"
++
++namespace executor {
++
++// An unpacked extension, as Executor.UnpackedExtension reports it.
++struct UnpackedExtensionInfo {
++  UnpackedExtensionInfo();
++  UnpackedExtensionInfo(const UnpackedExtensionInfo&);
++  UnpackedExtensionInfo& operator=(const UnpackedExtensionInfo&);
++  UnpackedExtensionInfo(UnpackedExtensionInfo&&);
++  UnpackedExtensionInfo& operator=(UnpackedExtensionInfo&&);
++  ~UnpackedExtensionInfo();
++
++  std::string id;
++  std::string name;
++  std::string version;
++  base::FilePath path;
++  bool enabled = false;
++  // Manifest and install warnings, verbatim.
++  std::vector<std::string> warnings;
++};
++
++struct LoadedUnpackedExtension {
++  UnpackedExtensionInfo extension;
++  // Developer mode was off in the profile and was turned on.
++  bool developer_mode_enabled = false;
++};
++
++// The error message is the extension system's own (a manifest error, a
++// missing directory), verbatim, or one written for the agent.
++using LoadUnpackedExtensionCallback = base::OnceCallback<void(
++    base::expected<LoadedUnpackedExtension, std::string>)>;
++using ReloadExtensionCallback = base::OnceCallback<void(
++    base::expected<UnpackedExtensionInfo, std::string>)>;
++
++// Executor.loadUnpackedExtension: what chrome://extensions' Load unpacked
++// does with the folder it is given (extensions::UnpackedInstaller, quiet on
++// failure), in the profile of `profile_dir`, loading the profile first if
++// needed. Unpacked extensions stay disabled without developer mode, so it is
++// turned on first when it is off (as the person would before Load unpacked),
++// and off again when the load fails.
++void LoadUnpackedExtension(const base::FilePath& path,
++                           const std::string& profile_dir,
++                           LoadUnpackedExtensionCallback callback);
++
++// Executor.reloadExtension: the reload button of an unpacked extension (or
++// its Retry after a failed reload), found by id or by the directory it was
++// loaded from (an absolute, resolved path). Answers once the extension is
++// loaded again or its load failed.
++void ReloadUnpackedExtension(std::optional<std::string> extension_id,
++                             std::optional<base::FilePath> path,
++                             const std::string& profile_dir,
++                             ReloadExtensionCallback callback);
++
++}  // namespace executor
++
++#endif  // CHROME_BROWSER_UI_VIEWS_EXECUTOR_UNPACKED_EXTENSIONS_H_

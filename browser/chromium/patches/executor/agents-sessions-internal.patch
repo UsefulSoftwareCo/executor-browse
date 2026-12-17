@@ -1,0 +1,392 @@
+diff --git a/chrome/browser/devtools/executor_protocol.pdl b/chrome/browser/devtools/executor_protocol.pdl
+--- a/chrome/browser/devtools/executor_protocol.pdl
++++ b/chrome/browser/devtools/executor_protocol.pdl
+@@ -293,17 +293,14 @@ experimental domain Executor
+       working
+       idle
+ 
++  # What the browser needs to know about an agent session. Sessions have no
++  # UI: the sidebar lists agent tabs, not sessions.
+   type AgentSession extends object
+     properties
+       string sessionId
+-      string label
++      # Working while one of the session's tool calls is in flight: downloads
++      # in the session's borrowed tabs are routed only then.
+       SessionStatus status
+-      # "Claude Code · minisforum"
+-      optional string client
+-      optional string avatarText
+-      # "#RRGGBB"
+-      optional string avatarColor
+-      optional string lastAction
+       # Agent-tab downloads go to <downloadPath>/<guid> (Playwright layout).
+       optional string downloadPath
+ 
+@@ -590,7 +587,7 @@ experimental domain Executor
+         block
+         dismiss
+ 
+-  # M2 (state used by downloads and settings), M3 (sidebar rendering).
++  # M2. Session state used by download routing.
+   command upsertSession
+     parameters
+       AgentSession session
+@@ -600,12 +597,23 @@ experimental domain Executor
+     parameters
+       string sessionId
+ 
+-  # M3
++  # M3. Kept until the person selects the tab, or leaves it when it is
++  # active: the person had it in front (attentionCleared selected either
++  # way).
+   command setAttention
+     parameters
+       string sessionId
+       Target.TargetID targetId
+       optional string note
++    returns
++      # How the person sees it. dot: a dot on the tab's row. activeTab: no
++      # dot; the tab is its window's active tab, so the person sees the tab
++      # itself. collapsedGroup: no dot until the person expands the tab's
++      # collapsed group.
++      enum shown
++        dot
++        activeTab
++        collapsedGroup
+ 
+   # M3
+   command clearAttention
+@@ -671,11 +679,6 @@ experimental domain Executor
+       UnpackedExtension extension
+ 
+   # ======================= events =======================
+-  # M2 (settings page End), M3 (sidebar End session).
+-  event endSessionRequested
+-    parameters
+-      string sessionId
+-
+   # M3. A session tab became the active tab.
+   event tabSelected
+     parameters
+diff --git a/chrome/browser/executor/BUILD.gn b/chrome/browser/executor/BUILD.gn
+--- a/chrome/browser/executor/BUILD.gn
++++ b/chrome/browser/executor/BUILD.gn
+@@ -34,7 +34,6 @@ source_set("agent_registry") {
+   public_deps = [
+     "//base",
+     "//components/tabs:public",
+-    "//skia",
+   ]
+   deps = [
+     "//chrome/common:constants",
+diff --git a/chrome/browser/executor/agent_registry.cc b/chrome/browser/executor/agent_registry.cc
+--- a/chrome/browser/executor/agent_registry.cc
++++ b/chrome/browser/executor/agent_registry.cc
+@@ -399,8 +399,13 @@ const AgentAttention* AgentRegistry::FindAttentionOnTab(
+ 
+ // ---- Browser-originated ----
+ 
+-void AgentRegistry::OnTabActivated(tabs::TabInterface* tab, bool by_user) {
++void AgentRegistry::OnTabActivated(tabs::TabInterface* tab,
++                                   bool by_user,
++                                   tabs::TabInterface* previous) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  if (previous && previous != tab) {
++    OnUserSelectedTab(previous);
++  }
+   if (!tab) {
+     return;
+   }
+@@ -442,16 +447,6 @@ void AgentRegistry::OnUserSelectedTab(tabs::TabInterface* tab) {
+   }
+ }
+ 
+-void AgentRegistry::RequestEndSession(const std::string& session_id) {
+-  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+-  if (!sessions_.contains(session_id)) {
+-    return;
+-  }
+-  for (Observer& observer : observers_) {
+-    observer.OnEndSessionRequested(session_id);
+-  }
+-}
+-
+ // ---- Owners ----
+ 
+ void AgentRegistry::ClearOwner(const void* owner) {
+diff --git a/chrome/browser/executor/agent_registry.h b/chrome/browser/executor/agent_registry.h
+--- a/chrome/browser/executor/agent_registry.h
++++ b/chrome/browser/executor/agent_registry.h
+@@ -21,7 +21,6 @@
+ #include "base/sequence_checker.h"
+ #include "base/time/time.h"
+ #include "components/tabs/public/tab_interface.h"
+-#include "third_party/skia/include/core/SkColor.h"
+ 
+ namespace content {
+ class WebContents;
+@@ -55,8 +54,9 @@ struct AgentTabEntry {
+   AgentTabKind kind = AgentTabKind::kOpened;
+ };
+ 
+-// One session row, as the agent server last pushed it
+-// (Executor.upsertSession). Tab membership is not part of it (D6).
++// One agent session, as the agent server last pushed it
++// (Executor.upsertSession). Tab membership is not part of it (D6). Sessions
++// have no UI; the browser keeps what download routing needs.
+ struct AgentSessionState {
+   AgentSessionState();
+   AgentSessionState(const AgentSessionState&);
+@@ -66,14 +66,8 @@ struct AgentSessionState {
+   ~AgentSessionState();
+ 
+   std::string id;
+-  std::string label;
+   // True while a tool call of the session is in flight.
+   bool working = false;
+-  // Empty when not given.
+-  std::string client;
+-  std::string avatar_text;
+-  std::optional<SkColor> avatar_color;
+-  std::string last_action;
+   // Where downloads of the session's tabs go, as <download_path>/<guid>.
+   // Empty: the session's downloads are not routed.
+   base::FilePath download_path;
+@@ -92,12 +86,12 @@ struct AgentAttention {
+   std::optional<std::string> note;
+ };
+ 
+-// Browser-side mirror of the agent server's sessions: session rows, the tags
++// Browser-side mirror of the agent server's sessions: session state, the tags
+ // of agent tabs (keyed by tabs::TabHandle, which survives discards and moves
+ // between windows) and attention highlights. The agent server owns the
+ // state; the browser only adds what it originates (popups from agent tabs,
+-// tab closes, selections, End session). The MCP server's address for the
+-// settings page is in AgentServerInfo.
++// tab closes, selections). The MCP server's address for the settings page is
++// in AgentServerInfo.
+ //
+ // UI thread only. Holds no WebContents or TabInterface pointers: entries are
+ // keyed by handles and dropped when their tab is deleted
+@@ -134,8 +128,6 @@ class AgentRegistry {
+     virtual void OnAttentionCleared(const std::string& session_id,
+                                     tabs::TabInterface* tab,
+                                     AttentionClearReason reason) {}
+-    // The person asked to end the session (settings page, Agents sidebar).
+-    virtual void OnEndSessionRequested(const std::string& session_id) {}
+   };
+ 
+   static AgentRegistry& Get();
+@@ -206,16 +198,20 @@ class AgentRegistry {
+ 
+   // ---- Browser-originated ----
+ 
+-  // `tab` became the active tab of its window. Sends OnTabSelected() for a
++  // `tab` became the active tab of its window, after `previous` (null when
++  // the previous active tab left the window). Sends OnTabSelected() for a
+   // session tab, and when `by_user`, clears highlights on it as
+-  // OnUserSelectedTab() does.
+-  void OnTabActivated(tabs::TabInterface* tab, bool by_user);
++  // OnUserSelectedTab() does. Highlights on `previous` clear the same way
++  // whoever changed the selection: the tab strip draws no dot on an active
++  // tab, so a highlight set or left on it was in front of the person, and it
++  // must not show up as a dot once they switch away.
++  void OnTabActivated(tabs::TabInterface* tab,
++                      bool by_user,
++                      tabs::TabInterface* previous);
+   // The person looked at `tab` without a selection change that carries a user
+-  // gesture (tab search, a click on the already-active row, an Agents row).
++  // gesture (tab search, a click on the already-active row).
+   // Clears every highlight on it with OnAttentionCleared(kSelected).
+   void OnUserSelectedTab(tabs::TabInterface* tab);
+-  // The person asked to end the session. No-op for an unknown id.
+-  void RequestEndSession(const std::string& session_id);
+ 
+   // ---- Owners ----
+ 
+diff --git a/chrome/browser/ui/views/executor/agent_selection_tracker.cc b/chrome/browser/ui/views/executor/agent_selection_tracker.cc
+--- a/chrome/browser/ui/views/executor/agent_selection_tracker.cc
++++ b/chrome/browser/ui/views/executor/agent_selection_tracker.cc
+@@ -5,6 +5,7 @@
+ #include "chrome/browser/ui/views/executor/agent_selection_tracker.h"
+ 
+ #include "chrome/browser/executor/agent_registry.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "components/tabs/public/tab_interface.h"
+ 
+ namespace executor {
+@@ -30,9 +31,17 @@ void AgentSelectionTracker::OnTabStripModelChanged(
+       selection.old_tab == selection.new_tab) {
+     return;
+   }
++  // The previous active tab, unless it left the strip (closed, or moved to
++  // another window).
++  tabs::TabInterface* previous =
++      selection.old_tab &&
++              tab_strip_model->GetIndexOfTab(selection.old_tab) !=
++                  TabStripModel::kNoTab
++          ? selection.old_tab.get()
++          : nullptr;
+   AgentRegistry::Get().OnTabActivated(
+       selection.new_tab,
+-      (selection.reason & CHANGE_REASON_USER_GESTURE) != 0);
++      (selection.reason & CHANGE_REASON_USER_GESTURE) != 0, previous);
+ }
+ 
+ }  // namespace executor
+diff --git a/chrome/browser/ui/views/executor/executor_handler.cc b/chrome/browser/ui/views/executor/executor_handler.cc
+--- a/chrome/browser/ui/views/executor/executor_handler.cc
++++ b/chrome/browser/ui/views/executor/executor_handler.cc
+@@ -14,7 +14,6 @@
+ #include "base/functional/bind.h"
+ #include "base/location.h"
+ #include "base/strings/strcat.h"
+-#include "base/strings/string_number_conversions.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "base/task/sequenced_task_runner.h"
+ #include "base/types/expected.h"
+@@ -25,6 +24,8 @@
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/browser_commands.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/tabs/tab_group_model.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/views/executor/agent_tabs.h"
+ #include "chrome/browser/ui/views/executor/agent_ui_dispatch_mac.h"
+ #include "chrome/browser/ui/views/executor/command_names.h"
+@@ -39,8 +40,9 @@
+ #include "chrome/browser/ui/views/executor/widget_enumerator.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+ #include "components/permissions/permission_request_manager.h"
++#include "components/tab_groups/tab_group_visual_data.h"
++#include "components/tabs/public/tab_group.h"
+ #include "components/tabs/public/tab_interface.h"
+-#include "third_party/skia/include/core/SkColor.h"
+ #include "ui/base/accelerators/accelerator.h"
+ #include "ui/views/agent_input_scope.h"
+ #include "ui/views/controls/menu/menu_controller.h"
+@@ -282,16 +284,6 @@ std::optional<AgentTabKind> ParseAgentTabKind(std::string_view kind) {
+   return std::nullopt;
+ }
+ 
+-// "#RRGGBB".
+-std::optional<SkColor> ParseAvatarColor(std::string_view color) {
+-  uint32_t rgb = 0;
+-  if (color.size() != 7 || color[0] != '#' ||
+-      !base::HexStringToUInt(color.substr(1), &rgb)) {
+-    return std::nullopt;
+-  }
+-  return SkColorSetRGB((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
+-}
+-
+ std::string_view AttentionClearReasonName(AttentionClearReason reason) {
+   switch (reason) {
+     case AttentionClearReason::kSelected:
+@@ -303,6 +295,28 @@ std::string_view AttentionClearReasonName(AttentionClearReason reason) {
+   }
+ }
+ 
++// Executor.setAttention's `shown`: how the person sees "look at this tab" on
++// `tab`. The tab strip never draws the dot on a window's active tab, and a
++// collapsed group hides its tabs' rows.
++std::string AttentionShown(tabs::TabInterface* tab) {
++  if (tab->IsActivated()) {
++    return "activeTab";
++  }
++  if (const std::optional<tab_groups::TabGroupId> group = tab->GetGroup()) {
++    BrowserWindowInterface* browser = tab->GetBrowserWindowInterface();
++    TabGroupModel* group_model =
++        browser ? browser->GetTabStripModel()->group_model() : nullptr;
++    const TabGroup* tab_group = group_model && group_model->ContainsTabGroup(
++                                                   *group)
++                                    ? group_model->GetTabGroup(*group)
++                                    : nullptr;
++    if (tab_group && tab_group->visual_data()->is_collapsed()) {
++      return "collapsedGroup";
++    }
++  }
++  return "dot";
++}
++
+ void SendLoadedProfile(
+     std::unique_ptr<Backend::LoadProfileCallback> callback,
+     base::expected<Profile*, std::string> profile) {
+@@ -835,7 +849,6 @@ Response ExecutorHandler::UpsertSession(
+   if (state.id.empty()) {
+     return Response::InvalidParams("session.sessionId is empty");
+   }
+-  state.label = session->GetLabel();
+   const std::string status = session->GetStatus();
+   if (status != "working" && status != "idle") {
+     return Response::InvalidParams(
+@@ -843,17 +856,6 @@ Response ExecutorHandler::UpsertSession(
+                       status, "'"}));
+   }
+   state.working = status == "working";
+-  state.client = session->GetClient(std::string());
+-  state.avatar_text = session->GetAvatarText(std::string());
+-  state.last_action = session->GetLastAction(std::string());
+-  if (session->HasAvatarColor()) {
+-    const std::string color = session->GetAvatarColor(std::string());
+-    state.avatar_color = ParseAvatarColor(color);
+-    if (!state.avatar_color) {
+-      return Response::InvalidParams(base::StrCat(
+-          {"session.avatarColor must be '#RRGGBB', not '", color, "'"}));
+-    }
+-  }
+   const std::string download_path = session->GetDownloadPath(std::string());
+   if (!download_path.empty()) {
+     state.download_path = base::FilePath::FromUTF8Unsafe(download_path);
+@@ -875,7 +877,8 @@ Response ExecutorHandler::RemoveSession(const std::string& session_id) {
+ 
+ Response ExecutorHandler::SetAttention(const std::string& session_id,
+                                        const std::string& target_id,
+-                                       std::optional<std::string> note) {
++                                       std::optional<std::string> note,
++                                       std::string* out_shown) {
+   base::expected<tabs::TabInterface*, std::string> tab =
+       FindTabByTargetId(target_id);
+   if (!tab.has_value()) {
+@@ -885,6 +888,7 @@ Response ExecutorHandler::SetAttention(const std::string& session_id,
+     return Response::InvalidParams(
+         base::StrCat({"No session '", session_id, "'; upsertSession first"}));
+   }
++  *out_shown = AttentionShown(*tab);
+   return Response::Success();
+ }
+ 
+@@ -949,12 +953,6 @@ void ExecutorHandler::OnAttentionCleared(const std::string& session_id,
+   }
+ }
+ 
+-void ExecutorHandler::OnEndSessionRequested(const std::string& session_id) {
+-  if (enabled_) {
+-    frontend_->EndSessionRequested(session_id);
+-  }
+-}
+-
+ void ExecutorHandler::OnTokenRegenerationRequested(const void* owner) {
+   // Only the session that pushed the info can rotate its token. Like every
+   // event, it is sent only while enabled; the settings page stays "pending"
+diff --git a/chrome/browser/ui/views/executor/executor_handler.h b/chrome/browser/ui/views/executor/executor_handler.h
+--- a/chrome/browser/ui/views/executor/executor_handler.h
++++ b/chrome/browser/ui/views/executor/executor_handler.h
+@@ -141,7 +141,8 @@ class ExecutorHandler : public DomainHandler,
+   protocol::Response RemoveSession(const std::string& session_id) override;
+   protocol::Response SetAttention(const std::string& session_id,
+                                   const std::string& target_id,
+-                                  std::optional<std::string> note) override;
++                                  std::optional<std::string> note,
++                                  std::string* out_shown) override;
+   protocol::Response ClearAttention(const std::string& session_id) override;
+   protocol::Response SetServerInfo(
+       std::unique_ptr<protocol::Array<std::string>> mcp_urls,
+@@ -159,7 +160,6 @@ class ExecutorHandler : public DomainHandler,
+   void OnAttentionCleared(const std::string& session_id,
+                           tabs::TabInterface* tab,
+                           AttentionClearReason reason) override;
+-  void OnEndSessionRequested(const std::string& session_id) override;
+ 
+   // File dialogs agent input caused ("fileDialogs"), in
+   // executor_handler_file_dialogs.cc.

@@ -1,0 +1,97 @@
+diff --git a/components/remote_cocoa/app_shim/browser_native_widget_window_mac.h b/components/remote_cocoa/app_shim/browser_native_widget_window_mac.h
+--- a/components/remote_cocoa/app_shim/browser_native_widget_window_mac.h
++++ b/components/remote_cocoa/app_shim/browser_native_widget_window_mac.h
+@@ -9,6 +9,11 @@
+ 
+ REMOTE_COCOA_APP_SHIM_EXPORT
+ @interface BrowserNativeWidgetWindow : NativeWidgetMacNSWindow
++// A positive height lets the shell supply AppKit's layout metrics. Zero
++// restores the browser frame defaults.
++@property(nonatomic) CGFloat shellTitlebarHeight;
++@property(nonatomic) CGFloat shellTitlebarLeadingInset;
++
+ // When set to `YES`, the traffic lights will always be shown. When set to `NO`,
+ // the traffic lights follow the default AppKit behavior.
+ - (void)setAlwaysShowTrafficLights:(BOOL)alwaysShow;
+diff --git a/components/remote_cocoa/app_shim/browser_native_widget_window_mac.mm b/components/remote_cocoa/app_shim/browser_native_widget_window_mac.mm
+--- a/components/remote_cocoa/app_shim/browser_native_widget_window_mac.mm
++++ b/components/remote_cocoa/app_shim/browser_native_widget_window_mac.mm
+@@ -46,7 +46,10 @@
+ // widgets, this is also an important part of the functioning of immersive
+ // fullscreen and must not be removed lest that break.
+ - (CGFloat)_titlebarHeight {
+-  auto* window = base::apple::ObjCCast<NativeWidgetMacNSWindow>(self.window);
++  auto* window = base::apple::ObjCCast<BrowserNativeWidgetWindow>(self.window);
++  if (!_inFullScreen && window.shellTitlebarHeight > 0) {
++    return window.shellTitlebarHeight;
++  }
+   remote_cocoa::NativeWidgetNSWindowBridge* bridge = window.bridge;
+   if (!bridge) {
+     return [super _titlebarHeight];
+@@ -69,6 +72,10 @@
+ }
+ 
+ - (CGFloat)_minXTitlebarWidgetInset {
++  auto* window = base::apple::ObjCCast<BrowserNativeWidgetWindow>(self.window);
++  if (!_inFullScreen && window.shellTitlebarHeight > 0) {
++    return window.shellTitlebarLeadingInset;
++  }
+   if (@available(macOS 26, *)) {
+     // On macOS 26, position the leading window widget the same distance from
+     // the leading edge of the window as it is from the top of the window. That
+@@ -146,6 +153,8 @@
+ 
+ @implementation BrowserNativeWidgetWindow
+ 
++@synthesize shellTitlebarHeight = _shellTitlebarHeight;
++@synthesize shellTitlebarLeadingInset = _shellTitlebarLeadingInset;
+ @synthesize thinTitlebarViewController = _thinTitlebarViewController;
+ 
+ // NSWindow (PrivateAPI) overrides.
+diff --git a/components/remote_cocoa/app_shim/browser_native_widget_window_mac_unittests.mm b/components/remote_cocoa/app_shim/browser_native_widget_window_mac_unittests.mm
+--- a/components/remote_cocoa/app_shim/browser_native_widget_window_mac_unittests.mm
++++ b/components/remote_cocoa/app_shim/browser_native_widget_window_mac_unittests.mm
+@@ -41,6 +41,43 @@
+ @property(readonly) NSView* minimizeButton;
+ @property(readonly) NSView* zoomButton;
+ @end
++
++// A tab title change can lay out the zoom button last. Check before the
++// next run loop turn, when a deferred correction would hide a one-frame jump.
++TEST(BrowserNativeWidgetWindowTest, ShellButtonsStayAlignedDuringLayout) {
++  BrowserNativeWidgetWindow* window = [[BrowserNativeWidgetWindow alloc]
++      initWithContentRect:NSMakeRect(0, 0, 640, 480)
++                styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
++                          NSWindowStyleMaskMiniaturizable |
++                          NSWindowStyleMaskResizable |
++                          NSWindowStyleMaskFullSizeContentView
++                  backing:NSBackingStoreBuffered
++                    defer:NO];
++  window.titleVisibility = NSWindowTitleHidden;
++  window.titlebarAppearsTransparent = YES;
++  NSView* frame = window.contentView.superview;
++  NSButton* close = [window standardWindowButton:NSWindowCloseButton];
++  NSButton* zoom = [window standardWindowButton:NSWindowZoomButton];
++  ASSERT_TRUE(close);
++  ASSERT_TRUE(zoom);
++  const CGFloat spacing = NSMinX(zoom.frame) - NSMinX(close.frame);
++  const bool rtl = window.windowTitlebarLayoutDirection ==
++                   NSUserInterfaceLayoutDirectionRightToLeft;
++  ASSERT_GT(rtl ? -spacing : spacing, 0);
++  window.shellTitlebarHeight = NSHeight(close.frame) + 28;
++  window.shellTitlebarLeadingInset = 14;
++  for (NSString* title in @[ @"New Tab", @"Page", @"New Tab" ]) {
++    window.title = title;
++    frame.needsLayout = YES;
++    [frame layoutSubtreeIfNeeded];
++    NSRect first = [close convertRect:close.bounds toView:nil];
++    NSRect last = [zoom convertRect:zoom.bounds toView:nil];
++    EXPECT_EQ(14, rtl ? NSWidth(window.frame) - NSMaxX(first) : NSMinX(first));
++    EXPECT_EQ(14, NSHeight(window.frame) - NSMaxY(first));
++    EXPECT_EQ(NSMinX(first) + spacing, NSMinX(last));
++    EXPECT_EQ(NSMaxY(first), NSMaxY(last));
++  }
++}
+ 
+ // Test that private NSThemeFrame traffic light methods can be used to always
+ // show the traffic lights.

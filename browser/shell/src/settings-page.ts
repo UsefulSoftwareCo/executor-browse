@@ -1,0 +1,1851 @@
+import {
+  Array,
+  Clock,
+  Effect,
+  Equal,
+  Layer,
+  Match,
+  Option,
+  Predicate,
+  Stream,
+  Redacted,
+  Schema as S,
+  String as Str,
+} from "effect";
+import { AsyncResult } from "effect/reactivity";
+import { Command, Component, Subscription, UiSchema, type View } from "effect/ui";
+import { Html } from "effect/ui/html";
+import { AlertDialog, Collapsible, Dialog } from "effect/ui/kit";
+import { Shell } from "@squishy/shell";
+import { noticeLayer, notices, notify, notifySuccess } from "./components/notices.ts";
+import { defaultContextId, spaceList, spaceOf } from "./tabs.ts";
+import { WorkspaceSpace } from "./workspace.ts";
+import { isMac } from "./shortcuts.ts";
+import { pairingQr, readPairingImage, invalidTicket, readPairingTicket } from "./sync-pairing.ts";
+import "./sync-pairing.css";
+import "./agent-setup.css";
+import { icon, spaceSymbol } from "./view.ts";
+
+const ImageFile = S.instanceOf(File);
+
+const Token = S.Redacted(S.String, { disallowJsonEncode: true });
+
+const Issued = S.NullOr(S.Struct({ token: Token, clientId: S.String }));
+
+const Pairing = S.Struct({ code: Token, pairingCodeId: S.String });
+
+const PendingPair = S.NullOr(Pairing);
+
+const Confirmation = S.Union([
+  S.Struct({
+    action: S.Literal("revoke"),
+    target: S.String,
+    address: S.String,
+    pairingRevision: S.optional(S.String),
+  }),
+  S.Struct({ action: S.Literal("disconnect"), target: S.String, pairingRevision: S.optional(S.String) }),
+  S.Struct({
+    action: S.Literal("restore"),
+    target: S.Literal("hosting"),
+    pairingRevision: S.optional(S.String),
+    devices: Shell.HostingStatus.fields.pairedDevices,
+  }),
+]);
+
+const PendingConfirmation = S.NullOr(Confirmation);
+
+const emptyConnection = { connecting: false, connectError: "", code: Redacted.make("") };
+
+const clientPageSize = 100;
+
+const SetupCopy = S.Literals(["MCP URL", "Agent prompt", "CLI command", "CLI prompt", "Sync prompt"]);
+
+const copyKind = S.Union([SetupCopy, S.Literals(["Token", "Pairing code", "Device ID"])]);
+
+const Row = S.Literals(["cli", "access"]);
+
+const SetupState = S.Struct({
+  copied: S.NullOr(copyKind),
+  manual: S.NullOr(SetupCopy),
+  cli: S.Boolean,
+
+  access: S.Boolean,
+});
+
+const Msg = UiSchema.TaggedEnum({
+  Close: {},
+  Import: {},
+  Review: { requestId: S.String },
+  CloseReview: {},
+  RefreshAccess: {},
+  ClientsPage: { offset: S.Natural },
+  HostingChanged: { status: Shell.HostingStatus },
+  VaultName: { value: S.String },
+  CreateVault: {},
+  VaultCreated: {},
+  BindContext: { vaultId: S.String, contextId: S.String, instanceId: S.optionalKey(S.String) },
+  TogglePairVault: { vaultId: S.String },
+  ToggleTokenVault: { vaultId: S.String },
+  RestoreConflict: { conflictId: S.String },
+  DismissConflict: { conflictId: S.String },
+  Approve: { requestId: S.String },
+  Deny: { requestId: S.String },
+  Revoke: { clientId: S.String },
+  Name: { value: S.String },
+  Generate: {},
+  Created: { token: Token, clientId: S.String },
+  Copy: {},
+  CopySetup: { kind: SetupCopy, value: S.String },
+  Expand: { row: Row, open: S.Boolean },
+  CopyPair: {},
+  Copied: { kind: copyKind },
+  CopyFailed: { reason: S.String, kind: copyKind },
+  ClearCopyFeedback: {},
+  Forget: {},
+  Enable: { enabled: S.Boolean },
+  Stop: {},
+  StopOptions: { open: S.Boolean },
+  CopyDeviceId: { id: S.String },
+  Setup: { open: S.Boolean },
+  Scan: { file: ImageFile },
+  Scanned: { code: Token },
+  Code: { value: Token },
+  Connect: {},
+  Pair: {},
+  VerifyPair: { details: Pairing },
+  Pairing: { details: Pairing },
+  HideCode: { pairingCodeId: S.String },
+  ShowConfirmation: { confirmation: Confirmation, open: S.Boolean },
+  Confirm: { confirmation: Confirmation },
+  CheckedConfirmation: { confirmation: Confirmation, status: Shell.HostingStatus },
+  Connected: {},
+  ConnectionFailed: { reason: S.String },
+  Directory: { value: S.String },
+  Apply: {},
+  Recover: {},
+  Finished: { notice: S.String },
+  Failed: { reason: S.String },
+});
+
+const Events = UiSchema.TaggedEnum({ Closed: {}, Import: {} });
+
+export const refreshAccess = Command.make("shell/RefreshAccess", {}, () => Shell.ListClients.invalidate());
+
+// The host prunes expired requests on read. Refresh the badge and any open
+// confirmation even when the client has closed its connection page.
+export function refreshOnExpiry<M>(access: AsyncResult.AsyncResult<Shell.AgentAccess, string>, message: M) {
+  if (!AsyncResult.isSuccess(access)) {
+    return undefined;
+  }
+
+  let expiry = Infinity;
+
+  for (const item of [...access.value.pending, ...access.value.clients]) {
+    if (item.expiresAt !== undefined && !("revokedAt" in item)) {
+      expiry = Math.min(expiry, item.expiresAt);
+    }
+  }
+
+  return expiry === Infinity
+    ? undefined
+    : Subscription.make("shell/agent-expiry", expiry, (deadline) =>
+        Clock.currentTimeMillis.pipe(
+          Effect.flatMap((now) => Effect.sleep(Math.max(0, deadline - now))),
+          Effect.as(message),
+          Stream.fromEffect,
+        ),
+      );
+}
+
+class SyncHosting extends Command.Service<SyncHosting>()("shell/SyncHosting", {
+  args: { status: Shell.HostingStatus },
+  success: Shell.HostingStatus,
+  error: S.Never,
+  invalidates: () => [Shell.GetHostingStatus],
+  writes: (status) => [Shell.GetHostingStatus.set({}, status)],
+}) {
+  static readonly layer = this.toLayer(({ status }) => Effect.succeed(status));
+}
+
+const copy = Command.make("shell/Copy", { args: { value: Token, kind: copyKind } }, ({ value, kind }) =>
+  Effect.tryPromise({
+    try: () => navigator.clipboard.writeText(Redacted.value(value)),
+    catch: () => "Select the text and copy it manually.",
+  }).pipe(
+    Effect.match({
+      onSuccess: () => Msg.Copied({ kind }),
+      onFailure: (reason) => Msg.CopyFailed({ reason, kind }),
+    }),
+  ),
+);
+
+const clearCopyFeedback = Command.make("shell/ClearCopyFeedback", { mode: "switch" }, () =>
+  Effect.sleep("2 seconds").pipe(Effect.as(Msg.ClearCopyFeedback())),
+);
+
+const pairingChanged = "Pairing changed. Review the latest devices and try again.";
+
+const maxSetupMessage = 256;
+
+// Show the real cause without the bridge's `method failed: Error:` prefix. Fall
+// back only when the failure carries no message at all.
+function setupMessage(cause: unknown, fallback: string) {
+  const raw = Predicate.isError(cause) ? cause.message : S.is(S.String)(cause) ? cause : "";
+
+  const message = Str.trim(Str.replace(raw, /^[A-Za-z]+\.[A-Za-z]+ failed: (?:Error(?::\s*|$))?/, ""));
+
+  if (message === "") {
+    return fallback;
+  }
+
+  return message.length > maxSetupMessage ? Str.slice(message, 0, maxSetupMessage - 1) + "…" : message;
+}
+
+const scan = Command.make("shell/ScanPairing", { args: { file: ImageFile }, mode: "switch" }, ({ file }) =>
+  readPairingImage(file).pipe(
+    Effect.match({
+      onSuccess: (ticket) => Msg.Scanned({ code: Redacted.make(ticket) }),
+      onFailure: (reason) => Msg.ConnectionFailed({ reason }),
+    }),
+  ),
+);
+
+const pair = Command.make(
+  "shell/Pair",
+  { args: { vaultIds: S.Array(S.String).pipe(S.optionalKey) } },
+  ({ vaultIds }) =>
+    Effect.tryPromise({
+      try: () => Shell.invoke("hosting.pair", vaultIds === undefined ? {} : { vaultIds }),
+      catch: (cause) => setupMessage(cause, "Couldn’t create a pairing code. Check that sync is on."),
+    }).pipe(
+      Effect.match({
+        onSuccess: ({ code, pairingCodeId }) =>
+          Msg.VerifyPair({ details: { code: Redacted.make(code), pairingCodeId } }),
+        onFailure: (reason) => Msg.Failed({ reason }),
+      }),
+    ),
+);
+
+// The reply and the hosting events travel separately. Verify after issuance,
+// and discard this reply if another event retires it during that read.
+const verifyPair = Command.make("shell/VerifyPair", { args: Pairing.fields }, (details) =>
+  Effect.tryPromise({
+    try: () => Shell.invoke("hosting.getStatus", {}),
+    catch: () => "Couldn’t verify the code. Check sync and create another one.",
+  }).pipe(
+    Effect.match({
+      onSuccess: (status) =>
+        activeCode(status) === details.pairingCodeId
+          ? Msg.Pairing({ details })
+          : Msg.Failed({ reason: "This code is no longer active. Create another one to pair a device." }),
+      onFailure: (reason) => Msg.Failed({ reason }),
+    }),
+  ),
+);
+
+const checkConfirmation = Command.make(
+  "shell/CheckConfirmation",
+  { args: { confirmation: Confirmation } },
+  ({ confirmation }) =>
+    Effect.tryPromise({
+      try: () => Shell.invoke("hosting.getStatus", {}),
+      catch: () => "Couldn’t check the current pairing. Try again.",
+    }).pipe(
+      Effect.match({
+        onSuccess: (status) => Msg.CheckedConfirmation({ confirmation, status }),
+        onFailure: (reason) => Msg.Failed({ reason }),
+      }),
+    ),
+);
+
+export const refreshHosting = Command.make("shell/RefreshHosting", {}, () =>
+  Shell.GetHostingStatus.invalidate(),
+);
+
+const connect = Command.make("shell/Connect", { args: { code: Token } }, ({ code }) =>
+  Effect.tryPromise({
+    try: () => Shell.invoke("hosting.connect", { code: Redacted.value(code) }),
+    // Never echo the single-use secret back into the page.
+    catch: (cause) =>
+      Str.replaceAll(
+        setupMessage(cause, "Open Squishy on the other device and create a new code."),
+        Redacted.value(code),
+        "[pairing ticket]",
+      ),
+  }).pipe(
+    // A host that is still starting can accept the code before its first
+    // health check succeeds. The saved remote host supersedes the form.
+    Effect.ensuring(Shell.GetHostingStatus.invalidate()),
+    Effect.match({
+      onSuccess: ({ ok }) =>
+        ok ? Msg.Connected() : Msg.ConnectionFailed({ reason: "Connection declined." }),
+      onFailure: (reason) => Msg.ConnectionFailed({ reason }),
+    }),
+  ),
+);
+
+const finish = <R>(
+  command: Command.Unmatched<{ readonly ok: boolean }, string, R, "Effect">,
+  notice: string,
+) =>
+  command.pipe(
+    Command.match({
+      onSuccess: ({ ok }) =>
+        ok
+          ? Msg.Finished({ notice })
+          : Msg.Failed({
+              reason: "The browser declined this change. Check the current settings and try again.",
+            }),
+      onFailure: (cause) =>
+        Msg.Failed({
+          reason: setupMessage(
+            cause,
+            "Couldn’t save this change. Check that the browser service is available.",
+          ),
+        }),
+    }),
+  );
+
+const dates = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+
+const modes = { bundled: "Stock Signed UI", override: "Custom Local Build", dev: "Dev Preview" };
+
+type H = Html.H<typeof Msg.Type>;
+
+const warning =
+  "Only approve a request you started. This lets the client read and control tabs and use signed-in accounts.";
+
+function shortId(id: string) {
+  return id.length > 14 ? Str.slice(id, 0, 8) + "…" + Str.slice(id, -4) : id;
+}
+
+function toggleVaultSelection(allIds: readonly string[], selected: readonly string[], vaultId: string) {
+  const effective = selected.length === 0 ? allIds : selected;
+
+  const next = Array.contains(effective, vaultId)
+    ? Array.filter(effective, (id) => id !== vaultId)
+    : [...effective, vaultId];
+
+  return next.length === Array.length(allIds) ? [] : next;
+}
+
+function vaultSelection(
+  h: H,
+  title: string,
+  vaults: readonly Shell.Vault[],
+  selected: readonly string[],
+  busy: boolean,
+  labelPrefix: string,
+  toggle: (vaultId: string) => typeof Msg.Type,
+) {
+  if (vaults.length === 0) {
+    return undefined;
+  }
+
+  return h.div.class("vault-choices").children(
+    h.small(title),
+    ...Array.map(vaults, (vault) =>
+      h.label
+        .key(vault.vaultId)
+        .class("vault-choice")
+        .children(
+          h.input
+            .attr("type", "checkbox")
+            .attr("aria-label", labelPrefix + " " + vault.name)
+            .checked(selected.length === 0 || Array.contains(selected, vault.vaultId))
+            .disabled(busy || vaults.length === 1 || (selected.length === 1 && selected[0] === vault.vaultId))
+            .on("change", () => toggle(vault.vaultId)),
+          spaceSymbol(h, "lucide:check"),
+          icon(h, "plus"),
+          h.span(vault.name),
+        ),
+    ),
+  );
+}
+
+function identities(
+  h: H,
+  vaults: readonly Shell.Vault[],
+  spaces: readonly WorkspaceSpace[],
+  busy: boolean,
+  vaultName: string,
+  bindings?: readonly Shell.ContextBinding[],
+) {
+  const detached =
+    bindings !== undefined && !Array.some(bindings, (binding) => binding.contextId === defaultContextId);
+  const choices = detached ? spaceList([], spaces) : spaces;
+  return h.section
+    .key("identities")
+    .class("vaults")
+    .children(
+      h.div.children(
+        h.h3(spaceSymbol(h, "lucide:users"), "Identities"),
+        h.small(
+          detached
+            ? "The Default Space is not syncing. Choose Add Space to share its current sign-ins, site data and bookmarks with an identity."
+            : "Each identity keeps its sign-ins and site data separate. Choose which Spaces use it.",
+        ),
+      ),
+      Array.length(vaults) === 0 && h.small("No identities yet."),
+      ...Array.map(vaults, (vault) => {
+        const bound =
+          bindings === undefined
+            ? (vault.contextIds ?? [])
+            : Array.map(
+                Array.filter(bindings, (binding) => binding.vaultId === vault.vaultId),
+                (binding) => binding.contextId,
+              );
+
+        const labels = Array.map(bound, (id) => spaceOf(id, spaces).label);
+        const available = Array.filter(choices, (space) => !Array.contains(bound, space.id));
+
+        return h.div
+          .key(vault.vaultId)
+          .class("settings-row", "vault-row")
+          .children(
+            h.div
+              .class("identity-spaces")
+              .attr("aria-label", "Spaces for " + vault.name)
+              .children(
+                h.b.children(h.span.class("vault-swatch").style({ background: vault.color }), vault.name),
+                labels.length === 0 && h.small("No Spaces"),
+                Array.map(labels, (label) => h.span.class("space-pill").children(label)),
+              ),
+            available.length > 0 &&
+              h.label.class("space-select").children(
+                icon(h, "plus"),
+                "Add Space",
+                icon(h, "down"),
+                h.select
+                  .attr("aria-label", "Add Space to " + vault.name)
+                  .disabled(busy)
+                  .value("")
+                  .on("change", ({ value }) =>
+                    Msg.BindContext({
+                      vaultId: vault.vaultId,
+                      contextId: value,
+                      ...(vault.instanceId && { instanceId: vault.instanceId }),
+                    }),
+                  )
+                  .children(
+                    h.option.attr("value", "").disabled(true).children("Add Space"),
+                    Array.map(available, (space) =>
+                      h.option.key(space.id).attr("value", space.id).children(space.label),
+                    ),
+                  ),
+              ),
+          );
+      }),
+      h.div.class("settings-form").children(
+        h.input
+          .attr("aria-label", "New identity name")
+          .attr("placeholder", "New identity name")
+          .attr("maxlength", "64")
+          .attr("autocomplete", "off")
+          .value(vaultName)
+          .disabled(busy)
+          .on("input", ({ value }) => Msg.VaultName({ value })),
+        h.button
+          .disabled(busy || Str.trim(vaultName) === "")
+          .on("click", Msg.CreateVault())
+          .children("Add identity"),
+      ),
+    );
+}
+
+function conflictsSection(h: H, conflicts: readonly Shell.SyncConflict[], busy: boolean) {
+  if (conflicts.length === 0) {
+    return undefined;
+  }
+
+  return h.div.class("sync-conflicts").children(
+    h.b("Sync conflicts"),
+    h.small(
+      "Two devices changed the same sign-in while offline. Restore the saved version or dismiss it to keep the current one.",
+    ),
+    ...Array.map(conflicts, (conflict) => {
+      const detectedAt = conflict.detectedAt ?? conflict.createdAt;
+
+      return h.div
+        .key(conflict.conflictId)
+        .class("settings-row", "conflict")
+        .children(
+          h.div.children(
+            h.b.children(h.code(conflict.siteKey)),
+            h.small(
+              "Identity ",
+              h.code(conflict.vaultId),
+              " · Active version ",
+              String(conflict.winnerEpoch),
+              " · Saved version ",
+              String(conflict.loserEpoch),
+              detectedAt === undefined ? "" : " · " + dates.format(detectedAt),
+            ),
+          ),
+          h.div.class("actions").children(
+            h.button
+              .disabled(busy)
+              .attr("aria-label", "Dismiss conflict for " + conflict.siteKey)
+              .on("click", Msg.DismissConflict({ conflictId: conflict.conflictId }))
+              .children("Dismiss"),
+            h.button
+              .class("primary")
+              .disabled(busy)
+              .attr("aria-label", "Restore conflict for " + conflict.siteKey)
+              .on("click", Msg.RestoreConflict({ conflictId: conflict.conflictId }))
+              .children("Restore"),
+          ),
+        );
+    }),
+  );
+}
+
+function pendingRequest(access: AsyncResult.AsyncResult<Shell.AgentAccess, string>, requestId: string) {
+  return AsyncResult.isSuccess(access)
+    ? Option.getOrUndefined(Array.findFirst(access.value.pending, (entry) => entry.requestId === requestId))
+    : undefined;
+}
+
+function requestRow(
+  h: H,
+  { requestId, clientName, redirectUri }: Shell.AgentAccess["pending"][number],
+  busy: boolean,
+  review: boolean,
+) {
+  return h.div
+    .key(requestId)
+    .class("settings-row", "request")
+    .children(
+      h.div.children(
+        h.b.children(h.bdi(clientName)),
+        h.small("Full browser access · Request ", h.code(Str.slice(requestId, 0, 6))),
+        redirectUri !== undefined && h.small.class("callback").children(redirectUri),
+      ),
+      !review
+        ? h.button
+            .class("primary")
+            .disabled(busy)
+            .on("click", Msg.Review({ requestId }))
+            .children("Review request")
+        : h.div
+            .class("actions")
+            .children(
+              h.button.disabled(busy).on("click", Msg.Deny({ requestId })).children("Deny"),
+              h.button
+                .class("primary")
+                .disabled(busy)
+                .on("click", Msg.Approve({ requestId }))
+                .children("Approve"),
+            ),
+    );
+}
+
+function reviewPrompt(
+  h: H,
+  review: string,
+  access: AsyncResult.AsyncResult<Shell.AgentAccess, string>,
+  m: { readonly busy: boolean; readonly error: string },
+  external: boolean,
+) {
+  const close = () => (external ? Msg.Close() : Msg.CloseReview());
+  const request = pendingRequest(access, review);
+
+  return Dialog(h, {
+    key: review,
+    props: { open: true, topLayer: !external, finalFocus: true },
+    onEmit: { RequestedClose: close, RequestedOpen: () => undefined, Settled: () => undefined },
+    view: (dialog) => {
+      const content = dialog.portal(h.div)?.children(
+        dialog.viewport(h.div.class("dialog-layer")).children(
+          dialog
+            .popup(h.div.class("glass", "dialog", "consent"))
+            .attr("aria-label", "Agent access request")
+            .children(
+              h.header
+                .class("settings-row")
+                .children(
+                  h.h2.children(h.img.attr("src", "/mark.svg").attr("alt", ""), "Connect to Squishy?"),
+                  dialog
+                    .initialFocus(h.button)
+                    .class("icon")
+                    .attr("aria-label", "Close request")
+                    .on("click", close())
+                    .children(icon(h, "close")),
+                ),
+              request === undefined
+                ? h.p(
+                    access.waiting
+                      ? "Checking request…"
+                      : "This request is no longer available. Check Agent Access in Squishy Settings.",
+                  )
+                : [h.p(warning), requestRow(h, request, m.busy, true)],
+              m.error !== "" && h.p.attr("role", "alert").children(m.error),
+            ),
+        ),
+      );
+
+      return external
+        ? Shell.overlay(h, { open: true })
+            .class("consent-layer")
+            .on("overlay-dismiss", close)
+            .children(content)
+        : h.div.children(content);
+    },
+  });
+}
+
+function agents(h: H, access: Shell.AgentAccess, busy: boolean) {
+  const clients = Array.filter(access.clients, (client) => client.revokedAt === undefined);
+  const offset = access.offset ?? 0;
+  const end = offset + clients.length;
+
+  return [
+    clients.length > 0 &&
+      h.div
+        .key("clients-" + offset)
+        .class("agent-clients")
+        .children(
+          Array.map(clients, ({ id, name, kind, createdAt, lastUsedAt, expiresAt, vaultIds }) =>
+            h.div
+              .key(id)
+              .class("settings-row", "client")
+              .children(
+                h.div.children(
+                  h.b.children(h.bdi(name)),
+                  h.span.class("settings-tag").children(Str.capitalize(kind)),
+                  h.small(
+                    expiresAt !== undefined
+                      ? "Waiting for sign-in · Expires " + dates.format(expiresAt)
+                      : "Created " +
+                          dates.format(createdAt) +
+                          " · Last used " +
+                          (lastUsedAt === undefined ? "never" : dates.format(lastUsedAt)),
+                    vaultIds === undefined || vaultIds.length === 0
+                      ? ""
+                      : " · Identities: " + Array.join(vaultIds, ", "),
+                  ),
+                ),
+                h.button
+                  .class("revoke")
+                  .attr("aria-label", "Revoke " + name)
+                  .disabled(busy)
+                  .on("click", Msg.Revoke({ clientId: id }))
+                  .children("Revoke"),
+              ),
+          ),
+        ),
+    (offset > 0 || access.hasMore === true) &&
+      clients.length > 0 &&
+      h.nav
+        .class("settings-row")
+        .attr("aria-label", "Approved clients")
+        .children(
+          h.button
+            .attr("aria-label", "Previous clients")
+            .disabled(busy || offset === 0)
+            .on("click", Msg.ClientsPage({ offset: Math.max(0, offset - clientPageSize) }))
+            .children("Previous"),
+          h.small
+            .attr("aria-live", "polite")
+            .children(
+              (clients.length === 1 ? String(end) : offset + 1 + "–" + end) + " of " + (access.total ?? end),
+            ),
+          h.button
+            .attr("aria-label", "Next clients")
+            .disabled(busy || access.hasMore !== true)
+            .on("click", Msg.ClientsPage({ offset: end }))
+            .children("Next"),
+        ),
+  ];
+}
+
+type Setup = typeof SetupState.Type;
+
+const device = isMac ? "this Mac" : "this computer";
+
+function localUrl(mcpPort = 7520) {
+  return `http://127.0.0.1:${mcpPort}/mcp`;
+}
+
+function copyButton(h: H, setup: Setup, kind: typeof SetupCopy.Type, value: string) {
+  return copyIcon(h, setup, kind, Msg.CopySetup({ kind, value }));
+}
+
+function copyIcon(h: H, setup: Setup, kind: typeof copyKind.Type, action: typeof Msg.Type) {
+  const done = setup.copied === kind;
+
+  const name = kind === "Token" ? "token" : kind === "Pairing code" ? "pairing code" : kind;
+  const label = done ? kind + " copied" : "Copy " + name;
+
+  return h.button
+    .class("setup-copy", done && "copied")
+    .attr("title", label)
+    .attr("aria-label", label)
+    .attr("aria-live", "polite")
+    .on("click", action)
+    .children(spaceSymbol(h, done ? "lucide:check" : "lucide:copy"));
+}
+
+function agentSetup(h: H, setup: Setup, mcpPort?: number) {
+  const url = localUrl(mcpPort);
+  const prompt = `Connect to Squishy Browser on ${device}. Add ${url} as an HTTP MCP server named “squishy”. Start the connection and wait for me to approve it in Squishy. Then list the available tools.`;
+
+  const syncPrompt = `Help me sync ${device} with another device using Squishy. Ask which device to start from, then walk me through turning on Sync, creating a pairing code and entering it on the other device.`;
+
+  const row = (title: string, detail: string, kind: typeof SetupCopy.Type, value: string) =>
+    h.div.class("setup-row").children(
+      h.div.class("settings-row").children(
+        h.div.children(h.b(title), h.small(kind === "MCP URL" ? h.code(detail) : detail)),
+        copyButton(h, setup, kind, value),
+      ),
+      setup.manual === kind && kind !== "MCP URL" && h.p.class("setup-detail").children(value),
+    );
+
+  return [
+    row("Connect an agent", `Paste this prompt into your agent on ${device}.`, "Agent prompt", prompt),
+    row("MCP server URL", url, "MCP URL", url),
+    row("Sync help", "Ask your agent to walk you through pairing devices.", "Sync prompt", syncPrompt),
+  ];
+}
+
+function setupRow(
+  h: H,
+  setup: Setup,
+  row: typeof Row.Type,
+  description: string,
+  body: View.Children<typeof Msg.Type, never>,
+) {
+  const [title, action] = {
+    cli: ["Command line", "Set up sq"],
+    access: ["Access & tokens", "Manage"],
+  }[row];
+
+  return Collapsible(h, {
+    key: row,
+    props: { open: setup[row] },
+    onEmit: { Toggled: ({ open }) => Msg.Expand({ row, open }), Settled: () => undefined },
+    view: (panel) =>
+      panel
+        .root(h.div.class("setup-row"))
+        .children(
+          h.div
+            .class("settings-row")
+            .children(
+              h.div.children(h.b(title), h.small(description)),
+              panel
+                .trigger(h.button.class("setup-expand"))
+                .children(action, icon(h, panel.open ? "up" : "down")),
+            ),
+          panel.panel(h.div.class("setup-body"))?.children(body),
+        ),
+  });
+}
+
+function accessSummary(access: Shell.AgentAccess) {
+  const count =
+    access.total ?? Array.filter(access.clients, (client) => client.revokedAt === undefined).length;
+
+  if (count === 0) {
+    return "No approved clients";
+  }
+
+  return count === 1 ? "1 approved client" : count + " approved clients";
+}
+
+function commandLine(h: H, status: Shell.HostingStatus, setup: Setup) {
+  const windows = Str.startsWith(globalThis.navigator?.platform ?? "", "Win");
+  const url = localUrl(status.mcpPort);
+
+  const path = isMac
+    ? "Contents/Helpers/sq in Squishy Browser.app"
+    : windows
+      ? "sq.exe in the Squishy install folder"
+      : "sq in the Squishy install folder";
+
+  const customPort = status.mcpPort !== undefined && status.mcpPort !== 7520;
+
+  const command = !customPort
+    ? "sq tools"
+    : windows
+      ? `$env:SQ_MCP_URL="${url}"; sq tools`
+      : `export SQ_MCP_URL=${url} && sq tools`;
+
+  const prompt = `Set up the Squishy CLI on ${device}. Find ${path} and add it to my PATH. Set SQ_MCP_URL to ${url}. Run sq tools and sq skill, then tell me what’s available.`;
+
+  return h.div
+    .class("agent-cli")
+    .children(
+      h.div
+        .class("settings-row")
+        .children(h.b("Command line (sq)"), copyButton(h, setup, "CLI prompt", prompt)),
+      setup.manual === "CLI prompt" && h.p.class("setup-detail").children(prompt),
+      h.small.children(
+        "Use the ",
+        h.code("sq"),
+        " CLI bundled with Squishy Browser. Find ",
+        h.code(path),
+        " and link the executable into your PATH. For the agent guide, run ",
+        h.code("sq skill"),
+        ".",
+      ),
+      customPort && h.small("Run this in your terminal to use this browser for the rest of the session."),
+      h.div.class("settings-row").children(h.code(command), copyButton(h, setup, "CLI command", command)),
+      h.small.children(
+        "To control tabs, set ",
+        h.code("SQ_TOKEN"),
+        " to a headless token, then run ",
+        h.code("sq tabs"),
+        ".",
+      ),
+    );
+}
+
+function tokenForm(
+  h: H,
+  setup: Setup,
+  issued: typeof Issued.Type,
+  name: string,
+  vaults: readonly Shell.Vault[],
+  selected: readonly string[],
+  busy: boolean,
+) {
+  if (issued !== null) {
+    return h.div
+      .class("token-reveal")
+      .children(
+        h.b("Save this token now. It won’t be shown again."),
+        h.code(Redacted.value(issued.token)),
+        h.div
+          .class("actions")
+          .children(
+            copyIcon(h, setup, "Token", Msg.Copy()),
+            h.button.on("click", Msg.Forget()).children("Done"),
+          ),
+      );
+  }
+
+  return h.div.class("token-create").children(
+    h.div.class("settings-form").children(
+      h.input
+        .attr("aria-label", "Agent or script name")
+        .attr("maxlength", "96")
+        .attr("placeholder", "Agent or script name")
+        .attr("autocomplete", "off")
+        .value(name)
+        .on("input", ({ value }) => Msg.Name({ value })),
+      h.button
+        .disabled(busy || Str.trim(name) === "")
+        .on("click", Msg.Generate())
+        .children("Create token"),
+      h.small("Scripts can use this token to control the browser and access signed-in accounts."),
+    ),
+    vaultSelection(h, "Allow access to", vaults, selected, busy, "Scope token to", (vaultId) =>
+      Msg.ToggleTokenVault({ vaultId }),
+    ),
+  );
+}
+
+type SyncModel = {
+  readonly setup: Setup;
+  readonly busy: boolean;
+  readonly stopOptions: boolean;
+  readonly connecting: boolean;
+  readonly connectError: string;
+  readonly code: Redacted.Redacted<string>;
+  readonly pairing: typeof PendingPair.Type;
+  readonly confirmation: typeof PendingConfirmation.Type;
+  readonly pairVaultIds: readonly string[];
+};
+
+function connectSetup(h: H, m: SyncModel, enabled: boolean) {
+  const { busy } = m;
+  const code = m.code.pipe(Redacted.value, Str.trim);
+
+  return h.div.class("sync-setup").children(
+    h.b("Enter pairing code"),
+    enabled &&
+      h.small
+        .class("settings-feedback")
+        .children("Turn off sync above to connect to another device. Your code will stay here."),
+    h.small("Paste a code or drop a QR image from your other device."),
+    h.div.class("settings-form").children(
+      h.input
+        .attr("aria-label", "Pairing code")
+        .attr("placeholder", "Paste a code or QR image")
+        .attr("type", "password")
+        .attr("autocomplete", "off")
+        .value(Redacted.value(m.code))
+        .disabled(busy)
+        .on("input", ({ value }) => Msg.Code({ value: Redacted.make(value) }))
+        .on("paste", ({ files: [file] }) => (file === undefined ? undefined : Msg.Scan({ file })), {
+          preventDefault: true,
+        })
+        .dropTarget({ accepts: ["Files"], dropEffect: "copy" })
+        .on("drop", ({ files: [file] }) => (file === undefined ? undefined : Msg.Scan({ file }))),
+    ),
+    h.small(
+      "Only pair with a device you trust. It can control this browser, use your accounts, replace local site data and share changes you made while disconnected.",
+    ),
+    m.connectError !== "" && h.small.attr("role", "alert").children(m.connectError),
+    h.div.class("actions").children(
+      h.button
+        .class("primary")
+        .disabled(enabled || busy || code === "")
+        .on("click", Msg.Connect())
+        .children("Connect and sync"),
+      h.button
+        .disabled(busy)
+        .on("click", Msg.Setup({ open: false }))
+        .children("Cancel"),
+    ),
+    h.details(
+      h.summary("Pair from the command line"),
+      h.small(
+        "On the other device, run ",
+        h.code("sq serve --no-browser"),
+        " and ",
+        h.code("sq pair"),
+        ". Here, run ",
+        h.code("sq join sq-pair:..."),
+        ".",
+      ),
+    ),
+  );
+}
+
+function sharedData(h: H) {
+  return h.details(
+    h.summary("What syncs?"),
+    h.small(
+      "Sync is encrypted. Devices share bookmarks, history, sign-ins and site data (cookies, localStorage and IndexedDB). Open tabs and window layouts stay on each device.",
+    ),
+  );
+}
+
+function activeCode(status: Shell.HostingStatus) {
+  return status.running && status.pairingActive === true ? status.pairingCodeId : undefined;
+}
+
+function stillCurrent(item: typeof Confirmation.Type, status: Shell.HostingStatus) {
+  if (item.pairingRevision !== status.pairingRevision) {
+    return false;
+  }
+
+  return Match.value(item).pipe(
+    Match.when({ action: "revoke" }, ({ target, address }) =>
+      Array.some(status.pairedDevices ?? [], (peer) => peer.deviceId === target && peer.address === address),
+    ),
+    Match.when({ action: "disconnect" }, ({ target }) => status.remoteHost === target),
+    Match.when(
+      { action: "restore" },
+      ({ devices }) =>
+        status.restoreRequired === true &&
+        !status.enabled &&
+        !status.running &&
+        status.remoteHost === undefined &&
+        Equal.equals(devices, status.pairedDevices ?? []),
+    ),
+    Match.exhaustive,
+  );
+}
+
+function confirmation(h: H, m: SyncModel, item: typeof Confirmation.Type) {
+  const { action, target } = item;
+
+  const { title, question, description } = {
+    disconnect: {
+      title: "Disconnect",
+      question: target === "iroh" ? "Disconnect this device?" : "Disconnect from " + shortId(target) + "?",
+      description:
+        "This browser will stop syncing and keep its data. Revoke this device on the other computer before pairing again.",
+    },
+    revoke: {
+      title: "Revoke",
+      question: action === "revoke" ? "Revoke access for " + target + " (" + item.address + ")?" : "",
+      description:
+        "This stops remote control and sync for this device. Data it already received will stay on it.",
+    },
+    restore: {
+      title: "Restore sync",
+      question: "Restore saved sync data?",
+      description:
+        "Older cookies and site storage can replace your current data, including sign-ins. Previously paired devices can reconnect and control this browser. Back up this profile and review those devices first.",
+    },
+  }[action];
+
+  return AlertDialog(h, {
+    key: action + "-" + target,
+    props: { open: Equal.equals(m.confirmation, item), finalFocus: true },
+    onEmit: {
+      RequestedOpen: () => Msg.ShowConfirmation({ confirmation: item, open: true }),
+      RequestedClose: () => Msg.ShowConfirmation({ confirmation: item, open: false }),
+      Settled: () => undefined,
+    },
+    view: (dialog) =>
+      h.div.children(
+        dialog
+          .trigger(
+            h.button
+              .class("revoke")
+              .attr(
+                "aria-label",
+                action === "restore" ? title : title + " " + (target === "iroh" ? "paired device" : target),
+              )
+              .disabled(m.busy),
+          )
+          .children(title),
+        dialog.portal(h.div)?.children(
+          dialog.viewport(h.div.class("dialog-layer")).children(
+            dialog.popup(h.div.class("glass", "dialog", "pairing-confirmation")).children(
+              dialog.title(h.h3).children(question),
+              dialog.description(h.p).children(description),
+              h.div.class("actions").children(
+                dialog.initialFocus(dialog.close(h.button)).children("Cancel"),
+                h.button
+                  .class("danger")
+                  .disabled(m.busy)
+                  .on("click", Msg.Confirm({ confirmation: item }))
+                  .children("Confirm " + action),
+              ),
+            ),
+          ),
+        ),
+      ),
+  });
+}
+
+function devices(h: H, status: Shell.HostingStatus, m: SyncModel) {
+  const paired = status.pairedDevices;
+
+  const sessions = new Map(
+    Array.map(status.connectedDevices, (device) => [device.deviceId, device] as const),
+  );
+
+  const rows =
+    paired ?? Array.map(status.connectedDevices, ({ deviceId }) => ({ deviceId, address: undefined }));
+
+  if (!status.running && rows.length === 0) {
+    return undefined;
+  }
+
+  return h.div.class("devices").children(
+    h.div.class("settings-row").children(h.b("Paired devices"), rows.length === 0 && h.small("None yet")),
+    Array.map(rows, ({ deviceId, address }) => {
+      const device = sessions.get(deviceId);
+
+      return h.div
+        .key(deviceId)
+        .class("settings-row")
+        .children(
+          h.div.children(
+            h.code.attr("title", deviceId).children(shortId(deviceId)),
+            device && h.span.class("settings-tag").children(Str.capitalize(device.role)),
+            h.small(
+              address !== undefined && address !== "iroh" && shortId(address) + " · ",
+              status.running && device?.online === true ? "Online" : "Offline",
+            ),
+          ),
+          address !== undefined &&
+            confirmation(h, m, {
+              action: "revoke",
+              target: deviceId,
+              address,
+              pairingRevision: status.pairingRevision,
+            }),
+        );
+    }),
+  );
+}
+
+function hostState(status: Shell.HostingStatus, online: boolean) {
+  if (online) {
+    return "Connected";
+  }
+
+  if (status.repairRequired === true) {
+    return "Pair again";
+  }
+
+  return status.remoteRejected === true ? "Access denied" : "Reconnecting";
+}
+
+function syncSwitch(h: H, status: Shell.HostingStatus, m: SyncModel) {
+  const control = h.button
+    .attr("role", "switch")
+    .attr("aria-label", "Sync on this device")
+    .attr("aria-checked", status.enabled || status.running ? "true" : "false")
+    .disabled(m.busy);
+
+  if (!status.running) {
+    return control.on("click", Msg.Enable({ enabled: !status.enabled }));
+  }
+
+  return AlertDialog(h, {
+    key: "stop-sync",
+    props: { open: m.stopOptions, finalFocus: true },
+    onEmit: {
+      RequestedOpen: () => Msg.StopOptions({ open: true }),
+      RequestedClose: () => Msg.StopOptions({ open: false }),
+      Settled: () => undefined,
+    },
+    view: (dialog) =>
+      h.div.class("sync-switch").children(
+        dialog.trigger(control),
+        dialog.portal(h.div)?.children(
+          dialog.viewport(h.div.class("dialog-layer")).children(
+            dialog.popup(h.div.class("glass", "dialog", "pairing-confirmation")).children(
+              dialog.title(h.h3).children("Turn off sync?"),
+              dialog
+                .description(h.p)
+                .children(
+                  "Paired devices will keep their data. You can also pause sync until you restart Squishy.",
+                ),
+              h.div.class("actions").children(
+                dialog.initialFocus(dialog.close(h.button)).children("Cancel"),
+                h.button.disabled(m.busy).on("click", Msg.Stop()).children("Pause until restart"),
+                h.button
+                  .class("primary")
+                  .disabled(m.busy)
+                  .on("click", Msg.Enable({ enabled: false }))
+                  .children("Turn off sync"),
+              ),
+            ),
+          ),
+        ),
+      ),
+  });
+}
+
+function remoteSync(h: H, status: Shell.HostingStatus, m: SyncModel, remote: string) {
+  const online = status.remoteOnline === true && status.transportReady;
+
+  return [
+    h.div
+      .class("settings-row")
+      .children(
+        h.h3(icon(h, "sync"), "Sync"),
+        h.span.class("host-state", online && "running").children(hostState(status, online)),
+      ),
+    h.div.class("settings-row").children(
+      h.div.children(
+        h.b(remote === "iroh" ? "Paired device" : shortId(remote)),
+        status.deviceId !== undefined && h.small("This device · ", h.code(shortId(status.deviceId))),
+      ),
+      confirmation(h, m, {
+        action: "disconnect",
+        target: remote,
+        pairingRevision: status.pairingRevision,
+      }),
+    ),
+    !online &&
+      h.small(
+        status.repairRequired === true
+          ? "Revoke this device on the other computer, disconnect here and pair again to enable encrypted sync."
+          : status.remoteRejected === true
+            ? "The other device declined this connection. Check its permissions or disconnect and pair again."
+            : "Sync is paused. Check your network and open Squishy on the other device. We’ll retry automatically.",
+      ),
+    sharedData(h),
+  ];
+}
+
+function pairingSetup(h: H, status: Shell.HostingStatus, m: SyncModel, vaults: readonly Shell.Vault[]) {
+  const { busy, pairing } = m;
+
+  if (m.connecting) {
+    return connectSetup(h, m, status.enabled || status.running);
+  }
+
+  return h.div.class("sync-setup").children(
+    h.div
+      .class("settings-row")
+      .children(
+        h.b("Pair a device"),
+        status.running &&
+          vaultSelection(
+            h,
+            "Share",
+            vaults,
+            m.pairVaultIds,
+            busy || pairing !== null,
+            "Share identity",
+            (vaultId) => Msg.TogglePairVault({ vaultId }),
+          ),
+      ),
+    pairing !== null && status.running
+      ? invitation(h, m.setup, pairing)
+      : [
+          !status.running &&
+            status.restoreRequired !== true &&
+            !status.enabled &&
+            h.small("Turn on sync to create a code, or enter one from another device."),
+          status.running &&
+            h.small("Only pair with devices you trust. They can control this browser and use your accounts."),
+          h.div.class("actions", "pairing-actions").children(
+            status.running &&
+              h.button
+                .class("primary")
+                .disabled(busy)
+                .on("click", Msg.Pair())
+                .children(spaceSymbol(h, "lucide:qr-code"), "Create pairing code"),
+            h.button
+              .disabled(busy)
+              .on("click", Msg.Setup({ open: true }))
+              .children(spaceSymbol(h, "lucide:keyboard"), "Enter pairing code"),
+          ),
+        ],
+  );
+}
+
+function hosting(h: H, status: Shell.HostingStatus, m: SyncModel, vaults: readonly Shell.Vault[]) {
+  if (status.remoteHost !== undefined) {
+    return remoteSync(h, status, m, status.remoteHost);
+  }
+
+  const restore = !status.enabled && !status.running && status.restoreRequired === true;
+  const paused = status.enabled && !status.running;
+  const online = status.running && status.irohOnline !== false && status.transportReady;
+  const state = status.running ? (online ? "Syncing" : "Offline") : paused ? "Paused" : "Off";
+
+  return [
+    h.div.class("settings-row", "sync-heading").children(
+      h.h3(icon(h, "sync"), "Sync"),
+      h.div.class("sync-controls").children(
+        status.running &&
+          status.nodeId !== undefined &&
+          h.button
+            .class("device-id")
+            .attr("title", "Copy device ID")
+            .attr("aria-label", "Copy device ID")
+            .on("click", Msg.CopyDeviceId({ id: status.nodeId }))
+            .children(h.code(shortId(status.nodeId)), spaceSymbol(h, "lucide:copy")),
+        h.span
+          .class("host-state", online && "running")
+          .attr("role", "status")
+          .children(state),
+        !restore && syncSwitch(h, status, m),
+      ),
+    ),
+    h.div
+      .class("sync-description")
+      .children(h.small("Keep bookmarks, history and sign-ins in sync across devices."), sharedData(h)),
+    paused &&
+      h.small(
+        "Sync will resume when you restart Squishy.",
+        status.localBackendRunning === true && " Local MCP remains available.",
+      ),
+    restore &&
+      !m.connecting &&
+      h.div.class("settings-row").children(
+        h.small("Review saved devices and site data before turning sync back on."),
+        confirmation(h, m, {
+          action: "restore",
+          target: "hosting",
+          pairingRevision: status.pairingRevision,
+          devices: status.pairedDevices ?? [],
+        }),
+      ),
+    pairingSetup(h, status, m, vaults),
+    devices(h, status, m),
+  ];
+}
+
+function invitation(h: H, setup: Setup, pairing: typeof Pairing.Type) {
+  const ticket = Redacted.value(pairing.code);
+
+  return h.div
+    .class("sync-invitation")
+    .children(
+      h.img.attr("alt", "Single-use pairing QR code").attr("src", pairingQr(ticket)),
+      h.div.children(
+        h.small("Single-use code · Expires in five minutes"),
+        h.code(ticket),
+        h.div
+          .class("actions")
+          .children(
+            copyIcon(h, setup, "Pairing code", Msg.CopyPair()),
+            h.button
+              .on("click", Msg.HideCode({ pairingCodeId: pairing.pairingCodeId }))
+              .children("Hide code"),
+          ),
+      ),
+    );
+}
+
+function customization(
+  h: H,
+  ui: AsyncResult.AsyncResult<Shell.UiSource, string>,
+  dir: string,
+  busy: boolean,
+) {
+  const source = AsyncResult.isSuccess(ui) ? ui.value : undefined;
+
+  return h.section.children(
+    h.h3(icon(h, "appearance"), "UI Customization & Recovery"),
+    h.div
+      .class("settings-row")
+      .children(
+        h.div.children(
+          h.b(source === undefined ? "UI source unavailable" : modes[source.mode]),
+          source !== undefined && h.small(source.url),
+          source?.overrideDir !== undefined && h.small(source.overrideDir),
+        ),
+        h.button.disabled(busy).on("click", Msg.Recover()).children("Recover Stock UI"),
+      ),
+    h.div.class("settings-form").children(
+      h.input
+        .attr("aria-label", "Built UI directory")
+        .attr("placeholder", "Path to a built UI directory")
+        .attr("autocomplete", "off")
+        .value(dir)
+        .on("input", ({ value }) => Msg.Directory({ value })),
+      h.button
+        .disabled(busy || Str.trim(dir) === "")
+        .on("click", Msg.Apply())
+        .children("Apply"),
+      h.small("Only use a build you trust. It controls the browser and stays active across restarts."),
+    ),
+  );
+}
+
+const Settings = Html.component({
+  name: "SquishySettings",
+  props: S.Struct({
+    reviewRequestId: S.optionalKey(S.String),
+    syncFirst: S.optionalKey(S.Boolean),
+    previewSpaces: WorkspaceSpace.pipe(S.Array, S.optional),
+    canImport: S.optionalKey(S.Boolean),
+  }),
+  restore: false,
+  model: S.Struct({
+    name: S.String,
+    dir: S.String,
+    vaultName: S.String,
+    pairVaultIds: S.Array(S.String),
+    tokenVaultIds: S.Array(S.String),
+    issued: Issued,
+    setup: SetupState,
+    clientOffset: S.Natural,
+    stopOptions: S.Boolean,
+    connecting: S.Boolean,
+    connectError: S.String,
+    code: Token,
+    pairing: PendingPair,
+    verifyingCodeId: S.NullOr(S.String),
+    confirmation: PendingConfirmation,
+    reviewId: S.NullOr(S.String),
+    busy: S.Boolean,
+    error: S.String,
+  }),
+  message: Msg,
+  events: Events,
+  queries: {
+    access: {
+      query: Shell.ListClients,
+      args: ({ props, model }) =>
+        props.reviewRequestId === undefined ? { activeOnly: true, offset: model.clientOffset } : {},
+      restore: false,
+    },
+    hosting: {
+      query: Shell.GetHostingStatus,
+      args: ({ props }) => (props.reviewRequestId === undefined ? {} : undefined),
+    },
+    ui: {
+      query: Shell.GetUiSource,
+      args: ({ props }) => (props.reviewRequestId === undefined ? {} : undefined),
+    },
+    vaults: {
+      query: Shell.ListVaults,
+      args: ({ props }) => (props.reviewRequestId === undefined ? {} : undefined),
+    },
+    spaces: {
+      query: Shell.ListSpaces,
+      args: ({ props }) =>
+        props.reviewRequestId === undefined && props.previewSpaces === undefined ? {} : undefined,
+    },
+    conflicts: {
+      query: Shell.ListConflicts,
+      args: ({ props }) => (props.reviewRequestId === undefined ? {} : undefined),
+    },
+  },
+}).make({
+  init: ($) =>
+    $.set({
+      name: "",
+      dir: "",
+      vaultName: "",
+      pairVaultIds: [],
+      tokenVaultIds: [],
+      issued: null,
+      setup: {
+        copied: null,
+        manual: null,
+        cli: false,
+
+        access: false,
+      },
+      clientOffset: 0,
+      stopOptions: false,
+      ...emptyConnection,
+      pairing: null,
+      verifyingCodeId: null,
+      confirmation: null,
+      reviewId: $.props.reviewRequestId ?? null,
+      busy: false,
+      error: "",
+    }).run(refreshAccess.make().pipe(Command.asNoop)),
+  subscriptions: ({ model, queries, props }) => [
+    Shell.onAgentAccessChanged(() => Msg.RefreshAccess()),
+    model.pairing !== null &&
+      Subscription.make("shell/pair-expiry", model.pairing.pairingCodeId, (pairingCodeId) =>
+        Effect.sleep("5 minutes").pipe(Effect.as(Msg.HideCode({ pairingCodeId })), Stream.fromEffect),
+      ),
+    refreshOnExpiry(queries.access, Msg.RefreshAccess()),
+    model.clientOffset > 0 &&
+      !model.busy &&
+      !queries.access.waiting &&
+      AsyncResult.isSuccess(queries.access) &&
+      queries.access.value.offset === model.clientOffset &&
+      queries.access.value.clients.length === 0 &&
+      Subscription.make("shell/empty-client-page", model.clientOffset, (offset) =>
+        Stream.succeed(Msg.ClientsPage({ offset: Math.max(0, offset - clientPageSize) })),
+      ),
+    props.reviewRequestId === undefined &&
+      Shell.onHostingStatusChanged(({ status }) => Msg.HostingChanged({ status })),
+  ],
+  update: {
+    Review: ($, { requestId }) =>
+      $.model.busy || $.model.reviewId !== null || pendingRequest($.queries.access, requestId) === undefined
+        ? $.model
+        : $.evolve({ reviewId: requestId, error: "" }),
+    CloseReview: ($) => $.evolve({ reviewId: null, error: "" }),
+    Close: ($) => $.emit(Events.Closed()),
+    Import: ($) => $.emit(Events.Import()),
+    RefreshAccess: ($) => $.run(refreshAccess.make().pipe(Command.asNoop)),
+    ClientsPage: ($, { offset }) => ($.model.busy ? $.model : $.evolve({ clientOffset: offset })),
+    HostingChanged: ($, { status }) => {
+      const connection = status.remoteHost !== undefined ? emptyConnection : {};
+      const { confirmation, pairing, verifyingCodeId } = $.model;
+      const pairingCodeId = activeCode(status);
+
+      return $.evolve({
+        ...connection,
+        stopOptions: $.model.stopOptions && status.running && status.remoteHost === undefined,
+        pairing: pairing?.pairingCodeId === pairingCodeId ? pairing : null,
+        verifyingCodeId: verifyingCodeId === pairingCodeId ? verifyingCodeId : null,
+        confirmation: confirmation !== null && stillCurrent(confirmation, status) ? confirmation : null,
+      }).run(SyncHosting.make({ status }).pipe(Command.asNoop));
+    },
+    Setup: ($, { open }) => $.evolve({ ...emptyConnection, connecting: open, confirmation: null, error: "" }),
+    Code: ($, { value }) => $.evolve({ code: value, connectError: "" }),
+    Scan: ($, { file }) =>
+      $.model.busy || !$.model.connecting
+        ? $.model
+        : $.evolve({ busy: true, connectError: "", code: emptyConnection.code }).run(scan.make({ file })),
+    Scanned: ($, { code }) =>
+      $.model.connecting ? $.evolve({ busy: false, code, connectError: "" }) : $.evolve({ busy: false }),
+    Pair: ($) =>
+      $.model.busy
+        ? $.model
+        : $.evolve({ busy: true, error: "" }).run(
+            pair.make($.model.pairVaultIds.length === 0 ? {} : { vaultIds: $.model.pairVaultIds }),
+          ),
+    VerifyPair: ($, { details }) =>
+      $.evolve({ verifyingCodeId: details.pairingCodeId }).run(verifyPair.make(details)),
+    Pairing: ($, { details }) =>
+      $.evolve({
+        busy: false,
+        verifyingCodeId: null,
+        pairing: $.model.verifyingCodeId === details.pairingCodeId ? details : null,
+      }),
+    HideCode: ($, { pairingCodeId }) =>
+      $.model.pairing?.pairingCodeId === pairingCodeId ? $.evolve({ pairing: null }) : $.model,
+    VaultName: ($, { value }) => $.evolve({ vaultName: value }),
+    CreateVault: ($) => {
+      const name = Str.trim($.model.vaultName);
+
+      if ($.model.busy || name === "") {
+        return $.model;
+      }
+
+      return $.evolve({ busy: true }).run(
+        Shell.CreateVault.make({ name }).pipe(
+          Command.match({
+            onSuccess: () => Msg.VaultCreated(),
+            onFailure: (cause) =>
+              Msg.Failed({ reason: setupMessage(cause, "Couldn’t create this identity.") }),
+          }),
+        ),
+      );
+    },
+    VaultCreated: ($) =>
+      $.evolve({ busy: false, vaultName: "", error: "" }).run(notifySuccess("Identity created")),
+    BindContext: ($, { vaultId, contextId, instanceId }) =>
+      $.model.busy
+        ? $.model
+        : $.evolve({ busy: true }).run(
+            finish(
+              Shell.BindVaultContext.make({ vaultId, contextId, ...(instanceId && { instanceId }) }),
+              "Space added",
+            ),
+          ),
+    RestoreConflict: ($, { conflictId }) =>
+      $.model.busy
+        ? $.model
+        : $.evolve({ busy: true }).run(
+            finish(Shell.RestoreConflict.make({ conflictId }), "Conflict restored"),
+          ),
+    DismissConflict: ($, { conflictId }) =>
+      $.model.busy
+        ? $.model
+        : $.evolve({ busy: true }).run(
+            finish(Shell.DismissConflict.make({ conflictId }), "Conflict dismissed"),
+          ),
+    TogglePairVault: ($, { vaultId }) => {
+      const all = AsyncResult.isSuccess($.queries.vaults)
+        ? Array.map($.queries.vaults.value.vaults, (vault) => vault.vaultId)
+        : AsyncResult.isSuccess($.queries.hosting)
+          ? Array.map($.queries.hosting.value.vaults ?? [], (vault) => vault.vaultId)
+          : [];
+
+      return $.evolve({ pairVaultIds: toggleVaultSelection(all, $.model.pairVaultIds, vaultId) });
+    },
+    ToggleTokenVault: ($, { vaultId }) => {
+      const all = AsyncResult.isSuccess($.queries.vaults)
+        ? Array.map($.queries.vaults.value.vaults, (vault) => vault.vaultId)
+        : AsyncResult.isSuccess($.queries.hosting)
+          ? Array.map($.queries.hosting.value.vaults ?? [], (vault) => vault.vaultId)
+          : [];
+
+      return $.evolve({ tokenVaultIds: toggleVaultSelection(all, $.model.tokenVaultIds, vaultId) });
+    },
+    ShowConfirmation: ($, { confirmation, open }) => {
+      if (!open) {
+        return Equal.equals($.model.confirmation, confirmation) ? $.evolve({ confirmation: null }) : $.model;
+      }
+
+      const status = $.queries.hosting;
+
+      return !$.model.busy && AsyncResult.isSuccess(status) && stillCurrent(confirmation, status.value)
+        ? $.evolve({ confirmation, error: "" })
+        : $.model;
+    },
+    Confirm: ($, { confirmation }) => {
+      if ($.model.busy || !Equal.equals($.model.confirmation, confirmation)) {
+        return $.model;
+      }
+
+      const status = $.queries.hosting;
+
+      if (!AsyncResult.isSuccess(status) || !stillCurrent(confirmation, status.value)) {
+        return $.evolve({ confirmation: null });
+      }
+
+      return $.evolve({ busy: true }).run(checkConfirmation.make({ confirmation }));
+    },
+    CheckedConfirmation: ($, { confirmation, status }) => {
+      const { pairingRevision } = confirmation;
+
+      if (
+        pairingRevision === undefined ||
+        pairingRevision === "" ||
+        !Equal.equals($.model.confirmation, confirmation) ||
+        !stillCurrent(confirmation, status)
+      ) {
+        return $.evolve({ busy: false, confirmation: null }).run(
+          refreshHosting.make().pipe(Command.asNoop),
+          notify(pairingChanged, true),
+        );
+      }
+
+      const command = Match.value(confirmation).pipe(
+        Match.when({ action: "restore" }, () =>
+          finish(Shell.RestoreHosting.make({ pairingRevision }), "Sync restored"),
+        ),
+        Match.when({ action: "disconnect" }, () =>
+          finish(
+            Shell.DisconnectHost.make({ pairingRevision }),
+            "Disconnected. Local agent access is unchanged.",
+          ),
+        ),
+        Match.when({ action: "revoke" }, () =>
+          finish(
+            Shell.RevokeDevice.make({ deviceId: confirmation.target, pairingRevision }),
+            "Device access revoked",
+          ),
+        ),
+        Match.exhaustive,
+      );
+
+      return $.evolve({ busy: true, confirmation: null, pairing: null }).run(command);
+    },
+    Connect: ($) => {
+      if (
+        $.model.busy ||
+        !$.model.connecting ||
+        !AsyncResult.isSuccess($.queries.hosting) ||
+        $.queries.hosting.value.enabled ||
+        $.queries.hosting.value.running ||
+        $.queries.hosting.value.remoteHost !== undefined
+      ) {
+        return $.model;
+      }
+
+      const ticket = $.model.code.pipe(Redacted.value, readPairingTicket);
+
+      return ticket === undefined
+        ? $.evolve({ connectError: invalidTicket })
+        : $.evolve({ busy: true, connectError: "", code: emptyConnection.code, error: "" }).run(
+            connect.make({ code: Redacted.make(ticket) }),
+          );
+    },
+    Connected: ($) => $.evolve({ ...emptyConnection, busy: false }),
+    ConnectionFailed: ($, { reason }) => $.evolve({ busy: false, connectError: reason }),
+    Approve: ($, { requestId }) =>
+      $.model.busy ||
+      $.model.reviewId !== requestId ||
+      pendingRequest($.queries.access, requestId) === undefined
+        ? $.model
+        : $.evolve({ busy: true, clientOffset: 0 }).run(
+            finish(Shell.ApproveRequest.make({ requestId }), "Access approved"),
+          ),
+    Deny: ($, { requestId }) =>
+      $.model.busy ||
+      $.model.reviewId !== requestId ||
+      pendingRequest($.queries.access, requestId) === undefined
+        ? $.model
+        : $.evolve({ busy: true }).run(finish(Shell.DenyRequest.make({ requestId }), "Request denied")),
+    Revoke: ($, { clientId }) =>
+      $.evolve({ busy: true, issued: $.model.issued?.clientId === clientId ? null : $.model.issued }).run(
+        finish(Shell.RevokeClient.make({ clientId }), "Access revoked"),
+      ),
+    Name: ($, { value }) => $.evolve({ name: value }),
+    Generate: ($) => {
+      const name = Str.trim($.model.name);
+
+      if ($.model.busy || $.model.issued !== null || name === "") {
+        return $.model;
+      }
+
+      return $.evolve({ busy: true }).run(
+        Shell.CreateHeadlessToken.make(
+          $.model.tokenVaultIds.length === 0 ? { name } : { name, vaultIds: $.model.tokenVaultIds },
+        ).pipe(
+          Command.match({
+            onSuccess: ({ token, clientId }) => Msg.Created({ token: Redacted.make(token), clientId }),
+            onFailure: () =>
+              Msg.Failed({
+                reason: "Couldn’t create a token. Check the approved clients before trying again.",
+              }),
+          }),
+        ),
+      );
+    },
+    Created: ($, { token, clientId }) =>
+      $.evolve({
+        issued: { token, clientId },
+        clientOffset: 0,
+        name: "",
+        busy: false,
+        error: "",
+      }),
+    Forget: ($) => $.evolve({ issued: null, error: "" }),
+    Copy: ($) =>
+      $.model.issued === null ? $.model : $.run(copy.make({ value: $.model.issued.token, kind: "Token" })),
+    CopySetup: ($, { kind, value }) => $.run(copy.make({ value: Redacted.make(value), kind })),
+    Expand: ($, { row, open }) => $.evolve({ setup: { ...$.model.setup, [row]: open } }),
+    CopyDeviceId: ($, { id }) => $.run(copy.make({ value: Redacted.make(id), kind: "Device ID" })),
+    CopyPair: ($) =>
+      $.model.pairing === null
+        ? $.model
+        : $.run(copy.make({ value: $.model.pairing.code, kind: "Pairing code" })),
+    Copied: ($, { kind }) =>
+      kind !== "Device ID"
+        ? $.evolve({ setup: { ...$.model.setup, copied: kind, manual: null } }).run(clearCopyFeedback.make())
+        : $.run(notifySuccess(kind + " copied")),
+    ClearCopyFeedback: ($) => $.evolve({ setup: { ...$.model.setup, copied: null } }),
+    CopyFailed: ($, { kind, reason }) => {
+      const manual = S.is(SetupCopy)(kind) ? kind : null;
+
+      return $.evolve({ setup: { ...$.model.setup, copied: null, manual } }).run(notify(reason, true));
+    },
+    StopOptions: ($, { open }) => $.evolve({ stopOptions: open }),
+    Enable: ($, { enabled }) =>
+      $.evolve({ busy: true, stopOptions: false }).run(
+        finish(Shell.SetHostingEnabled.make({ enabled }), enabled ? "Sync turned on" : "Sync turned off"),
+      ),
+    Stop: ($) =>
+      $.evolve({ busy: true, stopOptions: false }).run(finish(Shell.StopHosting.make({}), "Sync paused")),
+    Directory: ($, { value }) => $.evolve({ dir: value }),
+    Apply: ($) =>
+      $.evolve({ busy: true }).run(
+        finish(Shell.SetUiOverride.make({ dir: Str.trim($.model.dir) }), "UI override saved"),
+      ),
+    Recover: ($) =>
+      $.evolve({ busy: true, dir: "" }).run(finish(Shell.ResetToStockUi.make({}), "Stock UI restored")),
+    Finished: ($, { notice }) =>
+      $.props.reviewRequestId !== undefined
+        ? $.emit(Events.Closed())
+        : $.evolve({ busy: false, reviewId: null, error: "" }).run(notifySuccess(notice)),
+    Failed: ($, { reason }) => {
+      const refresh = refreshAccess.make().pipe(Command.asNoop);
+
+      return $.model.reviewId === null
+        ? $.evolve({ busy: false, verifyingCodeId: null, confirmation: null }).run(
+            refresh,
+            notify(reason, true),
+          )
+        : $.evolve({ busy: false, error: reason }).run(refresh);
+    },
+  },
+  view: (h, m) => {
+    const {
+      access,
+      conflicts: conflictsQuery,
+      hosting: host,
+      spaces: spacesQuery,
+      ui,
+      vaults: vaultsQuery,
+    } = h.queries;
+
+    const review = h.props.reviewRequestId;
+
+    if (review !== undefined) {
+      return reviewPrompt(h, review, access, m, true);
+    }
+
+    const status = AsyncResult.isSuccess(host) ? host.value : undefined;
+    const clients = AsyncResult.isSuccess(access) ? access.value : undefined;
+    const vaults = AsyncResult.isSuccess(vaultsQuery) ? vaultsQuery.value.vaults : (status?.vaults ?? []);
+    const vaultsAvailable = AsyncResult.isSuccess(vaultsQuery) || status?.vaults !== undefined;
+    const bindings = AsyncResult.isSuccess(vaultsQuery) ? vaultsQuery.value.bindings : undefined;
+
+    const spaces =
+      h.props.previewSpaces ?? (AsyncResult.isSuccess(spacesQuery) ? spacesQuery.value.spaces : []);
+
+    const conflicts = AsyncResult.isSuccess(conflictsQuery) ? conflictsQuery.value.conflicts : [];
+    const ready = status?.transportReady === true && status.localBackendRunning !== false;
+    const unavailable = host.waiting ? "Checking local MCP server…" : "Local MCP server unavailable";
+
+    const sync = h.section
+      .key("sync")
+      .class("sync-section")
+      .children(
+        status === undefined
+          ? [h.h3(icon(h, "sync"), "Sync"), h.small(host.waiting ? "Checking sync…" : "Sync unavailable")]
+          : hosting(h, status, m, vaults),
+        conflictsSection(h, conflicts, m.busy),
+      );
+
+    const identityList = vaultsAvailable && identities(h, vaults, spaces, m.busy, m.vaultName, bindings);
+
+    const cli = setupRow(h, m.setup, "cli", "Use Squishy from your terminal.", [
+      status === undefined ? h.small(unavailable) : commandLine(h, status, m.setup),
+    ]);
+
+    const clientList = clients === undefined ? [] : agents(h, clients, m.busy);
+
+    const accessRow = setupRow(
+      h,
+      m.setup,
+      "access",
+      clients === undefined
+        ? access.waiting
+          ? "Loading clients…"
+          : "Agent access unavailable"
+        : accessSummary(clients),
+      [
+        ...clientList,
+        (m.issued !== null || clients !== undefined) &&
+          tokenForm(h, m.setup, m.issued, m.name, vaults, m.tokenVaultIds, m.busy),
+      ],
+    );
+
+    const connect = h.section
+      .key("agents")
+      .class("setup-group")
+      .children(
+        h.div.class("settings-row").children(
+          h.h3(spaceSymbol(h, "lucide:bot"), "Agents & MCP"),
+          h.small
+            .class("setup-status", ready && "ready")
+            .attr("role", "status")
+            .children(
+              ready
+                ? "Local MCP ready"
+                : status === undefined
+                  ? unavailable
+                  : "Waiting for the local browser service…",
+            ),
+        ),
+        h.small("Only approve agents you trust. They can control tabs and use signed-in accounts."),
+        ...agentSetup(h, m.setup, status?.mcpPort),
+        accessRow,
+        cli,
+      );
+
+    const page = h.div
+      .class("settings-page")
+      .attr("aria-label", "Squishy Settings")
+      .children(
+        h.div.class("settings-content").children(
+          h.header
+            .class("settings-row")
+            .children(
+              h.h2.children(h.img.attr("src", "/mark.svg").attr("alt", ""), "Squishy Settings"),
+              h.button
+                .class("icon")
+                .attr("aria-label", "Close Settings")
+                .on("click", Msg.Close())
+                .children(icon(h, "close")),
+            ),
+          h.div.class("settings-body").children(
+            !Shell.isNativeShell() && h.small("Browser preview · Changes here are simulated."),
+            status?.cookieEncryptionAvailable === false &&
+              h.small
+                .class("settings-feedback")
+                .attr("role", "alert")
+                .children(
+                  "Squishy can’t encrypt cookies. You may lose sign-ins on restart. Reopen Squishy from a signed-in desktop with access to the system key store.",
+                ),
+            clients !== undefined &&
+              clients.pending.length > 0 &&
+              h.section.key("pending").children(
+                h.h3(icon(h, "lock"), "Agent Access"),
+                h.p(warning),
+                Array.map(clients.pending, (request) => requestRow(h, request, m.busy, false)),
+              ),
+            h.props.syncFirst === true ? [sync, identityList, connect] : [connect, sync, identityList],
+            h.props.canImport === true &&
+              h.section
+                .key("import")
+                .children(
+                  h.h3(icon(h, "bookmark"), "Import from another browser"),
+                  h.div
+                    .class("settings-row")
+                    .children(
+                      h.small(
+                        "Bring over bookmarks, cookies, history, tabs and extensions from a browser on this device.",
+                      ),
+                      h.button.on("click", Msg.Import()).children("Choose browser"),
+                    ),
+                ),
+            customization(h, ui, m.dir, m.busy),
+          ),
+        ),
+      );
+
+    return h.div
+      .style({ display: "contents" })
+      .children(
+        page,
+        h.div.class("shell-notices").children(notices(h)),
+        m.reviewId !== null && reviewPrompt(h, m.reviewId, access, m, false),
+      );
+  },
+});
+
+export const SettingsPage = Settings.pipe(
+  Component.provide(SyncHosting.layer),
+  Component.provide(Layer.fresh(noticeLayer)),
+);

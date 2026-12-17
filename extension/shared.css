@@ -1,0 +1,471 @@
+:root {
+  color-scheme: light dark;
+  --base: #fff;
+  --page: #f7f8fa;
+  --fg: #1b1c24;
+  --sub: #5b5d6a;
+  --dim: #686b78;
+  --line: #1718251c;
+  --hover: #1718250a;
+  --chip: #1718250f;
+  --act: #6545c6;
+  --toggle: #7c66dc;
+  --btnink: #fff;
+  --green: #117961;
+  --danger: #b23535;
+  --picked: #eee9ff;
+  --picked-ink: #5734b8;
+  --picked-line: #d8cfff;
+  background: var(--base);
+  color: var(--fg);
+  font:
+    13px/1.45 system-ui,
+    sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --base: #222327;
+    --page: #18191d;
+    --fg: #efeff4;
+    --sub: #bdbdc9;
+    --dim: #aaaab7;
+    --line: #ffffff19;
+    --hover: #ffffff0d;
+    --chip: #ffffff11;
+    --act: #b5a1ff;
+    --toggle: #9275ef;
+    --btnink: #211939;
+    --green: #75dab9;
+    --danger: #ffaaa6;
+    --picked: #403652;
+    --picked-ink: #d8ccff;
+    --picked-line: #655185;
+  }
+}
+* {
+  box-sizing: border-box;
+}
+[hidden],
+.symbols {
+  display: none !important;
+}
+body,
+h1,
+h2,
+h3,
+p,
+pre,
+ol {
+  margin: 0;
+}
+button,
+select {
+  cursor: pointer;
+  font: inherit;
+  color: inherit;
+}
+button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  appearance: none;
+  border: 0;
+  padding: 0;
+  background: none;
+}
+button:disabled {
+  opacity: 0.52;
+  cursor: default;
+}
+:focus-visible,
+:is(#choices, #shareList) label:has(:focus-visible) {
+  outline: 2px solid var(--act);
+  outline-offset: 2px;
+}
+.icon,
+.ic {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.75;
+}
+code {
+  font:
+    12px/1.5 ui-monospace,
+    "SFMono-Regular",
+    Consolas,
+    monospace;
+}
+.primary,
+.cta,
+.alt,
+#decline {
+  border-radius: 8px;
+  padding: 0 12px;
+  min-height: 38px;
+  font-size: 13px;
+  font-weight: 620;
+  color: var(--btnink);
+  background: var(--act);
+}
+.alt,
+#decline {
+  color: var(--fg);
+  background: var(--chip);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+:is(.primary, .cta):hover:not(:disabled) {
+  background: color-mix(in srgb, var(--act) 90%, var(--fg));
+}
+:is(.alt, #decline):hover:not(:disabled) {
+  background: color-mix(in srgb, var(--fg) 12%, transparent);
+}
+#consent p {
+  color: var(--sub);
+  line-height: 1.46;
+  margin-top: 7px;
+}
+#disclosure strong {
+  color: var(--fg);
+  font-weight: 620;
+}
+#connection summary {
+  cursor: pointer;
+  color: var(--sub);
+  font-size: 12px;
+  line-height: 24px;
+  width: fit-content;
+}
+#syncOptions label {
+  display: block;
+  margin-top: 10px;
+}
+#syncOptions label {
+  font-size: 12px;
+}
+#syncOptions label:last-child {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+#syncOptions input {
+  margin: 0;
+  accent-color: var(--act);
+}
+#syncOptions textarea {
+  display: block;
+  height: auto;
+  resize: vertical;
+  padding: 6px 9px;
+  margin-top: 4px;
+}
+#privacy {
+  display: inline-block;
+  color: var(--dim);
+  margin-top: 10px;
+  font-size: 12px;
+  text-decoration: none;
+}
+#privacy:hover {
+  text-decoration: underline;
+}
+#setupForm {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  margin-top: 14px;
+  gap: 12px;
+}
+#checkCompanion {
+  position: absolute;
+  top: -3px;
+  right: 0;
+}
+#tokenField {
+  font-size: 12px;
+  background: var(--page);
+  border-radius: 10px;
+  padding: 9px 12px;
+  margin-bottom: 8px;
+}
+#tokenField .copyRow {
+  padding: 0;
+  background: transparent;
+  margin: 4px 0 8px;
+}
+legend {
+  font-size: 13px;
+  font-weight: 630;
+}
+#checkCompanion {
+  font-size: 12px;
+  font-weight: 550;
+  padding: 3px 0;
+  min-height: 24px;
+  color: var(--act);
+}
+#checkDetail {
+  color: var(--green);
+}
+#checkCompanion:hover,
+#consent summary:hover {
+  color: var(--fg);
+}
+#checkDetail:not(:empty),
+#createHint {
+  display: block;
+  font-size: 12px;
+  margin-top: 6px;
+}
+#createHint {
+  color: var(--sub);
+}
+#daemonToken,
+#newIdentity,
+.join input,
+.field {
+  width: 100%;
+  min-width: 0;
+  height: 38px;
+  border: 1px solid var(--line);
+  background: var(--hover);
+  color: var(--fg);
+  border-radius: 8px;
+  padding: 0 11px;
+  font: inherit;
+  font-size: 13px;
+}
+::placeholder {
+  color: var(--dim);
+}
+#newIdentity {
+  margin-top: 9px;
+}
+fieldset {
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  border: 0;
+}
+legend {
+  padding: 0 0 8px;
+}
+#shareVaults {
+  margin-top: 12px;
+}
+#shareVaults legend {
+  color: var(--sub);
+  font-size: 12px;
+  font-weight: 500;
+}
+#choices,
+#shareList {
+  display: flex;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+:is(#choices, #shareList) label {
+  border: 1px solid var(--line);
+  border-radius: 99px;
+  padding: 4px 11px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  position: relative;
+  max-width: 100%;
+  min-height: 29px;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 580;
+}
+:is(#choices, #shareList) label:hover {
+  background: var(--hover);
+}
+:is(#choices, #shareList) label:has(:checked),
+#identity {
+  border-color: var(--picked-line);
+  background: var(--picked);
+  color: var(--picked-ink);
+}
+:is(#choices, #shareList) span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:is(#choices, #shareList) input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+#shareList label::before,
+#choices label:has(#newChoice:not(:checked))::before {
+  content: "+";
+  font: 16px/1 system-ui;
+}
+:is(#choices, #shareList) label:has(input:checked)::before {
+  content: "";
+  width: 10px;
+  height: 5px;
+  flex: none;
+  border: solid currentColor;
+  border-width: 0 0 1.6px 1.6px;
+  transform: translateY(-1px) rotate(-45deg);
+}
+.consentActions,
+.pairActions {
+  display: grid;
+  gap: 9px;
+}
+.consentActions {
+  grid-template-columns: 1fr 1fr;
+  margin-top: 3px;
+}
+.pairActions {
+  margin-top: 15px;
+}
+.switch {
+  flex: none;
+  width: 36px;
+  height: 22px;
+  padding: 3px;
+  border-radius: 22px;
+  background: color-mix(in srgb, var(--fg) 28%, transparent);
+}
+.switch::before {
+  content: "";
+  display: block;
+  width: 16px;
+  height: 16px;
+  background: white;
+  box-shadow: 0 1px 3px #18132b40;
+  border-radius: 50%;
+}
+[aria-checked="true"] .switch {
+  background: var(--toggle);
+}
+[aria-checked="true"] .switch::before {
+  transform: translateX(14px);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .switch::before {
+    transition: transform 0.15s;
+  }
+}
+
+.mochi {
+  background: url("icons/mochi.svg") center / contain no-repeat;
+}
+
+.visuallyHidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.copyRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 10px 8px 10px 14px;
+  border-radius: 10px;
+  background: var(--page);
+  overflow-wrap: anywhere;
+}
+.copyRow > :first-child {
+  min-width: 0;
+}
+.copy {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  color: var(--act);
+  border-radius: 8px;
+}
+.copy:hover:not(:disabled) {
+  background: var(--chip);
+}
+.copy.copied {
+  color: var(--green);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .copy.copied .icon {
+    animation: confirmCopy 240ms ease-out;
+  }
+}
+@keyframes confirmCopy {
+  from { transform: scale(.55); opacity: .4; }
+  65% { transform: scale(1.18); }
+}
+.target {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 14px 0 12px;
+}
+.target label {
+  flex: 1 1 120px;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 4px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  cursor: pointer;
+  font-weight: 550;
+}
+.target input {
+  margin: 0;
+  accent-color: var(--act);
+}
+.target label:has(:checked) {
+  background: var(--picked);
+  border-color: var(--picked-line);
+  color: var(--picked-ink);
+}
+#agentHelp summary {
+  cursor: pointer;
+  color: var(--act);
+  font-weight: 550;
+}
+#agentHelp .copyRow {
+  font-size: 12px;
+  color: var(--sub);
+  margin-top: 6px;
+}
+#format {
+  max-width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 6px 8px;
+  font-weight: 550;
+  background: var(--page);
+}
+#installJoin {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  color: var(--picked-ink);
+}
+#ticketShares {
+  font-weight: 600;
+}
+#ticket:not([hidden]) {
+  display: block;
+  margin-top: 8px;
+}

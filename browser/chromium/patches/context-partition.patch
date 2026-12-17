@@ -1,0 +1,2171 @@
+Executor Browser: contexts as StoragePartitions of one profile.
+
+A context is an identity (personal, work, an agent's) named by an opaque
+lowercase UUID v4 `contextId`; its label lives outside the browser. It maps to
+StoragePartitionConfig::Create(profile, "executor-context", contextId,
+/*in_memory=*/false), which isolates cookies, localStorage, IndexedDB, Cache
+Storage, service workers and the HTTP cache inside one profile and one
+window. A tab is pinned with SiteInstance::CreateForFixedStoragePartition();
+content already keeps fixed partitions across navigations, BrowsingInstance
+swaps, child and fenced frames and workers. This patch covers the gaps:
+blank tabs (a fixed-partition SiteInstance for about:blank or an empty URL
+is left without a site, and content then reported and navigated it in the
+default partition), noopener popups, links opened in new tabs, service worker
+openWindow(), prerender, legacy tab discard, session restore and Recently
+Closed, storage partition GC and session cookie persistence.
+
+Executor CDP domain ("contexts" feature, protocol 1.4):
+  createTab {contextId, newWindow}, Tab.contextId, TabWindow.defaultContextId,
+  setWindowContext (a window's default context: Helium-style windows; many
+  contexts in one window: Arc-style spaces), get/set/deleteContextCookies and
+  contextFetch (browser-process requests through the context's partition,
+  forbidden headers refused, Set-Cookie never returned, Authorization dropped
+  on cross-origin redirects).
+
+Plan, risks and verification: executor/design/context-partitions.md.
+
+diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -952,6 +952,7 @@ source_set("core") {
+     "//chrome/browser/digital_credentials",
+     "//chrome/browser/dom_distiller",
+     "//chrome/browser/enterprise/platform_auth:features",
++    "//chrome/browser/executor:context_partition",
+     "//chrome/browser/external_protocol",
+     "//chrome/browser/favicon",
+     "//chrome/browser/fcm",
+diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -97,6 +97,7 @@
+ #include "chrome/browser/enterprise/net/proxy_error_utils.h"
+ #include "chrome/browser/enterprise/reporting/legacy_tech/legacy_tech_service.h"
+ #include "chrome/browser/enterprise/util/managed_browser_utils.h"
++#include "chrome/browser/executor/context_partition.h"
+ #include "chrome/browser/external_protocol/external_protocol_handler.h"
+ #include "chrome/browser/favicon/favicon_utils.h"
+ #include "chrome/browser/font_family_cache.h"
+@@ -5613,6 +5614,11 @@ void ChromeContentBrowserClient::OpenURL(
+   NavigateParams nav_params(Profile::FromBrowserContext(browser_context),
+                             params.url, params.transition);
+   nav_params.FillNavigateParamsFromOpenURLParams(params);
++  // Executor Browser: clients.openWindow() from a service worker of a
++  // context opens the window in that context's StoragePartition, where the
++  // worker can then find it as a client (context-partition.patch).
++  nav_params.executor_context_id =
++      executor::GetContextIdForSiteInstance(site_instance);
+ 
+   Navigate(&nav_params);
+   std::move(callback).Run(nav_params.navigated_or_inserted_contents);
+diff --git a/chrome/browser/devtools/executor_protocol.pdl b/chrome/browser/devtools/executor_protocol.pdl
+--- a/chrome/browser/devtools/executor_protocol.pdl
++++ b/chrome/browser/devtools/executor_protocol.pdl
+@@ -264,6 +264,9 @@ experimental domain Executor
+       boolean loading
+       optional AgentTabInfo agent
+       optional PermissionRequest permissionRequest
++      # "contexts": the context (lowercase UUID v4) whose StoragePartition the
++      # tab is pinned to. Absent: the profile's default partition.
++      optional string contextId
+ 
+   type TabGroup extends object
+     properties
+@@ -282,6 +285,9 @@ experimental domain Executor
+       boolean verticalTabs
+       array of Tab tabs
+       array of TabGroup groups
++      # "contexts": the window's default context (setWindowContext), which new
++      # web tabs without a context of their own take.
++      optional string defaultContextId
+ 
+   # ======================= M2 profiles and sessions =======================
+   type Profile extends object
+@@ -295,6 +301,48 @@ experimental domain Executor
+       optional Browser.BrowserContextID browserContextId
+       integer windowCount
+ 
++  # ======================= contexts ("contexts") =======================
++  # A cookie of a context's StoragePartition (net::CanonicalCookie).
++  type ContextCookie extends object
++    properties
++      string name
++      string value
++      # As stored: a leading '.' for a domain cookie, the host otherwise.
++      string domain
++      string path
++      # Seconds since the epoch; -1 for a session cookie.
++      number expires
++      boolean httpOnly
++      boolean secure
++      # Strict, Lax, None or Unspecified.
++      string sameSite
++      # A CHIPS cookie. Partitioned cookies are listed, never written.
++      boolean partitioned
++
++  # A cookie to write into a context's StoragePartition.
++  type ContextCookieParam extends object
++    properties
++      string name
++      string value
++      # The cookie's source URL (http or https). Without domain, a host-only
++      # cookie for its host.
++      optional string url
++      # A leading '.' makes a domain cookie; without one, the domain only names
++      # the host when url is absent.
++      optional string domain
++      optional string path
++      optional boolean secure
++      optional boolean httpOnly
++      # Strict, Lax or None. Absent: unspecified.
++      optional string sameSite
++      # Seconds since the epoch. Absent or -1: a session cookie.
++      optional number expires
++
++  type ContextHeader extends object
++    properties
++      string name
++      string value
++
+   type SessionStatus extends string
+     enum
+       working
+@@ -566,12 +614,91 @@ experimental domain Executor
+       optional string url
+       optional WindowId windowId
+       optional boolean muted
++      # "contexts": pin the tab to this context's StoragePartition (a
++      # lowercase UUID v4). Only web URLs (http, https, about:blank, data,
++      # blob). Absent: the window's default context (windowId given), else the
++      # profile's default partition.
++      optional string contextId
++      # "contexts": open the tab in a new window of the profile (shown
++      # inactive) instead of an existing one. With contextId, the new window's
++      # default context is contextId. Not with windowId.
++      optional boolean newWindow
+     returns
+       Target.TargetID targetId
+       Target.TargetID tabTargetId
+       WindowId windowId
+       Browser.BrowserContextID browserContextId
+ 
++  # "contexts". Sets (contextId) or clears (absent) the default context of a
++  # normal window: new web tabs in it without a context of their own (no
++  # opener, no source page, no explicit contextId) are pinned to it.
++  command setWindowContext
++    parameters
++      WindowId windowId
++      optional string contextId
++
++  # "contexts". Contexts are StoragePartitions of a profile: profileDir names
++  # a loaded one; absent, the last used profile. Partitions are created
++  # lazily, so a context needs no open tab.
++
++  # "contexts". Async. Every cookie of the context's StoragePartition,
++  # HttpOnly included, or only those a request to one of `urls` would send
++  # (domain, path and Secure match; SameSite is not applied).
++  command getContextCookies
++    parameters
++      string contextId
++      optional array of string urls
++      optional string profileDir
++    returns
++      array of ContextCookie cookies
++
++  # "contexts". Async. Writes every cookie or fails on the first invalid one
++  # before writing any. HttpOnly and SameSite cookies may be set.
++  command setContextCookies
++    parameters
++      string contextId
++      array of ContextCookieParam cookies
++      optional string profileDir
++
++  # "contexts". Async. Deletes the cookies named `name` with exactly this
++  # domain (as getContextCookies reports it) and, if given, path.
++  command deleteContextCookies
++    parameters
++      string contextId
++      string name
++      string domain
++      optional string path
++      optional string profileDir
++    returns
++      integer deleted
++
++  # "contexts". Async. One HTTP(S) request from the browser process through
++  # the context's StoragePartition: its cookie store (cookies sent per
++  # SameSite as for a top-level same-site request; Set-Cookie stored), HTTP
++  # cache and TLS state. No tab, no DevTools, no CORS. Redirects are followed
++  # (at most 20); Authorization is dropped on a cross-origin one. The browser
++  # sets Cookie, Host and the Sec-* headers: a request naming them, or
++  # Cookie2, Proxy-* or User-Agent, fails. Set-Cookie and Set-Cookie2 are
++  # never in the returned headers. The body is capped at 16 MiB, the request
++  # at 60 s.
++  command contextFetch
++    parameters
++      string contextId
++      string url
++      # GET when absent.
++      optional string method
++      optional array of ContextHeader headers
++      # Base64 request body. Not with GET or HEAD.
++      optional binary body
++      optional string profileDir
++    returns
++      integer status
++      # The URL after redirects.
++      string url
++      array of ContextHeader headers
++      # Base64 response body.
++      binary body
++
+   # M2. Membership for existing tabs (borrow = kind borrowed; popup join =
+   # opened).
+   command addSessionTab
+diff --git a/chrome/browser/devtools/inspector_protocol_config.json b/chrome/browser/devtools/inspector_protocol_config.json
+--- a/chrome/browser/devtools/inspector_protocol_config.json
++++ b/chrome/browser/devtools/inspector_protocol_config.json
+@@ -72,7 +72,7 @@
+             },
+             {
+                 "domain": "Executor",
+-                "async": [ "screenshot", "click", "dispatchMouseEvent", "pressKeys", "insertText", "runCommand", "loadProfile", "createTab", "setNativeControlValue", "answerFileDialog", "loadUnpackedExtension", "reloadExtension" ]
++                "async": [ "screenshot", "click", "dispatchMouseEvent", "pressKeys", "insertText", "runCommand", "loadProfile", "createTab", "setNativeControlValue", "answerFileDialog", "loadUnpackedExtension", "reloadExtension", "getContextCookies", "setContextCookies", "deleteContextCookies", "contextFetch" ]
+             }
+         ]
+     },
+diff --git a/chrome/browser/executor/BUILD.gn b/chrome/browser/executor/BUILD.gn
+--- a/chrome/browser/executor/BUILD.gn
++++ b/chrome/browser/executor/BUILD.gn
+@@ -43,6 +43,21 @@ source_set("agent_registry") {
+   ]
+ }
+ 
++# Contexts (contextId identities) as StoragePartitions of one profile
++# (context-partition.patch). A leaf: navigation, session restore, discard,
++# network context and storage GC code depend on it.
++source_set("context_partition") {
++  sources = [
++    "context_partition.cc",
++    "context_partition.h",
++  ]
++  public_deps = [
++    "//base",
++    "//content/public/browser",
++  ]
++  deps = [ "//url" ]
++}
++
+ # Web-page context menus kept open with nothing drawn while their page is off
+ # screen (native-surfaces.patch). Registered by //chrome/browser/ui/cocoa and
+ # read by //chrome/browser/ui/views/executor. Leaf: //base only.
+diff --git a/chrome/browser/executor/context_partition.cc b/chrome/browser/executor/context_partition.cc
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/executor/context_partition.cc
+@@ -0,0 +1,141 @@
++// Copyright 2026 The Executor Browser Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/executor/context_partition.h"
++
++#include <map>
++#include <utility>
++
++#include "base/check.h"
++#include "base/files/file_path.h"
++#include "base/no_destructor.h"
++#include "base/uuid.h"
++#include "content/public/browser/browser_context.h"
++#include "content/public/browser/browser_thread.h"
++#include "content/public/browser/security_principal.h"
++#include "content/public/browser/site_instance.h"
++#include "content/public/browser/storage_partition.h"
++#include "content/public/browser/web_contents.h"
++#include "url/gurl.h"
++#include "url/url_constants.h"
++
++namespace executor {
++
++namespace {
++
++std::map<int, std::string>& WindowDefaults() {
++  static base::NoDestructor<std::map<int, std::string>> defaults;
++  return *defaults;
++}
++
++}  // namespace
++
++bool IsValidContextId(std::string_view context_id) {
++  const base::Uuid uuid = base::Uuid::ParseLowercase(context_id);
++  if (!uuid.is_valid() || uuid.AsLowercaseString() != context_id) {
++    return false;
++  }
++  // ParseLowercase() checks the shape only. A context id is a v4 UUID
++  // (version nibble 4, RFC 4122 variant 10xx), as the vault mints them.
++  const char variant = context_id[19];
++  return context_id[14] == '4' &&
++         (variant == '8' || variant == '9' || variant == 'a' ||
++          variant == 'b');
++}
++
++content::StoragePartitionConfig ContextPartitionConfig(
++    content::BrowserContext* browser_context,
++    std::string_view context_id) {
++  CHECK(browser_context);
++  CHECK(IsValidContextId(context_id));
++  return content::StoragePartitionConfig::Create(
++      browser_context, kContextPartitionDomain, context_id,
++      /*in_memory=*/false);
++}
++
++content::StoragePartition* GetContextStoragePartition(
++    content::BrowserContext* browser_context,
++    std::string_view context_id) {
++  return browser_context->GetStoragePartition(
++      ContextPartitionConfig(browser_context, context_id));
++}
++
++std::optional<std::string> GetContextIdForConfig(
++    const content::StoragePartitionConfig& config) {
++  if (config.partition_domain() != kContextPartitionDomain ||
++      !IsValidContextId(config.partition_name())) {
++    return std::nullopt;
++  }
++  return config.partition_name();
++}
++
++std::optional<std::string> GetContextIdForSiteInstance(
++    content::SiteInstance* site_instance) {
++  if (!site_instance) {
++    return std::nullopt;
++  }
++  return GetContextIdForConfig(
++      site_instance->GetSecurityPrincipal().GetStoragePartitionConfig());
++}
++
++std::optional<std::string> GetContextIdForWebContents(
++    content::WebContents* contents) {
++  if (!contents) {
++    return std::nullopt;
++  }
++  return GetContextIdForSiteInstance(contents->GetSiteInstance());
++}
++
++scoped_refptr<content::SiteInstance> CreateSiteInstanceForContext(
++    content::BrowserContext* browser_context,
++    std::string_view context_id,
++    const GURL& url) {
++  return content::SiteInstance::CreateForFixedStoragePartition(
++      browser_context, url, ContextPartitionConfig(browser_context, context_id));
++}
++
++bool InheritsContextForUrl(const GURL& url) {
++  return url.SchemeIsHTTPOrHTTPS() || url.IsAboutBlank() ||
++         url.SchemeIs(url::kDataScheme) || url.SchemeIsBlob();
++}
++
++void SetWindowDefaultContextId(int window_id,
++                               std::optional<std::string> context_id) {
++  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
++  if (!context_id) {
++    WindowDefaults().erase(window_id);
++    return;
++  }
++  CHECK(IsValidContextId(*context_id));
++  WindowDefaults().insert_or_assign(window_id, std::move(*context_id));
++}
++
++std::optional<std::string> GetWindowDefaultContextId(int window_id) {
++  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
++  auto it = WindowDefaults().find(window_id);
++  if (it == WindowDefaults().end()) {
++    return std::nullopt;
++  }
++  return it->second;
++}
++
++void RetainWindowDefaultContextIds(base::FunctionRef<bool(int)> is_live) {
++  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
++  std::erase_if(WindowDefaults(),
++                [&is_live](const auto& entry) { return !is_live(entry.first); });
++}
++
++base::FilePath ContextPartitionsRelativeDir() {
++  return base::FilePath(FILE_PATH_LITERAL("Storage"))
++      .Append(FILE_PATH_LITERAL("ext"))
++      .AppendASCII(kContextPartitionDomain);
++}
++
++bool IsContextPartitionRelativePath(
++    const base::FilePath& relative_partition_path) {
++  return !relative_partition_path.empty() &&
++         relative_partition_path.DirName() == ContextPartitionsRelativeDir();
++}
++
++}  // namespace executor
+diff --git a/chrome/browser/executor/context_partition.h b/chrome/browser/executor/context_partition.h
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/executor/context_partition.h
+@@ -0,0 +1,127 @@
++// Copyright 2026 The Executor Browser Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_EXECUTOR_CONTEXT_PARTITION_H_
++#define CHROME_BROWSER_EXECUTOR_CONTEXT_PARTITION_H_
++
++#include <optional>
++#include <string>
++#include <string_view>
++
++#include "base/functional/function_ref.h"
++#include "base/memory/scoped_refptr.h"
++#include "content/public/browser/storage_partition_config.h"
++
++class GURL;
++
++namespace base {
++class FilePath;
++}  // namespace base
++
++namespace content {
++class BrowserContext;
++class SiteInstance;
++class StoragePartition;
++class WebContents;
++}  // namespace content
++
++namespace executor {
++
++// Executor Browser: one identity ("context", an opaque lowercase UUID v4
++// `contextId`; labels such as "personal" or "work" live outside the browser)
++// is one persistent StoragePartition of the profile, not one profile. Its
++// cookies, localStorage, IndexedDB, Cache Storage, service workers and HTTP
++// cache live in
++//
++//   <profile>/Storage/ext/executor-context/<hex(sha256(contextId))[0:12]>/
++//
++// (content/browser/storage_partition_impl_map.cc GetStoragePartitionPath()).
++// A tab is pinned to its context with a fixed-storage-partition SiteInstance
++// (content::SiteInstance::CreateForFixedStoragePartition()): every later
++// navigation, BrowsingInstance swap, subframe, fenced frame, worker and opener
++// popup of that tab stays in the partition (context-partition.patch). Many
++// contexts share one window (spaces); a window may also carry a default
++// context that new web tabs in it take (a window per identity).
++
++// The StoragePartitionConfig domain of every context. It has a '-', so it can
++// never be an extension id ([a-p]{32}) directory under Storage/ext/. content
++// only CHECKs that a domain is non-empty (storage_partition_config.cc
++// Create()).
++inline constexpr char kContextPartitionDomain[] = "executor-context";
++
++// Session restore / Recently Closed tab extra data key holding the contextId.
++inline constexpr char kContextIdSessionKey[] = "executor_context_id";
++
++// True for a canonical lowercase UUID v4 (base::Uuid::ParseLowercase(), then
++// version nibble 4 and an RFC 4122 variant). Nothing else is ever a partition
++// name: names are hashed into a directory, so an unchecked name would mint a
++// new, empty identity silently.
++bool IsValidContextId(std::string_view context_id);
++
++// The persistent partition of `context_id`. CHECKs IsValidContextId(). For an
++// off-the-record `browser_context` content forces in_memory=true.
++content::StoragePartitionConfig ContextPartitionConfig(
++    content::BrowserContext* browser_context,
++    std::string_view context_id);
++
++// The partition of `context_id` in `browser_context`, created (lazily, on
++// disk) if it was not loaded. CHECKs IsValidContextId().
++content::StoragePartition* GetContextStoragePartition(
++    content::BrowserContext* browser_context,
++    std::string_view context_id);
++
++// The contextId of a partition config, if it is a context partition.
++std::optional<std::string> GetContextIdForConfig(
++    const content::StoragePartitionConfig& config);
++
++// The contextId of the partition `site_instance` (may be null) lives in.
++std::optional<std::string> GetContextIdForSiteInstance(
++    content::SiteInstance* site_instance);
++
++// The contextId of `contents` (may be null): its main frame's SiteInstance.
++std::optional<std::string> GetContextIdForWebContents(
++    content::WebContents* contents);
++
++// A new SiteInstance, in a new BrowsingInstance, pinned to the partition of
++// `context_id`. `url` only seeds the initial site; it may be empty.
++scoped_refptr<content::SiteInstance> CreateSiteInstanceForContext(
++    content::BrowserContext* browser_context,
++    std::string_view context_id,
++    const GURL& url);
++
++// Whether a tab opened from a context page to `url` inherits the context.
++// Web content (http, https, about:blank, data, blob) does. Browser UI
++// (chrome://, chrome-extension://, devtools://) opens in the profile's
++// default partition: WebUI and extension pages assume it.
++bool InheritsContextForUrl(const GURL& url);
++
++// The default context of a browser window (keyed by its SessionID), set by
++// Executor.setWindowContext or Executor.createTab {newWindow, contextId}. New
++// web tabs in the window that have no context of their own (no opener, no
++// source page in a context, no explicit contextId) take it. Not persisted:
++// restored tabs keep their own contexts, the window's default is a scripting
++// convenience. Cleared with std::nullopt. SessionIDs are never reused, so an
++// entry of a closed window never applies to another one;
++// RetainWindowDefaultContextIds() drops such entries. UI thread only.
++void SetWindowDefaultContextId(int window_id,
++                               std::optional<std::string> context_id);
++std::optional<std::string> GetWindowDefaultContextId(int window_id);
++// Drops the default of every window for which `is_live` returns false.
++void RetainWindowDefaultContextIds(base::FunctionRef<bool(int)> is_live);
++
++// <profile>/Storage/ext/executor-context relative to the profile directory:
++// the parent of every context partition. Mirrors content's private layout
++// constants; ContextPartitionBrowserTest.PathLayout pins it to
++// StoragePartition::GetPath().
++base::FilePath ContextPartitionsRelativeDir();
++
++// Whether `relative_partition_path` (as passed to
++// ContentBrowserClient::ConfigureNetworkContextParams()) is a context
++// partition's.
++bool IsContextPartitionRelativePath(
++    const base::FilePath& relative_partition_path);
++
++}  // namespace executor
++
++#endif  // CHROME_BROWSER_EXECUTOR_CONTEXT_PARTITION_H_
+diff --git a/chrome/browser/net/BUILD.gn b/chrome/browser/net/BUILD.gn
+--- a/chrome/browser/net/BUILD.gn
++++ b/chrome/browser/net/BUILD.gn
+@@ -176,6 +176,7 @@ source_set("impl") {
+     "//chrome/browser/component_updater",
+     "//chrome/browser/content_settings:content_settings_factory",
+     "//chrome/browser/domain_reliability",
++    "//chrome/browser/executor:context_partition",
+     "//chrome/browser/glic/public:cors_exempt_headers",
+     "//chrome/browser/policy:path_parser",
+     "//chrome/browser/prefs:util",
+diff --git a/chrome/browser/net/profile_network_context_service.cc b/chrome/browser/net/profile_network_context_service.cc
+--- a/chrome/browser/net/profile_network_context_service.cc
++++ b/chrome/browser/net/profile_network_context_service.cc
+@@ -37,6 +37,7 @@
+ #include "chrome/browser/content_settings/cookie_settings_factory.h"
+ #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
+ #include "chrome/browser/domain_reliability/service_factory.h"
++#include "chrome/browser/executor/context_partition.h"
+ #include "chrome/browser/net/system_network_context_manager.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/signin/signin_util.h"
+@@ -1439,7 +1440,11 @@ void ProfileNetworkContextService::ConfigureNetworkContextParamsInternal(
+         base::FilePath(chrome::kReportingAndNelStoreFilename);
+ #endif  // BUILDFLAG(ENABLE_REPORTING)
+ 
+-    if (relative_partition_path.empty()) {  // This is the main partition.
++    // Executor Browser: a context's partition keeps session cookies across
++    // restarts exactly as the main one does; most sign-ins are session
++    // cookies (context-partition.patch).
++    if (relative_partition_path.empty() ||
++        executor::IsContextPartitionRelativePath(relative_partition_path)) {
+       network_context_params->restore_old_session_cookies =
+           profile_->ShouldRestoreOldSessionCookies();
+       network_context_params->persist_session_cookies =
+diff --git a/chrome/browser/resource_coordinator/BUILD.gn b/chrome/browser/resource_coordinator/BUILD.gn
+--- a/chrome/browser/resource_coordinator/BUILD.gn
++++ b/chrome/browser/resource_coordinator/BUILD.gn
+@@ -127,6 +127,7 @@ source_set("impl") {
+ 
+     deps += [
+       "//chrome/browser/devtools",
++      "//chrome/browser/executor:context_partition",
+       "//chrome/browser/memory",
+       "//chrome/browser/permissions",
+       "//chrome/browser/sessions",
+diff --git a/chrome/browser/resource_coordinator/tab_lifecycle_unit.cc b/chrome/browser/resource_coordinator/tab_lifecycle_unit.cc
+--- a/chrome/browser/resource_coordinator/tab_lifecycle_unit.cc
++++ b/chrome/browser/resource_coordinator/tab_lifecycle_unit.cc
+@@ -18,6 +18,7 @@
+ #include "base/process/process_metrics.h"
+ #include "build/build_config.h"
+ #include "chrome/browser/devtools/devtools_window.h"
++#include "chrome/browser/executor/context_partition.h"
+ #include "chrome/browser/media/webrtc/media_capture_devices_dispatcher.h"
+ #include "chrome/browser/media/webrtc/media_stream_capture_indicator.h"
+ #include "chrome/browser/performance_manager/public/user_tuning/user_performance_tuning_manager.h"
+@@ -272,6 +273,14 @@ void TabLifecycleUnitSource::TabLifecycleUnit::FinishDiscard(
+     uint64_t tab_memory_footprint_estimate) {
+   content::WebContents* const old_contents = web_contents();
+   content::WebContents::CreateParams create_params(tab_strip_model_->profile());
++  // Executor Browser: the replacement of a context's tab stays in that
++  // context's StoragePartition; otherwise it would reload in the default one
++  // (context-partition.patch).
++  if (std::optional<std::string> context_id =
++          executor::GetContextIdForWebContents(old_contents)) {
++    create_params.site_instance = executor::CreateSiteInstanceForContext(
++        tab_strip_model_->profile(), *context_id, GURL());
++  }
+   // TODO(fdoray): Consider setting |initially_hidden| to true when the tab is
+   // OCCLUDED. Will require checking that the tab reload correctly when it
+   // becomes VISIBLE.
+diff --git a/chrome/browser/sessions/BUILD.gn b/chrome/browser/sessions/BUILD.gn
+--- a/chrome/browser/sessions/BUILD.gn
++++ b/chrome/browser/sessions/BUILD.gn
+@@ -78,6 +78,7 @@ source_set("impl") {
+   ]
+ 
+   deps = [
++    "//chrome/browser/executor:context_partition",
+     "//chrome/browser/glic",
+     "//chrome/browser/lifetime",
+   ]
+diff --git a/chrome/browser/sessions/session_service_base.cc b/chrome/browser/sessions/session_service_base.cc
+--- a/chrome/browser/sessions/session_service_base.cc
++++ b/chrome/browser/sessions/session_service_base.cc
+@@ -21,6 +21,7 @@
+ #include "build/build_config.h"
+ #include "chrome/browser/apps/app_service/web_contents_app_id_utils.h"
+ #include "chrome/browser/browser_process.h"
++#include "chrome/browser/executor/context_partition.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/sessions/session_service_base_observer.h"
+ #include "chrome/browser/sessions/session_service_log.h"
+@@ -285,6 +286,14 @@ void SessionServiceBase::TabInserted(WebContents* contents) {
+     SetTabExtensionAppID(session_tab_helper->window_id(),
+                          session_tab_helper->session_id(), app_id);
+   }
++  // Executor Browser: a tab pinned to a context restores into that context's
++  // StoragePartition (chrome::AddRestoredTab, context-partition.patch).
++  if (std::optional<std::string> context_id =
++          executor::GetContextIdForWebContents(contents)) {
++    ScheduleCommand(sessions::CreateAddTabExtraDataCommand(
++        session_tab_helper->session_id(), executor::kContextIdSessionKey,
++        *context_id));
++  }
+ 
+   // Record the association between the SessionStorageNamespaceHandle and the
+   // tab.
+@@ -641,6 +650,14 @@ void SessionServiceBase::BuildCommandsForTab(
+         sessions::CreateSetTabExtensionAppIDCommand(session_id, app_id));
+   }
+ 
++  // Executor Browser: see TabInserted().
++  if (std::optional<std::string> context_id =
++          executor::GetContextIdForWebContents(tab)) {
++    command_storage_manager()->AppendRebuildCommand(
++        sessions::CreateAddTabExtraDataCommand(
++            session_id, executor::kContextIdSessionKey, *context_id));
++  }
++
+   for (int i = min_index; i < max_index; ++i) {
+     NavigationEntry* entry = (i == pending_index)
+                                  ? tab->GetController().GetPendingEntry()
+diff --git a/chrome/browser/ui/BUILD.gn b/chrome/browser/ui/BUILD.gn
+--- a/chrome/browser/ui/BUILD.gn
++++ b/chrome/browser/ui/BUILD.gn
+@@ -472,6 +472,7 @@ if (!is_android) {
+       ":tab_ui_helper",
+       "//base",
+       "//chrome/browser/apps/app_service",
++      "//chrome/browser/executor:context_partition",
+       "//chrome/browser/glic",
+       "//chrome/browser/profiles:profile",
+       "//chrome/browser/sessions",
+@@ -489,6 +490,7 @@ if (!is_android) {
+       "//third_party/blink/public/common:headers",
+       "//ui/gfx/geometry",
+       "//ui/gfx/range",
++      "//url",
+     ]
+   }
+ 
+@@ -537,6 +539,7 @@ if (!is_android) {
+       ":ui_features",
+       "//base",
+       "//chrome/browser/apps/app_service",
++      "//chrome/browser/executor:context_partition",
+       "//chrome/browser/glic",
+       "//chrome/browser/performance_manager",
+       "//chrome/browser/profiles:profile",
+diff --git a/chrome/browser/ui/browser_live_tab_context.cc b/chrome/browser/ui/browser_live_tab_context.cc
+--- a/chrome/browser/ui/browser_live_tab_context.cc
++++ b/chrome/browser/ui/browser_live_tab_context.cc
+@@ -17,6 +17,7 @@
+ #include "base/uuid.h"
+ #include "base/values.h"
+ #include "chrome/browser/apps/app_service/web_contents_app_id_utils.h"
++#include "chrome/browser/executor/context_partition.h"
+ #include "chrome/browser/glic/glic_tab_restore_helper.h"
+ #include "chrome/browser/performance_manager/public/background_tab_loading_policy.h"
+ #include "chrome/browser/profiles/profile.h"
+@@ -200,6 +201,13 @@ std::map<std::string, std::string> BrowserLiveTabContext::GetExtraDataForTab(
+ 
+   glic::PopulateGlicExtraData(tab_strip_model_->GetTabAtIndex(index),
+                               &extra_data);
++  // Executor Browser: Recently Closed reopens a context's tab in its
++  // StoragePartition (chrome::AddRestoredTab, context-partition.patch).
++  if (std::optional<std::string> context_id =
++          executor::GetContextIdForWebContents(
++              tab_strip_model_->GetWebContentsAt(index))) {
++    extra_data[executor::kContextIdSessionKey] = *context_id;
++  }
+ 
+   return extra_data;
+ }
+diff --git a/chrome/browser/ui/browser_tabrestore.cc b/chrome/browser/ui/browser_tabrestore.cc
+--- a/chrome/browser/ui/browser_tabrestore.cc
++++ b/chrome/browser/ui/browser_tabrestore.cc
+@@ -9,8 +9,10 @@
+ #include <utility>
+ 
+ #include "base/containers/span.h"
++#include "base/logging.h"
+ #include "build/build_config.h"
+ #include "chrome/browser/apps/app_service/web_contents_app_id_utils.h"
++#include "chrome/browser/executor/context_partition.h"
+ #include "chrome/browser/glic/glic_tab_restore_helper.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/sessions/session_restore.h"
+@@ -39,6 +41,7 @@
+ #include "third_party/blink/public/common/user_agent/user_agent_metadata.h"
+ #include "ui/gfx/geometry/size.h"
+ #include "ui/gfx/range/range.h"
++#include "url/gurl.h"
+ 
+ using content::NavigationEntry;
+ using content::RestoreType;
+@@ -71,6 +74,19 @@ std::unique_ptr<WebContents> CreateRestoredTab(
+       content::CreateMapWithDefaultSessionStorageNamespace(
+           browser->GetProfile(), session_storage_namespace);
+   WebContents::CreateParams create_params(browser->GetProfile());
++  // Executor Browser: a tab saved with a contextId comes back pinned to that
++  // context's StoragePartition. A saved id that is not a
++  // canonical UUID is corrupt state: restore the tab without it, loudly
++  // (context-partition.patch).
++  if (auto it = extra_data.find(executor::kContextIdSessionKey);
++      it != extra_data.end()) {
++    if (executor::IsValidContextId(it->second)) {
++      create_params.site_instance = executor::CreateSiteInstanceForContext(
++          browser->GetProfile(), it->second, GURL());
++    } else {
++      LOG(ERROR) << "Ignoring invalid saved Executor contextId";
++    }
++  }
+   create_params.initially_hidden = initially_hidden;
+   create_params.desired_renderer_state =
+       WebContents::CreateParams::kNoRendererProcess;
+diff --git a/chrome/browser/ui/navigator/BUILD.gn b/chrome/browser/ui/navigator/BUILD.gn
+--- a/chrome/browser/ui/navigator/BUILD.gn
++++ b/chrome/browser/ui/navigator/BUILD.gn
+@@ -48,6 +48,7 @@ source_set("impl") {
+     "//chrome/browser:browser_public_dependencies",
+     "//chrome/browser:primitives",
+     "//chrome/browser/executor:agent_registry",
++    "//chrome/browser/executor:context_partition",
+     "//chrome/browser/picture_in_picture",
+     "//chrome/browser/prefs",
+     "//chrome/browser/profiles:profile",
+diff --git a/chrome/browser/ui/navigator/browser_navigator.cc b/chrome/browser/ui/navigator/browser_navigator.cc
+--- a/chrome/browser/ui/navigator/browser_navigator.cc
++++ b/chrome/browser/ui/navigator/browser_navigator.cc
+@@ -24,6 +24,7 @@
+ #include "chrome/browser/browser_about_handler.h"
+ #include "chrome/browser/executor/agent_input_attribution.h"
+ #include "chrome/browser/executor/agent_registry.h"
++#include "chrome/browser/executor/context_partition.h"
+ #include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
+ #include "chrome/browser/platform_util.h"
+ #include "chrome/browser/prefs/incognito_mode_prefs.h"
+@@ -510,6 +511,30 @@ std::unique_ptr<content::WebContents> CreateTargetContents(
+                     : tab_util::GetSiteInstanceForNewTab(
+                           params.browser->GetProfile(), url);
+ 
++  // Executor Browser: a tab for a context, or a web link opened from a page
++  // of one (middle-click, "Open link in new tab", a service worker's
++  // clients.openWindow()), is pinned to that context's StoragePartition. A
++  // web tab with no source page (typed, bookmark) in a window with a default
++  // context takes the window's. An opener tab already shares the opener's
++  // partition (context-partition.patch).
++  if (!params.opener) {
++    std::optional<std::string> context_id = params.executor_context_id;
++    if (!context_id && executor::InheritsContextForUrl(url)) {
++      if (params.source_site_instance) {
++        context_id = executor::GetContextIdForSiteInstance(
++            params.source_site_instance.get());
++      } else {
++        context_id = executor::GetWindowDefaultContextId(
++            params.browser->GetSessionID().id());
++      }
++    }
++    if (context_id) {
++      initial_site_instance_for_new_contents =
++          executor::CreateSiteInstanceForContext(params.browser->GetProfile(),
++                                                 *context_id, url);
++    }
++  }
++
+   WebContents::CreateParams create_params(
+       params.browser->GetProfile(), initial_site_instance_for_new_contents);
+   create_params.main_frame_name = params.frame_name;
+diff --git a/chrome/browser/ui/navigator/browser_navigator_params.h b/chrome/browser/ui/navigator/browser_navigator_params.h
+--- a/chrome/browser/ui/navigator/browser_navigator_params.h
++++ b/chrome/browser/ui/navigator/browser_navigator_params.h
+@@ -233,6 +233,13 @@ struct NavigateParams {
+   // If non-empty, the new tab is an app tab.
+   std::string app_id;
+ 
++  // Executor Browser: if set, a new tab is pinned to the StoragePartition of
++  // this context (a canonical lowercase UUID, see
++  // chrome/browser/executor/context_partition.h). Unset, a new tab inherits
++  // the context of `source_site_instance` for web URLs, and otherwise opens
++  // in the profile's default partition (context-partition.patch).
++  std::optional<std::string> executor_context_id;
++
+   // Specifies the desired window features if `disposition` is NEW_POPUP.
+   blink::mojom::WindowFeatures window_features;
+ 
+diff --git a/chrome/browser/ui/views/executor/BUILD.gn b/chrome/browser/ui/views/executor/BUILD.gn
+--- a/chrome/browser/ui/views/executor/BUILD.gn
++++ b/chrome/browser/ui/views/executor/BUILD.gn
+@@ -36,9 +36,12 @@ source_set("executor") {
+     "agent_ui_dispatch_mac.mm",
+     "command_names.cc",
+     "command_names.h",
++    "context_network.cc",
++    "context_network.h",
+     "executor_browser_main_extra_parts.cc",
+     "executor_handler.cc",
+     "executor_handler.h",
++    "executor_handler_contexts.cc",
+     "executor_handler_extensions.cc",
+     "executor_handler_file_dialogs.cc",
+     "key_parser.cc",
+@@ -80,6 +83,7 @@ source_set("executor") {
+     "//chrome/browser/devtools:protocol_generated_sources",
+     "//chrome/browser/executor:agent_registry",
+     "//chrome/browser/executor:api",
++    "//chrome/browser/executor:context_partition",
+     "//chrome/browser/executor:virtual_menus",
+     "//chrome/browser/extensions",
+     "//chrome/browser/profiles:profile",
+@@ -112,6 +116,10 @@ source_set("executor") {
+     "//content/public/browser",
+     "//extensions/browser",
+     "//extensions/common",
++    "//net",
++    "//net/traffic_annotation",
++    "//services/network/public/cpp",
++    "//services/network/public/mojom",
+     "//skia",
+     "//third_party/inspector_protocol:crdtp",
+     "//ui/accessibility:ax_base",
+diff --git a/chrome/browser/ui/views/executor/agent_tabs.cc b/chrome/browser/ui/views/executor/agent_tabs.cc
+--- a/chrome/browser/ui/views/executor/agent_tabs.cc
++++ b/chrome/browser/ui/views/executor/agent_tabs.cc
+@@ -12,6 +12,7 @@
+ #include "base/strings/strcat.h"
+ #include "base/strings/string_number_conversions.h"
+ #include "chrome/browser/executor/agent_registry.h"
++#include "chrome/browser/executor/context_partition.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/profiles/profile_manager.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+@@ -76,9 +77,16 @@ tabs::TabInterface* InsertAgentTab(BrowserWindowInterface* browser,
+                                    const GURL& url,
+                                    const std::string& session_id,
+                                    bool muted,
++                                   const std::optional<std::string>& context_id,
+                                    const void* owner) {
+   TabStripModel* model = browser->GetTabStripModel();
+   content::WebContents::CreateParams create_params(browser->GetProfile());
++  if (context_id) {
++    // Pinned to the context's StoragePartition for the tab's lifetime
++    // (context-partition.patch). CreateAgentTab() validated the id.
++    create_params.site_instance = CreateSiteInstanceForContext(
++        browser->GetProfile(), *context_id, url);
++  }
+   create_params.initially_hidden = true;
+   std::unique_ptr<content::WebContents> contents =
+       content::WebContents::Create(create_params);
+@@ -128,8 +136,14 @@ void InsertIntoNewWindow(GURL url,
+         base::unexpected(std::string("Failed to create a browser window")));
+     return;
+   }
++  if (request.new_window && request.context_id) {
++    // A window for one context: new web tabs in it take the context.
++    SetWindowDefaultContextId(browser->GetSessionID().id(),
++                              request.context_id);
++  }
+   tabs::TabInterface* tab = InsertAgentTab(
+-      browser, url, request.session_id, request.muted, request.owner);
++      browser, url, request.session_id, request.muted,
++      request.context_id, request.owner);
+   // A new window for an agent tab must not take focus from the person.
+   browser->GetWindow()->ShowInactive();
+   std::move(callback).Run(Describe(browser, tab));
+@@ -139,9 +153,12 @@ void CreateInProfile(GURL url,
+                      CreateTabRequest request,
+                      CreateTabCallback callback,
+                      Profile* profile) {
+-  if (BrowserWindowInterface* browser = FindWindowForProfile(profile)) {
++  BrowserWindowInterface* browser =
++      request.new_window ? nullptr : FindWindowForProfile(profile);
++  if (browser) {
+     tabs::TabInterface* tab = InsertAgentTab(
+-        browser, url, request.session_id, request.muted, request.owner);
++        browser, url, request.session_id, request.muted,
++        request.context_id, request.owner);
+     std::move(callback).Run(Describe(browser, tab));
+     return;
+   }
+@@ -220,6 +237,19 @@ void CreateAgentTab(CreateTabRequest request, CreateTabCallback callback) {
+       return;
+     }
+   }
++  if (request.new_window && request.window_id) {
++    std::move(callback).Run(
++        base::unexpected(std::string("Pass newWindow or windowId, not both")));
++    return;
++  }
++  if (request.window_id && !request.context_id) {
++    request.context_id = GetWindowDefaultContextId(*request.window_id);
++  }
++  if (request.context_id && !InheritsContextForUrl(url)) {
++    std::move(callback).Run(base::unexpected(base::StrCat(
++        {"A contextId tab must load a web URL, not '", url.spec(), "'"})));
++    return;
++  }
+ 
+   if (request.window_id) {
+     BrowserWindowInterface* browser = FindWindowById(*request.window_id);
+@@ -243,7 +273,8 @@ void CreateAgentTab(CreateTabRequest request, CreateTabCallback callback) {
+       return;
+     }
+     tabs::TabInterface* tab = InsertAgentTab(
+-        browser, url, request.session_id, request.muted, request.owner);
++        browser, url, request.session_id, request.muted,
++        request.context_id, request.owner);
+     std::move(callback).Run(Describe(browser, tab));
+     return;
+   }
+@@ -272,6 +303,28 @@ void CreateAgentTab(CreateTabRequest request, CreateTabCallback callback) {
+                   last_used->GetOriginalProfile());
+ }
+ 
++base::expected<void, std::string> SetWindowContext(
++    int window_id,
++    std::optional<std::string> context_id) {
++  BrowserWindowInterface* browser = FindWindowById(window_id);
++  if (!browser || !IsUsableWindow(browser)) {
++    return base::unexpected(base::StrCat(
++        {"No normal browser window ", base::NumberToString(window_id)}));
++  }
++  if (context_id && !IsValidContextId(*context_id)) {
++    return base::unexpected(
++        std::string("contextId must be a lowercase UUID v4"));
++  }
++  if (context_id && !browser->GetProfile()->IsRegularProfile()) {
++    return base::unexpected(
++        std::string("Contexts exist only in regular profiles"));
++  }
++  RetainWindowDefaultContextIds(
++      [](int id) { return FindWindowById(id) != nullptr; });
++  SetWindowDefaultContextId(window_id, std::move(context_id));
++  return base::ok();
++}
++
+ void SetAgentTabMuted(tabs::TabInterface* tab, bool muted) {
+   SetTabAudioMuted(tab->GetContents(), muted, TabMutedReason::kAudioIndicator,
+                    std::string());
+diff --git a/chrome/browser/ui/views/executor/agent_tabs.h b/chrome/browser/ui/views/executor/agent_tabs.h
+--- a/chrome/browser/ui/views/executor/agent_tabs.h
++++ b/chrome/browser/ui/views/executor/agent_tabs.h
+@@ -40,6 +40,13 @@ struct CreateTabRequest {
+   std::optional<std::string> url;
+   std::optional<int> window_id;
+   bool muted = true;
++  // A context (validated lowercase UUID v4): the tab is pinned to its
++  // StoragePartition (chrome/browser/executor/context_partition.h). Absent
++  // with window_id: the window's default context, if it has one.
++  std::optional<std::string> context_id;
++  // Always a new window of the profile, never an existing one; with
++  // context_id, that window's default context. Not with window_id.
++  bool new_window = false;
+   // The CDP client that asked (AgentRegistry owner).
+   const void* owner = nullptr;
+ };
+@@ -63,6 +70,13 @@ using CreateTabCallback =
+ // loaded first, asynchronously. `callback` may run synchronously.
+ void CreateAgentTab(CreateTabRequest request, CreateTabCallback callback);
+ 
++// Executor.setWindowContext: sets (`context_id`, validated) or clears the
++// default context of normal window `window_id`, and forgets the defaults of
++// closed windows.
++base::expected<void, std::string> SetWindowContext(
++    int window_id,
++    std::optional<std::string> context_id);
++
+ // Mutes or unmutes the tab the way the tab's audio indicator does, which the
+ // sound content setting never undoes.
+ void SetAgentTabMuted(tabs::TabInterface* tab, bool muted);
+diff --git a/chrome/browser/ui/views/executor/context_network.cc b/chrome/browser/ui/views/executor/context_network.cc
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/ui/views/executor/context_network.cc
+@@ -0,0 +1,497 @@
++// Copyright 2026 The Executor Browser Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/views/executor/context_network.h"
++
++#include <algorithm>
++#include <memory>
++#include <utility>
++
++#include "base/barrier_closure.h"
++#include "base/functional/bind.h"
++#include "base/functional/callback.h"
++#include "base/memory/scoped_refptr.h"
++#include "base/strings/strcat.h"
++#include "base/strings/string_util.h"
++#include "base/time/time.h"
++#include "chrome/browser/executor/context_partition.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/profiles/profile_manager.h"
++#include "chrome/browser/ui/views/executor/profiles.h"
++#include "content/public/browser/storage_partition.h"
++#include "net/base/net_errors.h"
++#include "net/cookies/canonical_cookie.h"
++#include "net/cookies/cookie_access_result.h"
++#include "net/cookies/cookie_constants.h"
++#include "net/cookies/cookie_options.h"
++#include "net/cookies/cookie_util.h"
++#include "net/cookies/site_for_cookies.h"
++#include "net/http/http_request_headers.h"
++#include "net/http/http_response_headers.h"
++#include "net/http/http_util.h"
++#include "net/traffic_annotation/network_traffic_annotation.h"
++#include "net/url_request/redirect_info.h"
++#include "services/network/public/cpp/resource_request.h"
++#include "services/network/public/cpp/shared_url_loader_factory.h"
++#include "services/network/public/cpp/simple_url_loader.h"
++#include "services/network/public/mojom/cookie_manager.mojom.h"
++#include "services/network/public/mojom/fetch_api.mojom-shared.h"
++#include "services/network/public/mojom/url_response_head.mojom.h"
++#include "url/gurl.h"
++#include "url/origin.h"
++
++namespace executor {
++
++namespace {
++
++using protocol::Executor::ContextCookie;
++using protocol::Executor::ContextCookieParam;
++
++constexpr size_t kMaxFetchBodyBytes = 16 * 1024 * 1024;
++constexpr base::TimeDelta kFetchTimeout = base::Seconds(60);
++
++constexpr net::NetworkTrafficAnnotationTag kContextFetchTrafficAnnotation =
++    net::DefineNetworkTrafficAnnotation("executor_context_fetch", R"(
++        semantics {
++          sender: "Malleable agent server"
++          description:
++            "An HTTP request an agent asked for (Executor.contextFetch), sent "
++            "with the cookies of one of the person's browser contexts."
++          trigger:
++            "The local agent server, over the browser's private CDP channel."
++          data: "The request the agent specified, plus the context's cookies."
++          destination: OTHER
++        }
++        policy {
++          cookies_allowed: YES
++          cookies_store: "The context's StoragePartition."
++          setting: "Only the local agent server can send these requests."
++          policy_exception_justification: "Not implemented."
++        })");
++
++std::string SameSiteName(net::CookieSameSite same_site) {
++  switch (same_site) {
++    case net::CookieSameSite::STRICT_MODE:
++      return "Strict";
++    case net::CookieSameSite::LAX_MODE:
++      return "Lax";
++    case net::CookieSameSite::NO_RESTRICTION:
++      return "None";
++    case net::CookieSameSite::UNSPECIFIED:
++      return "Unspecified";
++  }
++}
++
++std::unique_ptr<ContextCookie> BuildContextCookie(
++    const net::CanonicalCookie& cookie) {
++  return ContextCookie::Create()
++      .SetName(cookie.Name())
++      .SetValue(cookie.Value())
++      .SetDomain(cookie.Domain())
++      .SetPath(cookie.Path())
++      .SetExpires(cookie.ExpiryDate().is_null()
++                      ? -1
++                      : cookie.ExpiryDate().InSecondsFSinceUnixEpoch())
++      .SetHttpOnly(cookie.IsHttpOnly())
++      .SetSecure(cookie.SecureAttribute())
++      .SetSameSite(SameSiteName(cookie.SameSite()))
++      .SetPartitioned(cookie.IsPartitioned())
++      .Build();
++}
++
++// Whether a request to `url` would carry `cookie`, SameSite aside.
++bool CookieMatchesUrl(const net::CanonicalCookie& cookie, const GURL& url) {
++  return cookie.IsDomainMatch(url.host()) && cookie.IsOnPath(url.path()) &&
++         (!cookie.SecureAttribute() || url.SchemeIsCryptographic());
++}
++
++// The checks of content/browser/devtools/protocol/network_handler.cc
++// MakeCookieFromProtocolValues(), without priority, source scheme or
++// partition key. (The generated getters are not const.)
++base::expected<std::unique_ptr<net::CanonicalCookie>, std::string>
++MakeCookie(ContextCookieParam& param) {
++  const std::string url_spec = param.GetUrl("");
++  std::string domain = param.GetDomain("");
++  bool secure = param.GetSecure(false);
++  if (url_spec.empty() && domain.empty()) {
++    return base::unexpected(base::StrCat(
++        {"Cookie '", param.GetName(), "' needs a url or a domain"}));
++  }
++  if (!url_spec.empty()) {
++    const GURL source_url(url_spec);
++    if (!source_url.is_valid() || !source_url.SchemeIsHTTPOrHTTPS()) {
++      return base::unexpected(base::StrCat(
++          {"Cookie '", param.GetName(), "' url must be http or https"}));
++    }
++    secure = secure || source_url.SchemeIsCryptographic();
++    if (domain.empty()) {
++      domain = source_url.host();
++    }
++  }
++  std::string host = domain;
++  if (!domain.empty() && domain[0] == '.') {
++    host.erase(0, 1);
++  } else {
++    // No leading '.': a host-only cookie, CreateSanitizedCookie() takes the
++    // host from the URL.
++    domain.clear();
++  }
++  const GURL url(base::StrCat({secure ? "https://" : "http://", host}));
++
++  base::Time expires;
++  const double expires_seconds = param.GetExpires(-1);
++  if (expires_seconds >= 0) {
++    expires = expires_seconds ? base::Time::FromSecondsSinceUnixEpoch(
++                                    expires_seconds)
++                              : base::Time::UnixEpoch();
++  }
++
++  net::CookieSameSite same_site = net::CookieSameSite::UNSPECIFIED;
++  const std::string same_site_name = param.GetSameSite("");
++  if (same_site_name == "Strict") {
++    same_site = net::CookieSameSite::STRICT_MODE;
++  } else if (same_site_name == "Lax") {
++    same_site = net::CookieSameSite::LAX_MODE;
++  } else if (same_site_name == "None") {
++    same_site = net::CookieSameSite::NO_RESTRICTION;
++  } else if (!same_site_name.empty()) {
++    return base::unexpected(
++        base::StrCat({"Cookie '", param.GetName(), "' sameSite must be "
++                      "Strict, Lax or None, not '", same_site_name, "'"}));
++  }
++
++  std::unique_ptr<net::CanonicalCookie> cookie =
++      net::CanonicalCookie::CreateSanitizedCookie(
++          url, param.GetName(), param.GetValue(), domain, param.GetPath(""),
++          base::Time(), expires, base::Time(), secure,
++          param.GetHttpOnly(false), same_site,
++          net::CookiePriority::COOKIE_PRIORITY_MEDIUM,
++          /*partition_key=*/std::nullopt, /*status=*/nullptr);
++  if (!cookie) {
++    return base::unexpected(
++        base::StrCat({"Cookie '", param.GetName(), "' is invalid"}));
++  }
++  return base::ok(std::move(cookie));
++}
++
++net::CookieOptions AllInclusiveOptions() {
++  net::CookieOptions options;
++  options.set_include_httponly();
++  options.set_same_site_cookie_context(
++      net::CookieOptions::SameSiteCookieContext::MakeInclusive());
++  return options;
++}
++
++void OnAllCookies(std::vector<GURL> urls,
++                  ContextCookiesCallback callback,
++                  const std::vector<net::CanonicalCookie>& cookies) {
++  auto result = std::make_unique<protocol::Array<ContextCookie>>();
++  for (const net::CanonicalCookie& cookie : cookies) {
++    if (!urls.empty() &&
++        std::ranges::none_of(urls, [&cookie](const GURL& url) {
++          return CookieMatchesUrl(cookie, url);
++        })) {
++      continue;
++    }
++    result->push_back(BuildContextCookie(cookie));
++  }
++  std::move(callback).Run(std::move(result));
++}
++
++// Runs `done` once every SetCanonicalCookie() reply is in: the first
++// rejection's reason, or success.
++class SetCookiesBarrier : public base::RefCounted<SetCookiesBarrier> {
++ public:
++  SetCookiesBarrier(size_t count, ContextDoneCallback done)
++      : remaining_(count), done_(std::move(done)) {}
++
++  void OnSet(std::string name, net::CookieAccessResult result) {
++    if (!result.status.IsInclude() && !error_) {
++      error_ = base::StrCat({"The cookie store rejected cookie '", name, "'"});
++    }
++    if (--remaining_ == 0) {
++      if (error_) {
++        std::move(done_).Run(base::unexpected(*error_));
++      } else {
++        std::move(done_).Run(base::ok());
++      }
++    }
++  }
++
++ private:
++  friend class base::RefCounted<SetCookiesBarrier>;
++  ~SetCookiesBarrier() = default;
++
++  size_t remaining_;
++  std::optional<std::string> error_;
++  ContextDoneCallback done_;
++};
++
++void DeleteMatching(network::mojom::CookieManager* cookie_manager,
++                    std::string name,
++                    std::string domain,
++                    std::optional<std::string> path,
++                    ContextDeletedCallback callback,
++                    const std::vector<net::CanonicalCookie>& cookies) {
++  std::vector<net::CanonicalCookie> matching;
++  for (const net::CanonicalCookie& cookie : cookies) {
++    if (cookie.Name() == name && cookie.Domain() == domain &&
++        (!path || cookie.Path() == *path)) {
++      matching.push_back(cookie);
++    }
++  }
++  const int count = static_cast<int>(matching.size());
++  if (matching.empty()) {
++    std::move(callback).Run(0);
++    return;
++  }
++  base::RepeatingClosure barrier = base::BarrierClosure(
++      matching.size(), base::BindOnce(std::move(callback), count));
++  for (const net::CanonicalCookie& cookie : matching) {
++    cookie_manager->DeleteCanonicalCookie(
++        cookie, base::BindOnce([](base::RepeatingClosure done,
++                                  bool) { done.Run(); },
++                               barrier));
++  }
++}
++
++bool IsForbiddenRequestHeader(const std::string& name,
++                              const std::string& value) {
++  // The fetch spec's forbidden request headers (Cookie, Host, Origin,
++  // Referer, Proxy-*, Sec-*, ...), plus User-Agent: the browser's own.
++  return !net::HttpUtil::IsSafeHeader(name, value) ||
++         base::EqualsCaseInsensitiveASCII(name, "user-agent");
++}
++
++bool IsForbiddenMethod(std::string_view method) {
++  return base::EqualsCaseInsensitiveASCII(method, "CONNECT") ||
++         base::EqualsCaseInsensitiveASCII(method, "TRACE") ||
++         base::EqualsCaseInsensitiveASCII(method, "TRACK");
++}
++
++void DropAuthorizationCrossOrigin(const GURL& url_before_redirect,
++                                  const net::RedirectInfo& redirect_info,
++                                  const network::mojom::URLResponseHead&,
++                                  std::vector<std::string>* removed_headers) {
++  if (!url::Origin::Create(url_before_redirect)
++           .IsSameOriginWith(redirect_info.new_url)) {
++    removed_headers->push_back(net::HttpRequestHeaders::kAuthorization);
++  }
++}
++
++void OnFetched(std::unique_ptr<network::SimpleURLLoader> loader,
++               ContextFetchCallback callback,
++               std::optional<std::string> body) {
++  const network::mojom::URLResponseHead* head = loader->ResponseInfo();
++  if (!body || !head || !head->headers) {
++    std::move(callback).Run(base::unexpected(
++        base::StrCat({"Request failed: ",
++                      net::ErrorToString(loader->NetError())})));
++    return;
++  }
++  ContextFetchResponse response;
++  response.status = head->headers->response_code();
++  response.url = loader->GetFinalURL().spec();
++  size_t iter = 0;
++  std::string name;
++  std::string value;
++  while (head->headers->EnumerateHeaderLines(&iter, &name, &value)) {
++    if (base::EqualsCaseInsensitiveASCII(name, "set-cookie") ||
++        base::EqualsCaseInsensitiveASCII(name, "set-cookie2")) {
++      continue;
++    }
++    response.headers.emplace_back(name, value);
++  }
++  response.body = std::move(*body);
++  std::move(callback).Run(std::move(response));
++}
++
++}  // namespace
++
++ContextFetchRequest::ContextFetchRequest() = default;
++ContextFetchRequest::ContextFetchRequest(ContextFetchRequest&&) = default;
++ContextFetchRequest& ContextFetchRequest::operator=(ContextFetchRequest&&) =
++    default;
++ContextFetchRequest::~ContextFetchRequest() = default;
++
++ContextFetchResponse::ContextFetchResponse() = default;
++ContextFetchResponse::ContextFetchResponse(ContextFetchResponse&&) = default;
++ContextFetchResponse& ContextFetchResponse::operator=(ContextFetchResponse&&) =
++    default;
++ContextFetchResponse::~ContextFetchResponse() = default;
++
++base::expected<Profile*, std::string> ProfileForContext(
++    const std::optional<std::string>& profile_dir) {
++  Profile* profile = nullptr;
++  if (profile_dir) {
++    profile = FindLoadedProfile(*profile_dir);
++    if (!profile) {
++      return base::unexpected(base::StrCat(
++          {"Profile '", *profile_dir, "' is not loaded (see loadProfile)"}));
++    }
++  } else {
++    profile = ProfileManager::GetLastUsedProfileIfLoaded();
++    if (!profile) {
++      return base::unexpected(std::string(
++          "No profile is loaded; pass profileDir (see listProfiles)"));
++    }
++    profile = profile->GetOriginalProfile();
++  }
++  if (!profile->IsRegularProfile()) {
++    return base::unexpected(
++        std::string("Contexts exist only in regular profiles"));
++  }
++  return profile;
++}
++
++void GetContextCookies(Profile* profile,
++                       const std::string& context_id,
++                       std::vector<std::string> urls,
++                       ContextCookiesCallback callback) {
++  std::vector<GURL> parsed;
++  for (const std::string& spec : urls) {
++    GURL url(spec);
++    if (!url.is_valid() || !url.SchemeIsHTTPOrHTTPS()) {
++      std::move(callback).Run(base::unexpected(
++          base::StrCat({"'", spec, "' is not an http or https URL"})));
++      return;
++    }
++    parsed.push_back(std::move(url));
++  }
++  GetContextStoragePartition(profile, context_id)
++      ->GetCookieManagerForBrowserProcess()
++      ->GetAllCookies(base::BindOnce(&OnAllCookies, std::move(parsed),
++                                     std::move(callback)));
++}
++
++void SetContextCookies(
++    Profile* profile,
++    const std::string& context_id,
++    std::unique_ptr<protocol::Array<ContextCookieParam>> cookies,
++    ContextDoneCallback callback) {
++  std::vector<std::unique_ptr<net::CanonicalCookie>> made;
++  for (std::unique_ptr<ContextCookieParam>& param : *cookies) {
++    auto cookie = MakeCookie(*param);
++    if (!cookie.has_value()) {
++      std::move(callback).Run(base::unexpected(cookie.error()));
++      return;
++    }
++    made.push_back(std::move(*cookie));
++  }
++  if (made.empty()) {
++    std::move(callback).Run(base::ok());
++    return;
++  }
++  network::mojom::CookieManager* cookie_manager =
++      GetContextStoragePartition(profile, context_id)
++          ->GetCookieManagerForBrowserProcess();
++  auto barrier =
++      base::MakeRefCounted<SetCookiesBarrier>(made.size(), std::move(callback));
++  for (const std::unique_ptr<net::CanonicalCookie>& cookie : made) {
++    cookie_manager->SetCanonicalCookie(
++        *cookie, net::cookie_util::SimulatedCookieSource(*cookie, "https"),
++        AllInclusiveOptions(),
++        base::BindOnce(&SetCookiesBarrier::OnSet, barrier, cookie->Name()));
++  }
++}
++
++void DeleteContextCookies(Profile* profile,
++                          const std::string& context_id,
++                          const std::string& name,
++                          const std::string& domain,
++                          std::optional<std::string> path,
++                          ContextDeletedCallback callback) {
++  if (name.empty() || domain.empty()) {
++    std::move(callback).Run(
++        base::unexpected(std::string("name and domain must not be empty")));
++    return;
++  }
++  network::mojom::CookieManager* cookie_manager =
++      GetContextStoragePartition(profile, context_id)
++          ->GetCookieManagerForBrowserProcess();
++  // The partition owns the CookieManager remote and outlives this reply: it
++  // lives as long as the profile, which outlives the CDP session's tasks.
++  cookie_manager->GetAllCookies(base::BindOnce(
++      &DeleteMatching, base::Unretained(cookie_manager), name, domain,
++      std::move(path), std::move(callback)));
++}
++
++void ContextFetch(Profile* profile,
++                  ContextFetchRequest request,
++                  ContextFetchCallback callback) {
++  const GURL url(request.url);
++  if (!url.is_valid() || !url.SchemeIsHTTPOrHTTPS()) {
++    std::move(callback).Run(base::unexpected(
++        base::StrCat({"'", request.url, "' is not an http or https URL"})));
++    return;
++  }
++  // Normalize the methods fetch() normalizes (fetch spec "normalize").
++  for (const char* standard :
++       {"DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT"}) {
++    if (base::EqualsCaseInsensitiveASCII(request.method, standard)) {
++      request.method = standard;
++    }
++  }
++  if (!net::HttpUtil::IsToken(request.method) ||
++      IsForbiddenMethod(request.method)) {
++    std::move(callback).Run(base::unexpected(
++        base::StrCat({"Method '", request.method, "' is not allowed"})));
++    return;
++  }
++  if (request.body &&
++      (request.method == net::HttpRequestHeaders::kGetMethod ||
++       request.method == net::HttpRequestHeaders::kHeadMethod)) {
++    std::move(callback).Run(base::unexpected(base::StrCat(
++        {"A ", request.method, " request cannot have a body"})));
++    return;
++  }
++  auto resource_request = std::make_unique<network::ResourceRequest>();
++  resource_request->url = url;
++  resource_request->method = request.method;
++  for (const auto& [name, value] : request.headers) {
++    if (!net::HttpUtil::IsValidHeaderName(name) ||
++        !net::HttpUtil::IsValidHeaderValue(value)) {
++      std::move(callback).Run(
++          base::unexpected(base::StrCat({"Invalid header '", name, "'"})));
++      return;
++    }
++    if (IsForbiddenRequestHeader(name, value)) {
++      std::move(callback).Run(base::unexpected(base::StrCat(
++          {"Header '", name, "' is set by the browser, not the request"})));
++      return;
++    }
++    resource_request->headers.SetHeader(name, value);
++  }
++  // A top-level, same-site request from the URL's own origin: the
++  // context's SameSite=Lax and Strict cookies are sent, as when the person
++  // opens the URL in a tab of the context.
++  resource_request->credentials_mode = network::mojom::CredentialsMode::kInclude;
++  resource_request->site_for_cookies = net::SiteForCookies::FromUrl(url);
++  resource_request->request_initiator = url::Origin::Create(url);
++
++  std::unique_ptr<network::SimpleURLLoader> loader =
++      network::SimpleURLLoader::Create(std::move(resource_request),
++                                       kContextFetchTrafficAnnotation);
++  if (request.body) {
++    // Content-Type, if any, is already among the request headers.
++    loader->AttachStringForUpload(std::move(*request.body));
++  }
++  loader->SetAllowHttpErrorResults(true);
++  loader->SetTimeoutDuration(kFetchTimeout);
++  loader->SetOnRedirectCallback(
++      base::BindRepeating(&DropAuthorizationCrossOrigin));
++
++  scoped_refptr<network::SharedURLLoaderFactory> factory =
++      GetContextStoragePartition(profile, request.context_id)
++          ->GetURLLoaderFactoryForBrowserProcess();
++  network::SimpleURLLoader* raw_loader = loader.get();
++  // The loader owns the callback that owns it until it completes; the
++  // timeout bounds that. Deleting it from its callback is allowed.
++  raw_loader->DownloadToString(
++      factory.get(),
++      base::BindOnce(&OnFetched, std::move(loader), std::move(callback)),
++      kMaxFetchBodyBytes);
++}
++
++}  // namespace executor
+diff --git a/chrome/browser/ui/views/executor/context_network.h b/chrome/browser/ui/views/executor/context_network.h
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/ui/views/executor/context_network.h
+@@ -0,0 +1,100 @@
++// Copyright 2026 The Executor Browser Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_VIEWS_EXECUTOR_CONTEXT_NETWORK_H_
++#define CHROME_BROWSER_UI_VIEWS_EXECUTOR_CONTEXT_NETWORK_H_
++
++#include <memory>
++#include <optional>
++#include <string>
++#include <vector>
++
++#include "base/functional/callback_forward.h"
++#include "base/types/expected.h"
++#include "chrome/browser/devtools/protocol/executor.h"
++
++class Profile;
++
++namespace executor {
++
++// "contexts": cookies and HTTP requests of a context's StoragePartition
++// (chrome/browser/executor/context_partition.h) straight from the browser
++// process, with no tab and no DevTools session. Every entry point validates
++// the contextId and resolves the profile first; the partition is created
++// lazily if no tab of the context was ever opened. UI thread only.
++
++// `profile_dir` given: that profile, if loaded. Absent: the last used
++// profile, if loaded. Never force-loads, never incognito or guest.
++base::expected<Profile*, std::string> ProfileForContext(
++    const std::optional<std::string>& profile_dir);
++
++using ContextCookiesCallback = base::OnceCallback<void(
++    base::expected<
++        std::unique_ptr<protocol::Array<protocol::Executor::ContextCookie>>,
++        std::string>)>;
++using ContextDoneCallback =
++    base::OnceCallback<void(base::expected<void, std::string>)>;
++using ContextDeletedCallback =
++    base::OnceCallback<void(base::expected<int, std::string>)>;
++
++// Executor.getContextCookies. `urls` empty: every cookie.
++void GetContextCookies(Profile* profile,
++                       const std::string& context_id,
++                       std::vector<std::string> urls,
++                       ContextCookiesCallback callback);
++
++// Executor.setContextCookies. Validates every cookie before writing any.
++void SetContextCookies(
++    Profile* profile,
++    const std::string& context_id,
++    std::unique_ptr<protocol::Array<protocol::Executor::ContextCookieParam>>
++        cookies,
++    ContextDoneCallback callback);
++
++// Executor.deleteContextCookies.
++void DeleteContextCookies(Profile* profile,
++                          const std::string& context_id,
++                          const std::string& name,
++                          const std::string& domain,
++                          std::optional<std::string> path,
++                          ContextDeletedCallback callback);
++
++struct ContextFetchRequest {
++  ContextFetchRequest();
++  ContextFetchRequest(ContextFetchRequest&&);
++  ContextFetchRequest& operator=(ContextFetchRequest&&);
++  ~ContextFetchRequest();
++
++  std::string context_id;
++  std::string url;
++  std::string method = "GET";
++  std::vector<std::pair<std::string, std::string>> headers;
++  std::optional<std::string> body;
++};
++
++struct ContextFetchResponse {
++  ContextFetchResponse();
++  ContextFetchResponse(ContextFetchResponse&&);
++  ContextFetchResponse& operator=(ContextFetchResponse&&);
++  ~ContextFetchResponse();
++
++  int status = 0;
++  std::string url;
++  // Set-Cookie and Set-Cookie2 removed.
++  std::vector<std::pair<std::string, std::string>> headers;
++  std::string body;
++};
++
++using ContextFetchCallback = base::OnceCallback<void(
++    base::expected<ContextFetchResponse, std::string>)>;
++
++// Executor.contextFetch. Fails without a request for a non-HTTP(S) URL, an
++// invalid or forbidden method or header (see executor_protocol.pdl).
++void ContextFetch(Profile* profile,
++                  ContextFetchRequest request,
++                  ContextFetchCallback callback);
++
++}  // namespace executor
++
++#endif  // CHROME_BROWSER_UI_VIEWS_EXECUTOR_CONTEXT_NETWORK_H_
+diff --git a/chrome/browser/ui/views/executor/executor_handler.cc b/chrome/browser/ui/views/executor/executor_handler.cc
+--- a/chrome/browser/ui/views/executor/executor_handler.cc
++++ b/chrome/browser/ui/views/executor/executor_handler.cc
+@@ -23,6 +23,7 @@
+ #include "base/types/expected.h"
+ #include "chrome/app/chrome_command_ids.h"
+ #include "chrome/browser/executor/agent_server_info.h"
++#include "chrome/browser/executor/context_partition.h"
+ #include "chrome/browser/executor/virtual_context_menu.h"
+ #include "chrome/browser/global_keyboard_shortcuts_mac.h"
+ #include "chrome/browser/profiles/profile.h"
+@@ -61,12 +62,13 @@ namespace {
+ using protocol::Response;
+ using Backend = protocol::Executor::Backend;
+ 
+-constexpr char kProtocolVersion[] = "1.3";
++constexpr char kProtocolVersion[] = "1.4";
+ // Feature groups this build implements; the agent server probes them to
+ // detect partial builds.
+ constexpr const char* kFeatures[] = {
+     "ui",     "tabs",        "profiles",       "sessions", "downloads",
+-    "agents", "permissions", "nativeSurfaces", "fileDialogs", "extensions"};
++    "agents", "permissions", "nativeSurfaces", "fileDialogs", "extensions",
++    "contexts"};
+ 
+ // A menu the agent opened takes no mouse capture and no key monitor, so the
+ // person cannot dismiss it with Escape or a click elsewhere in the window. It
+@@ -856,17 +858,26 @@ void ExecutorHandler::CreateTab(const std::string& session_id,
+                                 std::optional<std::string> url,
+                                 std::optional<int> window_id,
+                                 std::optional<bool> muted,
++                                std::optional<std::string> context_id,
++                                std::optional<bool> new_window,
+                                 std::unique_ptr<CreateTabCallback> callback) {
+   if (session_id.empty()) {
+     callback->sendFailure(Response::InvalidParams("sessionId is empty"));
+     return;
+   }
++  if (context_id && !IsValidContextId(*context_id)) {
++    callback->sendFailure(
++        Response::InvalidParams("contextId must be a lowercase UUID v4"));
++    return;
++  }
+   CreateTabRequest request;
+   request.session_id = session_id;
+   request.profile_dir = std::move(profile_dir);
+   request.url = std::move(url);
+   request.window_id = window_id;
+   request.muted = muted.value_or(true);
++  request.context_id = std::move(context_id);
++  request.new_window = new_window.value_or(false);
+   request.owner = owner_.get();
+   CreateAgentTab(std::move(request),
+                  base::BindOnce(&SendCreatedTab, std::move(callback)));
+diff --git a/chrome/browser/ui/views/executor/executor_handler.h b/chrome/browser/ui/views/executor/executor_handler.h
+--- a/chrome/browser/ui/views/executor/executor_handler.h
++++ b/chrome/browser/ui/views/executor/executor_handler.h
+@@ -127,7 +127,40 @@ class ExecutorHandler : public DomainHandler,
+                  std::optional<std::string> url,
+                  std::optional<int> window_id,
+                  std::optional<bool> muted,
++                 std::optional<std::string> context_id,
++                 std::optional<bool> new_window,
+                  std::unique_ptr<CreateTabCallback> callback) override;
++  // Contexts ("contexts"), in executor_handler_contexts.cc.
++  protocol::Response SetWindowContext(
++      int window_id,
++      std::optional<std::string> context_id) override;
++  void GetContextCookies(
++      const std::string& context_id,
++      std::unique_ptr<protocol::Array<std::string>> urls,
++      std::optional<std::string> profile_dir,
++      std::unique_ptr<GetContextCookiesCallback> callback) override;
++  void SetContextCookies(
++      const std::string& context_id,
++      std::unique_ptr<
++          protocol::Array<protocol::Executor::ContextCookieParam>> cookies,
++      std::optional<std::string> profile_dir,
++      std::unique_ptr<SetContextCookiesCallback> callback) override;
++  void DeleteContextCookies(
++      const std::string& context_id,
++      const std::string& name,
++      const std::string& domain,
++      std::optional<std::string> path,
++      std::optional<std::string> profile_dir,
++      std::unique_ptr<DeleteContextCookiesCallback> callback) override;
++  void ContextFetch(
++      const std::string& context_id,
++      const std::string& url,
++      std::optional<std::string> method,
++      std::unique_ptr<protocol::Array<protocol::Executor::ContextHeader>>
++          headers,
++      std::optional<protocol::Binary> body,
++      std::optional<std::string> profile_dir,
++      std::unique_ptr<ContextFetchCallback> callback) override;
+   protocol::Response AddSessionTab(const std::string& session_id,
+                                    const std::string& target_id,
+                                    const std::string& kind) override;
+diff --git a/chrome/browser/ui/views/executor/executor_handler_contexts.cc b/chrome/browser/ui/views/executor/executor_handler_contexts.cc
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/ui/views/executor/executor_handler_contexts.cc
+@@ -0,0 +1,200 @@
++// Copyright 2026 The Executor Browser Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++// The `Executor` domain's contexts ("contexts"): ExecutorHandler's
++// SetWindowContext, Get/Set/DeleteContextCookies and ContextFetch. A context
++// is a StoragePartition of the profile (chrome/browser/executor/
++// context_partition.h); the work is in agent_tabs.{h,cc} and
++// context_network.{h,cc}.
++
++#include <memory>
++#include <optional>
++#include <string>
++#include <utility>
++#include <vector>
++
++#include "base/functional/bind.h"
++#include "base/types/expected.h"
++#include "chrome/browser/devtools/protocol/executor.h"
++#include "chrome/browser/executor/context_partition.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ui/views/executor/agent_tabs.h"
++#include "chrome/browser/ui/views/executor/context_network.h"
++#include "chrome/browser/ui/views/executor/executor_handler.h"
++
++namespace executor {
++
++namespace {
++
++using protocol::Response;
++using Backend = protocol::Executor::Backend;
++
++// The profile whose partition `context_id` names, or the InvalidParams /
++// ServerError response to send instead.
++base::expected<Profile*, Response> ResolveContext(
++    const std::string& context_id,
++    const std::optional<std::string>& profile_dir) {
++  if (!IsValidContextId(context_id)) {
++    return base::unexpected(
++        Response::InvalidParams("contextId must be a lowercase UUID v4"));
++  }
++  base::expected<Profile*, std::string> profile = ProfileForContext(profile_dir);
++  if (!profile.has_value()) {
++    return base::unexpected(Response::ServerError(profile.error()));
++  }
++  return *profile;
++}
++
++void SendCookies(
++    std::unique_ptr<Backend::GetContextCookiesCallback> callback,
++    base::expected<
++        std::unique_ptr<protocol::Array<protocol::Executor::ContextCookie>>,
++        std::string> cookies) {
++  if (!cookies.has_value()) {
++    callback->sendFailure(Response::InvalidParams(cookies.error()));
++    return;
++  }
++  callback->sendSuccess(std::move(*cookies));
++}
++
++void SendCookiesSet(std::unique_ptr<Backend::SetContextCookiesCallback> callback,
++                    base::expected<void, std::string> done) {
++  if (!done.has_value()) {
++    callback->sendFailure(Response::InvalidParams(done.error()));
++    return;
++  }
++  callback->sendSuccess();
++}
++
++void SendCookiesDeleted(
++    std::unique_ptr<Backend::DeleteContextCookiesCallback> callback,
++    base::expected<int, std::string> deleted) {
++  if (!deleted.has_value()) {
++    callback->sendFailure(Response::InvalidParams(deleted.error()));
++    return;
++  }
++  callback->sendSuccess(*deleted);
++}
++
++void SendFetched(std::unique_ptr<Backend::ContextFetchCallback> callback,
++                 base::expected<ContextFetchResponse, std::string> response) {
++  if (!response.has_value()) {
++    callback->sendFailure(Response::ServerError(response.error()));
++    return;
++  }
++  auto headers =
++      std::make_unique<protocol::Array<protocol::Executor::ContextHeader>>();
++  for (auto& [name, value] : response->headers) {
++    headers->push_back(protocol::Executor::ContextHeader::Create()
++                           .SetName(std::move(name))
++                           .SetValue(std::move(value))
++                           .Build());
++  }
++  callback->sendSuccess(response->status, response->url, std::move(headers),
++                        protocol::Binary::fromString(std::move(response->body)));
++}
++
++}  // namespace
++
++Response ExecutorHandler::SetWindowContext(
++    int window_id,
++    std::optional<std::string> context_id) {
++  base::expected<void, std::string> result =
++      executor::SetWindowContext(window_id, std::move(context_id));
++  if (!result.has_value()) {
++    return Response::InvalidParams(result.error());
++  }
++  return Response::Success();
++}
++
++void ExecutorHandler::GetContextCookies(
++    const std::string& context_id,
++    std::unique_ptr<protocol::Array<std::string>> urls,
++    std::optional<std::string> profile_dir,
++    std::unique_ptr<GetContextCookiesCallback> callback) {
++  base::expected<Profile*, Response> profile =
++      ResolveContext(context_id, profile_dir);
++  if (!profile.has_value()) {
++    callback->sendFailure(std::move(profile.error()));
++    return;
++  }
++  std::vector<std::string> url_list;
++  if (urls) {
++    url_list = std::move(*urls);
++  }
++  executor::GetContextCookies(
++      *profile, context_id, std::move(url_list),
++      base::BindOnce(&SendCookies, std::move(callback)));
++}
++
++void ExecutorHandler::SetContextCookies(
++    const std::string& context_id,
++    std::unique_ptr<protocol::Array<protocol::Executor::ContextCookieParam>>
++        cookies,
++    std::optional<std::string> profile_dir,
++    std::unique_ptr<SetContextCookiesCallback> callback) {
++  base::expected<Profile*, Response> profile =
++      ResolveContext(context_id, profile_dir);
++  if (!profile.has_value()) {
++    callback->sendFailure(std::move(profile.error()));
++    return;
++  }
++  executor::SetContextCookies(
++      *profile, context_id, std::move(cookies),
++      base::BindOnce(&SendCookiesSet, std::move(callback)));
++}
++
++void ExecutorHandler::DeleteContextCookies(
++    const std::string& context_id,
++    const std::string& name,
++    const std::string& domain,
++    std::optional<std::string> path,
++    std::optional<std::string> profile_dir,
++    std::unique_ptr<DeleteContextCookiesCallback> callback) {
++  base::expected<Profile*, Response> profile =
++      ResolveContext(context_id, profile_dir);
++  if (!profile.has_value()) {
++    callback->sendFailure(std::move(profile.error()));
++    return;
++  }
++  executor::DeleteContextCookies(
++      *profile, context_id, name, domain, std::move(path),
++      base::BindOnce(&SendCookiesDeleted, std::move(callback)));
++}
++
++void ExecutorHandler::ContextFetch(
++    const std::string& context_id,
++    const std::string& url,
++    std::optional<std::string> method,
++    std::unique_ptr<protocol::Array<protocol::Executor::ContextHeader>>
++        headers,
++    std::optional<protocol::Binary> body,
++    std::optional<std::string> profile_dir,
++    std::unique_ptr<ContextFetchCallback> callback) {
++  base::expected<Profile*, Response> profile =
++      ResolveContext(context_id, profile_dir);
++  if (!profile.has_value()) {
++    callback->sendFailure(std::move(profile.error()));
++    return;
++  }
++  ContextFetchRequest request;
++  request.context_id = context_id;
++  request.url = url;
++  if (method) {
++    request.method = std::move(*method);
++  }
++  if (headers) {
++    for (const std::unique_ptr<protocol::Executor::ContextHeader>& header :
++         *headers) {
++      request.headers.emplace_back(header->GetName(), header->GetValue());
++    }
++  }
++  if (body) {
++    request.body = std::string(body->begin(), body->end());
++  }
++  executor::ContextFetch(*profile, std::move(request),
++                         base::BindOnce(&SendFetched, std::move(callback)));
++}
++
++}  // namespace executor
+diff --git a/chrome/browser/ui/views/executor/tab_model.cc b/chrome/browser/ui/views/executor/tab_model.cc
+--- a/chrome/browser/ui/views/executor/tab_model.cc
++++ b/chrome/browser/ui/views/executor/tab_model.cc
+@@ -11,6 +11,7 @@
+ #include "base/strings/string_number_conversions.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "chrome/browser/executor/agent_registry.h"
++#include "chrome/browser/executor/context_partition.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+@@ -143,6 +144,10 @@ std::unique_ptr<Tab> BuildTab(TabStripModel* model, int index) {
+           BuildPermissionRequest(contents)) {
+     result->SetPermissionRequest(std::move(request));
+   }
++  if (std::optional<std::string> context_id =
++          GetContextIdForWebContents(contents)) {
++    result->SetContextId(*context_id);
++  }
+   return result;
+ }
+ 
+@@ -186,6 +191,10 @@ std::unique_ptr<TabWindow> BuildTabWindow(BrowserWindowInterface* browser) {
+           .SetGroups(std::move(groups))
+           .Build();
+   window->SetBrowserContextId(profile->UniqueId());
++  if (std::optional<std::string> context_id =
++          GetWindowDefaultContextId(browser->GetSessionID().id())) {
++    window->SetDefaultContextId(*context_id);
++  }
+   return window;
+ }
+ 
+diff --git a/chrome/browser/web_applications/BUILD.gn b/chrome/browser/web_applications/BUILD.gn
+--- a/chrome/browser/web_applications/BUILD.gn
++++ b/chrome/browser/web_applications/BUILD.gn
+@@ -556,6 +556,7 @@ source_set("web_applications") {
+     "//chrome/browser/browsing_data",
+     "//chrome/browser/browsing_data:constants",
+     "//chrome/browser/content_settings:content_settings_factory",
++    "//chrome/browser/executor:context_partition",
+     "//chrome/browser/favicon",
+     "//chrome/browser/image_decoder",
+     "//chrome/browser/metrics",
+diff --git a/chrome/browser/web_applications/commands/garbage_collect_storage_partitions_command.cc b/chrome/browser/web_applications/commands/garbage_collect_storage_partitions_command.cc
+--- a/chrome/browser/web_applications/commands/garbage_collect_storage_partitions_command.cc
++++ b/chrome/browser/web_applications/commands/garbage_collect_storage_partitions_command.cc
+@@ -14,6 +14,7 @@
+ #include "base/functional/concurrent_closures.h"
+ #include "base/memory/weak_ptr.h"
+ #include "base/values.h"
++#include "chrome/browser/executor/context_partition.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/web_applications/extensions_manager.h"
+ #include "chrome/browser/web_applications/locks/all_apps_lock.h"
+@@ -74,6 +75,12 @@ void GarbageCollectStoragePartitionsCommand::DoGarbageCollection() {
+   // Get all paths from Web App system.
+   allowlist.merge(lock_->isolation_delegate().GetIsolatedStoragePaths());
+ 
++  // Executor Browser: contexts' StoragePartitions are not loaded at
++  // startup, and GarbageCollectStoragePartitions() deletes every unlisted
++  // directory under Storage/ext/. Keep them all (context-partition.patch).
++  allowlist.insert(
++      profile_->GetPath().Append(executor::ContextPartitionsRelativeDir()));
++
+   base::ListValue* debug_paths =
+       GetMutableDebugValue().EnsureList("allow_list_paths");
+   for (const auto& path : allowlist) {
+diff --git a/content/browser/browsing_instance.cc b/content/browser/browsing_instance.cc
+--- a/content/browser/browsing_instance.cc
++++ b/content/browser/browsing_instance.cc
+@@ -72,6 +72,17 @@ scoped_refptr<SiteInstanceImpl> BrowsingInstance::GetSiteInstanceForURL(
+     return site_instance;
+   }
+ 
++  // Executor Browser: a fixed StoragePartition is fixed from the first
++  // SiteInstance on, even one left unassigned below (about:blank, an empty
++  // URL): SiteInstanceImpl's constructor gives an unassigned SiteInstance of
++  // this BrowsingInstance this partition, not the default one, and later
++  // navigations keep it (context-partition.patch). Guests carry theirs in an
++  // always assigned SiteInfo.
++  if (is_fixed_storage_partition_ && !isolation_context_.is_guest() &&
++      !storage_partition_config_.has_value()) {
++    storage_partition_config_ = site_info.GetStoragePartitionConfig();
++  }
++
+   // No current SiteInstance for this site, so let's create one.
+   scoped_refptr<SiteInstanceImpl> instance = new SiteInstanceImpl(this);
+ 
+diff --git a/content/browser/browsing_instance.h b/content/browser/browsing_instance.h
+--- a/content/browser/browsing_instance.h
++++ b/content/browser/browsing_instance.h
+@@ -132,6 +132,13 @@ class CONTENT_EXPORT BrowsingInstance final
+   // tags, this always returns true.
+   bool is_fixed_storage_partition() { return is_fixed_storage_partition_; }
+ 
++  // The StoragePartitionConfig every SiteInstance in this BrowsingInstance
++  // uses, once known (see `storage_partition_config_`).
++  const std::optional<StoragePartitionConfig>& storage_partition_config()
++      const {
++    return storage_partition_config_;
++  }
++
+   // Returns whether this BrowsingInstance has registered a SiteInstance for
+   // the site of |site_info|.
+   bool HasSiteInstance(const SiteInfo& site_info);
+@@ -323,7 +330,10 @@ class CONTENT_EXPORT BrowsingInstance final
+   // The StoragePartitionConfig that must be used by all SiteInstances in this
+   // BrowsingInstance. This will be set to the StoragePartitionConfig of the
+   // first SiteInstance that has its SiteInfo assigned in this
+-  // BrowsingInstance, and cannot be changed afterwards.
++  // BrowsingInstance, and cannot be changed afterwards. Executor Browser: a
++  // BrowsingInstance with a fixed StoragePartition sets it when it creates its
++  // first SiteInstance, even one left without a site (about:blank), so that
++  // SiteInstance is in the fixed partition too (context-partition.patch).
+   //
+   // See crbug.com/1212266 for more context on why we track the
+   // StoragePartitionConfig here.
+diff --git a/content/browser/preloading/prerender/prerender_host_registry.cc b/content/browser/preloading/prerender/prerender_host_registry.cc
+--- a/content/browser/preloading/prerender/prerender_host_registry.cc
++++ b/content/browser/preloading/prerender/prerender_host_registry.cc
+@@ -38,6 +38,7 @@
+ #include "content/browser/renderer_host/frame_tree_node.h"
+ #include "content/browser/renderer_host/navigation_request.h"
+ #include "content/browser/renderer_host/render_frame_host_impl.h"
++#include "content/browser/site_instance_impl.h"
+ #include "content/browser/web_contents/web_contents_impl.h"
+ #include "content/common/frame.mojom.h"
+ #include "content/public/browser/preloading.h"
+@@ -619,6 +620,19 @@ PrerenderHostId PrerenderHostRegistry::CreateAndStartHost(
+         NOTREACHED();
+     }
+ 
++    // Executor Browser: PrerenderHost creates its SiteInstance in the default
++    // StoragePartition. A page pinned to a fixed partition (<webview>, an
++    // Executor context tab) must not prerender, or activation would swap a
++    // default-partition page into the tab (context-partition.patch).
++    if (initiator_web_contents.GetPrimaryMainFrame()
++            ->GetSiteInstance()
++            ->IsFixedStoragePartition()) {
++      builder.RejectAsNotEligible(
++          attributes,
++          PrerenderFinalStatus::kPreloadingUnsupportedByWebContents);
++      return PrerenderHostId();
++    }
++
+     // Don't prerender when the initiator is in the background and its type is
+     // `kEmbedder`, as current implementation doesn't use `pending_prerenders_`
+     // when kEmbedder.
+diff --git a/content/browser/site_info.cc b/content/browser/site_info.cc
+--- a/content/browser/site_info.cc
++++ b/content/browser/site_info.cc
+@@ -275,6 +275,23 @@ SiteInfo SiteInfo::CreateForGuest(
+       EmbedderIsolationInfo::CreateNone());
+ }
+ 
++// static
++SiteInfo SiteInfo::CreateForUnassignedFixedStoragePartition(
++    BrowserContext* browser_context,
++    const StoragePartitionConfig& partition_config) {
++  return SiteInfo(
++      AgentClusterKey(),
++      /*site_url=*/GURL(),
++      /*is_sandboxed=*/false, UrlInfo::kInvalidUniqueSandboxId,
++      partition_config, WebExposedIsolationInfo::CreateNonIsolated(),
++      WebExposedIsolationLevel::kNotIsolated,
++      /*is_guest=*/false,
++      /*does_site_request_dedicated_process_for_coop=*/false,
++      /*is_jit_disabled=*/false, /*are_v8_optimizations_disabled=*/false,
++      /*is_fenced=*/false, browser_context->UniqueToken(),
++      EmbedderIsolationInfo::CreateNone());
++}
++
+ // static
+ SiteInfo SiteInfo::Create(const IsolationContext& isolation_context,
+                           const UrlInfo& url_info) {
+diff --git a/content/browser/site_info.h b/content/browser/site_info.h
+--- a/content/browser/site_info.h
++++ b/content/browser/site_info.h
+@@ -96,6 +96,15 @@ class CONTENT_EXPORT SiteInfo : public SecurityPrincipal {
+       BrowserContext* browser_context,
+       const StoragePartitionConfig& partition_config);
+ 
++  // Executor Browser: the SiteInfo of a SiteInstance that has no site yet
++  // (about:blank, an empty URL) in a BrowsingInstance with a fixed
++  // StoragePartition: SiteInfo(browser_context), but in `partition_config`,
++  // so that the SiteInstance, its process and every later navigation stay in
++  // that StoragePartition (context-partition.patch).
++  static SiteInfo CreateForUnassignedFixedStoragePartition(
++      BrowserContext* browser_context,
++      const StoragePartitionConfig& partition_config);
++
+   // This function returns a SiteInfo with the appropriate site_url and
+   // process_lock_url computed. This function can only be called on the UI
+   // thread because it must be able to compute an effective URL.
+diff --git a/content/browser/site_instance_impl.cc b/content/browser/site_instance_impl.cc
+--- a/content/browser/site_instance_impl.cc
++++ b/content/browser/site_instance_impl.cc
+@@ -115,6 +115,21 @@ SiteInstanceImpl::SiteInstanceImpl(BrowsingInstance* browsing_instance)
+       is_for_service_worker_(false),
+       process_assignment_(SiteInstanceProcessAssignment::UNKNOWN) {
+   CHECK(browsing_instance, base::NotFatalUntil::M158);
++  // Executor Browser: until it has a site, a SiteInstance reports the
++  // default StoragePartition. In a BrowsingInstance whose StoragePartition is
++  // fixed (CreateForFixedStoragePartition() with about:blank or an empty URL)
++  // it reports that partition instead: its process is created there, and
++  // navigations, which take the partition of a fixed-partition SiteInstance
++  // from GetSecurityPrincipal(), stay there. BrowsingInstance::
++  // RegisterSiteInstance() CHECKs that the SiteInfo it is later assigned keeps
++  // it (context-partition.patch).
++  if (browsing_instance->is_fixed_storage_partition() &&
++      !browsing_instance->isolation_context().is_guest() &&
++      browsing_instance->storage_partition_config().has_value()) {
++    site_info_ = SiteInfo::CreateForUnassignedFixedStoragePartition(
++        browsing_instance->browser_context(),
++        *browsing_instance->storage_partition_config());
++  }
+ }
+ 
+ SiteInstanceImpl::~SiteInstanceImpl() {
+diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
+--- a/content/browser/web_contents/web_contents_impl.cc
++++ b/content/browser/web_contents/web_contents_impl.cc
+@@ -5780,6 +5780,14 @@ FrameTree* WebContentsImpl::CreateNewWindow(
+       // as long as they preserve the guest's StoragePartition.
+       site_instance =
+           SiteInstance::CreateForGuest(GetBrowserContext(), partition_config);
++    } else if (source_site_instance->IsFixedStoragePartition()) {
++      // Executor Browser: a noopener window of a page whose StoragePartition
++      // is fixed (an Executor context tab) gets a new BrowsingInstance in the
++      // same fixed partition, as guests do above. Without this, target=_blank
++      // links (noopener by default) would open in the default partition
++      // (context-partition.patch).
++      site_instance = SiteInstance::CreateForFixedStoragePartition(
++          GetBrowserContext(), GURL(), partition_config);
+     } else {
+       site_instance = SiteInstance::Create(GetBrowserContext());
+     }
+@@ -5825,7 +5833,10 @@ FrameTree* WebContentsImpl::CreateNewWindow(
+   // TODO(crbug.com/40234240): Instead of filtering out the guest case here,
+   // check it and drop prerender requests before starting prerendering.
+   std::unique_ptr<WebContentsImpl> new_contents;
+-  if (!is_guest) {
++  // Executor Browser: pre-created prerender WebContents are always in the
++  // default StoragePartition (PrerenderNewTabHandle), so a fixed-partition
++  // opener never takes one (context-partition.patch).
++  if (!is_guest && !source_site_instance->IsFixedStoragePartition()) {
+     new_contents =
+         GetPrerenderHostRegistry()->TakePreCreatedWebContentsForNewTabIfExists(
+             params, create_params);

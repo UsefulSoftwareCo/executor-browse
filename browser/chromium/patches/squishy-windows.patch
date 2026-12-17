@@ -1,0 +1,365 @@
+diff --git a/chrome/app/chrome_exe_main_win.cc b/chrome/app/chrome_exe_main_win.cc
+--- a/chrome/app/chrome_exe_main_win.cc
++++ b/chrome/app/chrome_exe_main_win.cc
+@@ -47,7 +47,7 @@
+ #include "chrome/common/chrome_switches.h"
+ #include "chrome/install_static/initialize_from_primary_module.h"
+ #include "chrome/install_static/install_util.h"
+-#include "chrome/install_static/user_data_dir.h"
++#include "chrome/install_static/squishy_startup_win.h"
+ #include "components/crash/core/app/crash_switches.h"
+ #include "components/crash/core/app/crashpad.h"
+ #include "components/crash/core/app/fallback_crash_handling_win.h"
+@@ -110,37 +110,6 @@
+   base::SetCurrentDirectory(
+       base::FilePath(base::FilePath::StringViewType(&buffer[0], length))
+           .DirName());
+-}
+-
+-bool IsFastStartSwitch(const std::string& command_line_switch) {
+-  return command_line_switch == switches::kProfileDirectory;
+-}
+-
+-bool ContainsNonFastStartFlag(const base::CommandLine& command_line) {
+-  const base::CommandLine::SwitchMap& switches = command_line.GetSwitches();
+-  if (switches.size() > 1)
+-    return true;
+-  for (base::CommandLine::SwitchMap::const_iterator it = switches.begin();
+-       it != switches.end(); ++it) {
+-    if (!IsFastStartSwitch(it->first))
+-      return true;
+-  }
+-  return false;
+-}
+-
+-bool AttemptFastNotify(const base::CommandLine& command_line) {
+-  if (ContainsNonFastStartFlag(command_line))
+-    return false;
+-
+-  base::FilePath user_data_dir;
+-  if (!chrome::GetDefaultUserDataDirectory(&user_data_dir))
+-    return false;
+-  policy::path_parser::CheckUserDataDirPolicy(&user_data_dir);
+-
+-  HWND chrome = FindRunningChromeWindow(user_data_dir);
+-  if (!chrome)
+-    return false;
+-  return AttemptToNotifyRunningChrome(chrome) == NotifyChromeResult::kSuccess;
+ }
+ 
+ // Returns true if the child process |command_line| contains a /prefetch:#
+@@ -266,7 +235,10 @@
+ 
+   SetCwdForBrowserProcess();
+   install_static::InitializeFromPrimaryModule();
+-  SignalInitializeCrashReporting();
++  if (!install_static::InitializeWithoutHostSecrets(
++          [] { SignalInitializeCrashReporting(); })) {
++    return EXIT_FAILURE;
++  }
+   if (IsBrowserProcess())
+     DisableDelayLoadFailureHooksForMainExecutable();
+ #if defined(ARCH_CPU_32_BITS)
+@@ -370,8 +342,8 @@
+     WaitForParentProcess(command_line);
+   }
+ 
+-  if (AttemptFastNotify(*command_line))
+-    return 0;
++  // Squishy selects its persistent profile in chrome.dll. Let the normal
++  // process singleton forward launches there, after profile selection.
+ 
+   // Load and launch the chrome dll. *Everything* happens inside.
+   VLOG(1) << "About to load main DLL.";
+diff --git a/chrome/app/chrome_main_delegate.cc b/chrome/app/chrome_main_delegate.cc
+--- a/chrome/app/chrome_main_delegate.cc
++++ b/chrome/app/chrome_main_delegate.cc
+@@ -646,6 +646,22 @@
+ // Initializes the user data dir. Must be called before InitializeLocalState().
+ void InitializeUserDataDir(base::CommandLine* command_line) {
+ #if BUILDFLAG(IS_WIN)
++  // chrome_elf reads the OS command line before Squishy selects its
++  // persistent profile. Honor policy and fail closed on a mismatched host.
++  if (!command_line->HasSwitch(switches::kProcessType) &&
++      command_line->HasSwitch("squishy-local-backend") &&
++      command_line->HasSwitch(switches::kUserDataDir)) {
++    const auto requested = command_line->GetSwitchValuePath(switches::kUserDataDir);
++    auto effective = requested;
++    policy::path_parser::CheckUserDataDirPolicy(&effective);
++    if (requested != effective || !effective.IsAbsolute()) {
++      LOG(ERROR) << "Squishy: UserDataDir policy changed during startup.";
++      base::Process::TerminateCurrentProcessImmediately(1);
++    }
++    CHECK(base::PathService::OverrideAndCreateIfNeeded(
++        chrome::DIR_USER_DATA, effective, true, true));
++    return;
++  }
+   // Reach out to chrome_elf for the truth on the user data directory.
+   // Note that in tests, this links to chrome_elf_test_stubs.
+   wchar_t user_data_dir_buf[MAX_PATH], invalid_user_data_dir_buf[MAX_PATH];
+diff --git a/chrome/install_static/chromium_install_modes.h b/chrome/install_static/chromium_install_modes.h
+--- a/chrome/install_static/chromium_install_modes.h
++++ b/chrome/install_static/chromium_install_modes.h
+@@ -21,7 +21,7 @@
+ 
+ // The brand-specific product name to be included as a component of the install
+ // and user data directory paths.
+-inline constexpr wchar_t kProductPathName[] = L"Chromium";
++inline constexpr wchar_t kProductPathName[] = L"Squishy Browser";
+ 
+ // The brand-specific safe browsing client name.
+ inline constexpr char kSafeBrowsingName[] = "chromium";
+@@ -54,15 +54,15 @@
+         .logo_suffix = L"",  // No logo suffix for the primary install mode.
+         .app_guid =
+             L"",  // Empty app_guid since no integration with Google Update.
+-        .base_app_name = L"Chromium",              // A distinct base_app_name.
+-        .base_app_id = L"Chromium",                // A distinct base_app_id.
+-        .browser_prog_id_prefix = L"ChromiumHTM",  // Browser ProgID prefix.
++        .base_app_name = L"Squishy Browser",              // A distinct base_app_name.
++        .base_app_id = L"Squishy.Browser",                // A distinct base_app_id.
++        .browser_prog_id_prefix = L"SquishyHTM",  // Browser ProgID prefix.
+         .browser_prog_id_description =
+-            L"Chromium HTML Document",  // Browser ProgID description.
+-        .direct_launch_url_scheme = "chromium",
+-        .pdf_prog_id_prefix = L"ChromiumPDF",  // PDF ProgID prefix.
++            L"Squishy HTML Document",  // Browser ProgID description.
++        .direct_launch_url_scheme = "squishy",
++        .pdf_prog_id_prefix = L"SquishyPDF",  // PDF ProgID prefix.
+         .pdf_prog_id_description =
+-            L"Chromium PDF Document",  // PDF ProgID description.
++            L"Squishy PDF Document",  // PDF ProgID description.
+         .active_setup_guid =
+             L"{7D2B3E1D-D096-4594-9D8F-A6667F12E0AC}",  // Active Setup
+                                                         // GUID.
+diff --git a/rlz/BUILD.gn b/rlz/BUILD.gn
+--- a/rlz/BUILD.gn
++++ b/rlz/BUILD.gn
+@@ -205,7 +205,7 @@
+   }
+ }
+ 
+-if (!is_ios && !is_android) {
++if (enable_rlz_support && !is_ios && !is_android) {
+   executable("rlz_id") {
+     sources = [ "examples/rlz_id.cc" ]
+     deps = [
+diff --git a/chrome/installer/setup/BUILD.gn b/chrome/installer/setup/BUILD.gn
+--- a/chrome/installer/setup/BUILD.gn
++++ b/chrome/installer/setup/BUILD.gn
+@@ -43,7 +43,6 @@
+       "//components/crash/core/app:crash_export_thunks",
+       "//components/crash/core/app:run_as_crashpad_handler",
+       "//content/public/common:static_switches",
+-      "//rlz:rlz_lib_no_network",
+       "//services/webnn:buildflags",
+       "//url",
+     ]
+diff --git a/chrome/installer/setup/uninstall.cc b/chrome/installer/setup/uninstall.cc
+--- a/chrome/installer/setup/uninstall.cc
++++ b/chrome/installer/setup/uninstall.cc
+@@ -67,8 +67,6 @@
+ #include "chrome/installer/util/work_item.h"
+ #include "chrome/windows_services/elevated_tracing_service/service_integration.h"
+ #include "content/public/common/result_codes.h"
+-#include "rlz/lib/rlz_lib_clear.h"
+-#include "rlz/lib/supplementary_branding.h"
+ 
+ using base::win::RegKey;
+ 
+@@ -103,22 +101,6 @@
+   AddOsUpgradeWorkItems(installer_state, base::FilePath(), base::Version(),
+                         work_item_list.get());
+   work_item_list->Do();
+-}
+-
+-void ClearRlzProductState() {
+-  const rlz_lib::AccessPoint points[] = {rlz_lib::CHROME_OMNIBOX,
+-                                         rlz_lib::CHROME_HOME_PAGE,
+-                                         rlz_lib::CHROME_APP_LIST};
+-
+-  rlz_lib::ClearProductState(rlz_lib::CHROME, points);
+-
+-  // If chrome has been reactivated, clear all events for this brand as well.
+-  std::wstring reactivation_brand_wide;
+-  if (GoogleUpdateSettings::GetReactivationBrand(&reactivation_brand_wide)) {
+-    std::string reactivation_brand(base::WideToASCII(reactivation_brand_wide));
+-    rlz_lib::SupplementaryBranding branding(reactivation_brand.c_str());
+-    rlz_lib::ClearProductState(rlz_lib::CHROME, points);
+-  }
+ }
+ 
+ // Removes all files from the installer directory. Returns false in case of an
+@@ -923,8 +905,6 @@
+   // Chrome is not in use so lets uninstall Chrome by deleting various files
+   // and registry entries. Here we will just make best effort and keep going
+   // in case of errors.
+-  ClearRlzProductState();
+-
+   auto_launch_util::DisableStartAtLogin();
+ 
+   base::FilePath chrome_proxy_exe(
+diff --git a/chrome/installer/mini_installer/BUILD.gn b/chrome/installer/mini_installer/BUILD.gn
+--- a/chrome/installer/mini_installer/BUILD.gn
++++ b/chrome/installer/mini_installer/BUILD.gn
+@@ -239,6 +239,7 @@
+     }
+     if (!use_v8_context_snapshot || include_both_v8_snapshots) {
+       inputs += [ "$root_out_dir/snapshot_blob.bin" ]
++      deps += [ "//v8:run_mksnapshot_default" ]
+       args += [ "--include_snapshotblob=1" ]
+     }
+   }
+diff --git a/chrome/install_static/BUILD.gn b/chrome/install_static/BUILD.gn
+--- a/chrome/install_static/BUILD.gn
++++ b/chrome/install_static/BUILD.gn
+@@ -46,6 +46,7 @@
+       "policy_path_parser.h",
+       "product_install_details.cc",
+       "product_install_details.h",
++      "squishy_startup_win.h",
+       "user_data_dir.cc",
+       "user_data_dir.h",
+     ]
+diff --git a/chrome/install_static/user_data_dir.cc b/chrome/install_static/user_data_dir.cc
+--- a/chrome/install_static/user_data_dir.cc
++++ b/chrome/install_static/user_data_dir.cc
+@@ -15,6 +15,7 @@
+ #include "chrome/install_static/install_details.h"
+ #include "chrome/install_static/install_util.h"
+ #include "chrome/install_static/policy_path_parser.h"
++#include "chrome/install_static/squishy_startup_win.h"
+ 
+ namespace install_static {
+ 
+@@ -27,12 +28,12 @@
+ // Retrieves a registry policy for the user data directory from the registry, if
+ // one is set. If there's none set in either HKLM or HKCU, |user_data_dir| will
+ // be unmodified.
+-void GetUserDataDirFromRegistryPolicyIfSet(const InstallConstants& mode,
+-                                           std::wstring* user_data_dir) {
++void GetUserDataDirFromRegistryPolicyIfSet(std::wstring* user_data_dir) {
+   assert(user_data_dir);
+   std::wstring policies_path = L"SOFTWARE\\Policies\\";
+-  AppendChromeInstallSubDirectory(mode, false /* !include_suffix */,
+-                                  &policies_path);
++  // Keep the managed policy namespace used by kRegistryChromePolicyKey.
++  // The application path is branded separately.
++  policies_path.append(L"Chromium");
+ 
+   std::wstring value;
+ 
+@@ -103,9 +104,25 @@
+   return true;
+ }
+ 
+-// Returns true if the |command_line| contains --headless switch.
+-bool IsHeadlessMode(const std::wstring& command_line) {
+-  return GetCommandLineSwitch(command_line, L"headless").has_value();
++bool NeedsTempHeadlessProfile(const std::wstring& command_line) {
++  if (!GetCommandLineSwitch(command_line, L"headless")) {
++    return false;
++  }
++  // PrepareHostStartup supplies the persistent profile before InitHeadlessMode.
++  // For stock headless commands Chromium still owns the temporary directory.
++  if (GetCommandLineSwitch(command_line, L"dump-dom") ||
++      GetCommandLineSwitch(command_line, L"version") ||
++      GetCommandLineSwitch(command_line, L"product-version")) {
++    return true;
++  }
++  std::wstring executable(32768, L'\0');
++  const DWORD length = ::GetModuleFileNameW(nullptr, executable.data(),
++                                            executable.size());
++  if (!length || length >= executable.size()) {
++    return true;
++  }
++  executable.resize(length);
++  return !HasSquishyHost(executable);
+ }
+ 
+ }  // namespace
+@@ -117,14 +134,14 @@
+   std::wstring user_data_dir =
+       GetCommandLineSwitchValue(command_line, kUserDataDirSwitch);
+ 
+-  GetUserDataDirFromRegistryPolicyIfSet(mode, &user_data_dir);
++  GetUserDataDirFromRegistryPolicyIfSet(&user_data_dir);
+ 
+   // Headless Chrome instances are expected to run in parallel with the headful
+   // Chrome and other headless Chrome instances. In order to do so, headless
+   // Chrome needs a dedicated user data directory for each headless instance.
+   // Provide one here unless user data directory is explicitly specified.
+   g_temp_user_data_dir_created_for_headless = false;
+-  if (user_data_dir.empty() && IsHeadlessMode(command_line)) {
++  if (user_data_dir.empty() && NeedsTempHeadlessProfile(command_line)) {
+     // Avoid calling IsBrowserProcess() here because process type may not be
+     // initialized yet at this point. This happens in unit tests.
+     assert(GetCommandLineSwitchValue(command_line, kProcessType).empty());
+--- a/chrome/browser/profiles/profile_shortcut_manager_win.cc
++++ b/chrome/browser/profiles/profile_shortcut_manager_win.cc
+@@ -80,3 +80,3 @@
+ // change, etc).
+-const int kCurrentProfileIconVersion = 10;
++const int kCurrentProfileIconVersion = 11;
+ 
+--- a/chrome/browser/policy/configuration_policy_handler_list_factory.cc
++++ b/chrome/browser/policy/configuration_policy_handler_list_factory.cc
+@@ -1904,7 +1904,4 @@
+     prefs::kRendererAppContainerEnabled,
+     base::Value::Type::BOOLEAN },
+-  { key::kBoundSessionCredentialsEnabled,
+-    prefs::kBoundSessionCredentialsEnabled,
+-    base::Value::Type::BOOLEAN },
+   { key::kBrowserLegacyExtensionPointsBlocked,
+     prefs::kBlockBrowserLegacyExtensionPoints,
+--- a/chrome/browser/signin/BUILD.gn
++++ b/chrome/browser/signin/BUILD.gn
+@@ -405,6 +405,5 @@
+ 
+   if (enable_dice_support && is_win) {
+-    sources += [ "signin_util_win.cc" ]
+-    deps += [ "//chrome/browser/first_run" ]
++    sources += [ "signin_util_win_disabled.cc" ]
+   }
+ 
+--- a/chrome/browser/safe_browsing/BUILD.gn
++++ b/chrome/browser/safe_browsing/BUILD.gn
+@@ -9,3 +9,9 @@
+ static_library("safe_browsing") {
++  if (is_win && is_clang && safe_browsing_mode == 0 &&
++      !enterprise_cloud_content_analysis) {
++    # With no sources llvm-lib needs an explicit request to emit the archive.
++    arflags = [ "/llvmlibempty" ]
++  }
++
+   if (false) {
+   public = [
+--- a/components/safe_browsing/core/browser/ping_manager.cc
++++ b/components/safe_browsing/core/browser/ping_manager.cc
+@@ -29,5 +29,4 @@
+ #include "components/safe_browsing/core/browser/db/sb_protocol_manager_util.h"
+ #include "components/safe_browsing/core/browser/safe_browsing_hats_delegate.h"
+-#include "components/safe_browsing/core/browser/user_population.h"
+ #include "components/safe_browsing/core/common/features.h"
+ #include "components/safe_browsing/core/common/proto/csd.pb.h"
+@@ -609,6 +608,4 @@
+   if (!get_user_population_callback_.is_null()) {
+     *report->mutable_population() = get_user_population_callback_.Run();
+-    // TODO(crbug.com/372395685): Remove this post feature launch.
+-    GetExperimentStatus({&kLocalListsUseSBv5}, report->mutable_population());
+   }
+   if (!get_page_load_token_callback_.is_null()) {
+--- a/chrome/app/chrome_crash_reporter_client_win.cc
++++ b/chrome/app/chrome_crash_reporter_client_win.cc
+@@ -55,5 +55,10 @@
+     std::wstring user_data_dir;
+     if (process_type.empty()) {
+-      install_static::GetUserDataDirectory(&user_data_dir, nullptr);
++      // Crashpad creates only the last component of its database path.
++      // Squishy selects a separate browser profile later, so a fresh account
++      // may never have the default User Data directory.
++      if (install_static::GetUserDataDirectory(&user_data_dir, nullptr)) {
++        install_static::RecursiveDirectoryCreate(user_data_dir);
++      }
+ 
+       // Initialize the shared memory that contains the `SystemProfile` only in

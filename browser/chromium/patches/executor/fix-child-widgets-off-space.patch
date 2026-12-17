@@ -1,0 +1,112 @@
+diff --git a/chrome/browser/ui/views/executor/widget_enumerator_mac.mm b/chrome/browser/ui/views/executor/widget_enumerator_mac.mm
+--- a/chrome/browser/ui/views/executor/widget_enumerator_mac.mm
++++ b/chrome/browser/ui/views/executor/widget_enumerator_mac.mm
+@@ -205,7 +205,10 @@ std::vector<WidgetGroup> EnumerateWidgetGroups(bool include_hidden) {
+     if (!widget || widget->IsClosed() || !seen.insert(widget).second) {
+       continue;
+     }
+-    if (!include_hidden && !(window.visible && widget->IsVisible())) {
++    // Widget visibility, not the NSWindow's: a child of a window on another
++    // Space is shown for views before AppKit orders it in
++    // (NativeWidgetMacNSWindowHost::UpdateShownOffSpace).
++    if (!include_hidden && !widget->IsVisible()) {
+       continue;
+     }
+     widgets.push_back(widget);
+diff --git a/ui/views/cocoa/native_widget_mac_ns_window_host.h b/ui/views/cocoa/native_widget_mac_ns_window_host.h
+--- a/ui/views/cocoa/native_widget_mac_ns_window_host.h
++++ b/ui/views/cocoa/native_widget_mac_ns_window_host.h
+@@ -275,6 +275,10 @@ class VIEWS_EXPORT NativeWidgetMacNSWindowHost
+ 
+   void SetVisibilityState(remote_cocoa::mojom::WindowVisibilityState new_state);
+ 
++  // Executor: true while this child widget is shown for views but not yet
++  // ordered in by AppKit, because its parent window is on another Space.
++  bool IsShownOffSpace() const { return shown_off_space_; }
++
+   // Add a NSEvent local event monitor, which will send events to `client`
+   // before they are dispatched to their ordinary target. Clients may specify
+   // that they have handled an event, which will prevent further dispatch. All
+@@ -566,9 +570,16 @@ class VIEWS_EXPORT NativeWidgetMacNSWindowHost
+   gfx::Rect window_bounds_in_screen_;
+   gfx::Rect content_bounds_in_screen_;
+   std::vector<uint8_t> state_restoration_data_;
++  // Executor: marks a shown child of a window on another Space visible for
++  // views, and clears that mark when it is hidden.
++  void UpdateShownOffSpace(
++      remote_cocoa::mojom::WindowVisibilityState new_state);
++
+   bool is_visible_ = false;
+   // This tracks -[NSWindow isOnActiveSpace].
+   bool is_on_active_space_ = false;
++  // Executor: see UpdateShownOffSpace().
++  bool shown_off_space_ = false;
+   bool target_fullscreen_state_ = false;
+   bool in_fullscreen_transition_ = false;
+   bool is_miniaturized_ = false;
+diff --git a/ui/views/cocoa/native_widget_mac_ns_window_host.mm b/ui/views/cocoa/native_widget_mac_ns_window_host.mm
+--- a/ui/views/cocoa/native_widget_mac_ns_window_host.mm
++++ b/ui/views/cocoa/native_widget_mac_ns_window_host.mm
+@@ -916,6 +916,7 @@ void NativeWidgetMacNSWindowHost::SetVisibilityState(
+   }
+ 
+   GetNSWindowMojo()->SetVisibilityState(new_state);
++  UpdateShownOffSpace(new_state);
+ 
+   if (WidgetActivationDelegate::Get()) {
+     WidgetActivationDelegate::Get()->MaybeActivate(
+@@ -924,6 +925,36 @@ void NativeWidgetMacNSWindowHost::SetVisibilityState(
+   }
+ }
+ 
++// AppKit does not order in a child of a window that is on another Space:
++// NativeWidgetNSWindowBridge::OrderChildren() defers it, because ordering it in
++// would switch Spaces. It orders the child in once that Space is active. Until
++// then the child stays hidden for views too, so a menu or bubble that an
++// automation agent opens in a window the person is not looking at (for
++// example while they use another app full screen) neither paints nor takes
++// input, and the agent cannot see or operate it. Treat such a child as shown
++// for views: it paints, can be captured and handles injected input. Nothing
++// changes on screen.
++void NativeWidgetMacNSWindowHost::UpdateShownOffSpace(
++    remote_cocoa::mojom::WindowVisibilityState new_state) {
++  const bool wants_visible =
++      new_state != WindowVisibilityState::kHideWindow &&
++      new_state != WindowVisibilityState::kMiniaturizeWindow;
++  if (!wants_visible) {
++    if (shown_off_space_) {
++      shown_off_space_ = false;
++      OnVisibilityChanged(false);
++    }
++    return;
++  }
++  if (is_visible_ || !parent_ || !parent_->is_visible_ ||
++      !in_process_ns_window_ || !parent_->in_process_ns_window_ ||
++      [parent_->in_process_ns_window_ isOnActiveSpace]) {
++    return;
++  }
++  shown_off_space_ = true;
++  OnVisibilityChanged(true);
++}
++
+ void NativeWidgetMacNSWindowHost::GetAttachedNativeViewHostViewsRecursive(
+     View* view,
+     std::vector<NSView*>* order) const {
+@@ -1182,6 +1213,17 @@ void NativeWidgetMacNSWindowHost::OnVisibilityChanged(bool window_visible) {
+   is_visible_ = window_visible;
+   UpdateCompositorVisibility();
+ 
++  // Executor: AppKit hides real children with their parent; children shown
++  // only for views (UpdateShownOffSpace) must follow too.
++  if (!is_visible_) {
++    for (NativeWidgetMacNSWindowHost* child : children_) {
++      if (child->shown_off_space_) {
++        child->shown_off_space_ = false;
++        child->OnVisibilityChanged(false);
++      }
++    }
++  }
++
+   Widget* widget = GetWidget();
+   if (!widget) {
+     return;

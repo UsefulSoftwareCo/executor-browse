@@ -1,0 +1,115 @@
+diff --git a/chrome/browser/ui/javascript_dialogs/BUILD.gn b/chrome/browser/ui/javascript_dialogs/BUILD.gn
+--- a/chrome/browser/ui/javascript_dialogs/BUILD.gn
++++ b/chrome/browser/ui/javascript_dialogs/BUILD.gn
+@@ -55,6 +55,7 @@ source_set("impl") {
+   } else {
+     sources += [ "javascript_tab_modal_dialog_manager_delegate_desktop.cc" ]
+     deps += [
++      "//chrome/browser/executor:agent_registry",
+       "//chrome/browser/ui:tab_modal_confirm_dialog",
+       "//chrome/browser/ui/tabs:tab_strip",
+     ]
+diff --git a/chrome/browser/ui/javascript_dialogs/javascript_tab_modal_dialog_manager_delegate_desktop.cc b/chrome/browser/ui/javascript_dialogs/javascript_tab_modal_dialog_manager_delegate_desktop.cc
+--- a/chrome/browser/ui/javascript_dialogs/javascript_tab_modal_dialog_manager_delegate_desktop.cc
++++ b/chrome/browser/ui/javascript_dialogs/javascript_tab_modal_dialog_manager_delegate_desktop.cc
+@@ -7,6 +7,7 @@
+ #include <algorithm>
+ #include <utility>
+ 
++#include "chrome/browser/executor/agent_registry.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+@@ -119,6 +120,13 @@ bool JavaScriptTabModalDialogManagerDelegateDesktop::CanShowModalUI() {
+   return tab && tab->CanShowModalUI();
+ }
+ 
++bool JavaScriptTabModalDialogManagerDelegateDesktop::KeepsBeforeUnloadInTab() {
++  // Executor Browser: tabs an agent session holds (opened or borrowed).
++  tabs::TabInterface* tab =
++      tabs::TabInterface::MaybeGetFromContents(web_contents_);
++  return tab && executor::AgentRegistry::Get().FindTab(tab->GetHandle());
++}
++
+ void JavaScriptTabModalDialogManagerDelegateDesktop::OnBrowserActivated(
+     BrowserWindowInterface* browser) {
+   javascript_dialogs::TabModalDialogManager::FromWebContents(web_contents_)
+diff --git a/chrome/browser/ui/javascript_dialogs/javascript_tab_modal_dialog_manager_delegate_desktop.h b/chrome/browser/ui/javascript_dialogs/javascript_tab_modal_dialog_manager_delegate_desktop.h
+--- a/chrome/browser/ui/javascript_dialogs/javascript_tab_modal_dialog_manager_delegate_desktop.h
++++ b/chrome/browser/ui/javascript_dialogs/javascript_tab_modal_dialog_manager_delegate_desktop.h
+@@ -47,6 +47,7 @@ class JavaScriptTabModalDialogManagerDelegateDesktop
+   bool IsWebContentsForemost() override;
+   bool IsApp() override;
+   bool CanShowModalUI() override;
++  bool KeepsBeforeUnloadInTab() override;
+ 
+   // BrowserCollectionObserver:
+   void OnBrowserActivated(BrowserWindowInterface* browser) override;
+diff --git a/components/javascript_dialogs/tab_modal_dialog_manager.cc b/components/javascript_dialogs/tab_modal_dialog_manager.cc
+--- a/components/javascript_dialogs/tab_modal_dialog_manager.cc
++++ b/components/javascript_dialogs/tab_modal_dialog_manager.cc
+@@ -10,15 +10,18 @@
+ #include "base/functional/bind.h"
+ #include "base/functional/callback.h"
+ #include "base/memory/ptr_util.h"
++#include "base/strings/strcat.h"
+ #include "base/strings/stringprintf.h"
+ #include "components/javascript_dialogs/app_modal_dialog_manager.h"
+ #include "components/javascript_dialogs/tab_modal_dialog_view.h"
+ #include "components/navigation_metrics/navigation_metrics.h"
++#include "components/strings/grit/components_strings.h"
+ #include "content/public/browser/devtools_agent_host.h"
+ #include "content/public/browser/navigation_handle.h"
+ #include "content/public/browser/render_frame_host.h"
+ #include "services/metrics/public/cpp/ukm_builders.h"
+ #include "services/metrics/public/cpp/ukm_recorder.h"
++#include "ui/base/l10n/l10n_util.h"
+ #include "ui/gfx/text_elider.h"
+ #include "url/origin.h"
+ 
+@@ -224,6 +227,30 @@ void TabModalDialogManager::RunBeforeUnloadDialog(
+   // - they can be requested for many tabs at the same time
+   // and therefore auto-dismissal is inappropriate for them.
+ 
++  //
++  // Executor Browser: except in a tab an agent holds. Its prompt is a
++  // tab-modal confirm that stays hidden with the tab, and the agent answers it
++  // through DevTools (Page.handleJavaScriptDialog reaches
++  // HandleJavaScriptDialog below). RunJavaScriptDialog() would drop a confirm
++  // from a background tab without a debugger, so only take that route when it
++  // shows one.
++  if (delegate_->KeepsBeforeUnloadInTab() && delegate_->CanShowModalUI() &&
++      (delegate_->IsWebContentsForemost() ||
++       content::DevToolsAgentHost::IsDebuggerAttached(web_contents))) {
++    const std::u16string message = base::StrCat(
++        {l10n_util::GetStringUTF16(is_reload
++                                       ? IDS_BEFORERELOAD_MESSAGEBOX_TITLE
++                                       : IDS_BEFOREUNLOAD_MESSAGEBOX_TITLE),
++         u"\n\n",
++         l10n_util::GetStringUTF16(IDS_BEFOREUNLOAD_MESSAGEBOX_MESSAGE)});
++    bool did_suppress_message = false;
++    RunJavaScriptDialog(web_contents, render_frame_host,
++                        content::JAVASCRIPT_DIALOG_TYPE_CONFIRM, message,
++                        std::u16string(), std::move(callback),
++                        &did_suppress_message);
++    return;
++  }
++
+   return GetAppModalDialogManager()->RunBeforeUnloadDialogWithOptions(
+       web_contents, render_frame_host, is_reload, delegate_->IsApp(),
+       std::move(callback));
+diff --git a/components/javascript_dialogs/tab_modal_dialog_manager_delegate.h b/components/javascript_dialogs/tab_modal_dialog_manager_delegate.h
+--- a/components/javascript_dialogs/tab_modal_dialog_manager_delegate.h
++++ b/components/javascript_dialogs/tab_modal_dialog_manager_delegate.h
+@@ -50,6 +50,11 @@ class TabModalDialogManagerDelegate {
+ 
+   // Returns true if the dialog can be shown as a modal UI.
+   virtual bool CanShowModalUI() = 0;
++
++  // Executor Browser: whether a beforeunload prompt stays with this tab, as
++  // a tab-modal dialog, instead of the app-modal dialog over the window
++  // (tabs an automation agent holds, which must never cover the person's tab).
++  virtual bool KeepsBeforeUnloadInTab() { return false; }
+ };
+ 
+ }  // namespace javascript_dialogs

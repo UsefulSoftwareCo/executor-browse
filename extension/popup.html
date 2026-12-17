@@ -1,0 +1,420 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Squishy</title>
+    <link rel="stylesheet" href="shared.css" />
+    <link rel="stylesheet" href="popup.css" />
+    <script src="health.js" defer></script>
+    <script src="setup.js" defer></script>
+    <script src="installer.js" defer></script>
+    <script src="popup.js" defer></script>
+  </head>
+  <body>
+    <svg class="symbols" aria-hidden="true" width="0" height="0">
+      <symbol id="i-gear" viewBox="0 0 24 24">
+        <path
+          d="m9.5 4 .6-1.5h3.8l.6 1.5 2.1 1.2 1.9-.2 2 3.4-1.1 1.4v3l1.1 1.6-2 3.5-1.9-.2-2.1 1.2-.6 1.9h-3.8L9.5 19l-2.1-1.2-1.9.2-2-3.5 1.1-1.6v-3L3.5 8.5l2-3.5 1.9.2z"
+        />
+        <circle cx="12" cy="11.6" r="3.2" />
+      </symbol>
+      <symbol id="i-pause" viewBox="0 0 24 24"><path stroke-width="2.7" d="M8 5.5v13m8-13v13" /></symbol>
+      <symbol id="i-play" viewBox="0 0 24 24"><path d="m7 4 12 8-12 8z" fill="currentColor" /></symbol>
+      <symbol id="i-right" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6" /></symbol>
+      <symbol id="i-left" viewBox="0 0 24 24"><path d="m15 5-7 7 7 7" /></symbol>
+      <symbol id="i-reload" viewBox="0 0 24 24">
+        <path d="M20.5 10a8.5 8.5 0 1 0-1.9 7.8M20.5 4v6h-6" />
+      </symbol>
+      <symbol id="i-check" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="9.4" fill="currentColor" stroke="none" />
+        <path d="m7.8 12 3 3 5.6-6" stroke="var(--base)" stroke-width="2.2" />
+      </symbol>
+      <symbol id="i-devices" viewBox="0 0 24 24">
+        <rect x="2.3" y="4.5" width="14.9" height="11.3" rx="1.8" />
+        <path d="M5.6 19.6h7m-3.5-3.8v3.8" />
+        <rect x="14.3" y="9" width="7.5" height="11.4" rx="1.3" fill="var(--base)" />
+        <path d="M17.4 18.2h1.4" />
+      </symbol>
+      <symbol id="i-laptop" viewBox="0 0 24 24">
+        <rect x="4" y="4.7" width="16" height="11.7" rx="1.7" />
+        <path d="M2 18h20l-1.5 1.4h-17z" />
+      </symbol>
+      <symbol id="i-terminal" viewBox="0 0 24 24">
+        <rect x="2.5" y="4" width="19" height="16" rx="3" />
+        <path d="m6.5 9 3 3-3 3m6 0h5" />
+      </symbol>
+      <symbol id="i-server" viewBox="0 0 24 24">
+        <rect x="3" y="6" width="18" height="12" rx="3" />
+        <path d="M6.5 14.8h5.5m4.4 0h.8" />
+      </symbol>
+      <symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14m-7 7V5" /></symbol>
+      <symbol id="i-open" viewBox="0 0 24 24"><path d="M7 17 18 6M7 6h11v11" /></symbol>
+      <symbol id="i-copy" viewBox="0 0 24 24">
+        <rect x="8" y="8" width="13" height="13" rx="2" />
+        <path d="M16 5V4a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h1" />
+      </symbol>
+      <symbol id="i-tune" viewBox="0 0 24 24">
+        <path d="M3 6h9m5 0h4M3 12h2m5 0h11M3 18h11m5 0h2" />
+        <circle cx="14.5" cy="6" r="2.5" />
+        <circle cx="7.5" cy="12" r="2.5" />
+        <circle cx="16.5" cy="18" r="2.5" />
+      </symbol>
+    </svg>
+    <main>
+      <section id="setup" hidden>
+        <header class="top">
+          <div class="word grow">Squishy</div>
+          <button class="popout" data-onboarding>
+            Open in tab <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-open" /></svg>
+          </button>
+        </header>
+        <div class="setupBody">
+          <h2 id="setupTitle">Sync this browser</h2>
+          <div id="consent"></div>
+          <span role="status" id="declineNote"></span>
+        </div>
+      </section>
+      <section id="home" hidden>
+        <div class="hero" id="hero">
+          <header class="top">
+            <div class="word grow">Squishy</div>
+            <button class="tap" id="pause" title="Pause sync" aria-label="Pause sync" disabled>
+              <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-pause" /></svg>
+            </button>
+            <button class="tap" data-go="settings" title="Settings" aria-label="Settings">
+              <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-gear" /></svg>
+            </button>
+          </header>
+          <svg class="mochi" viewBox="0 0 165 125" aria-hidden="true">
+            <use href="icons/mochi.svg#face" />
+          </svg>
+          <div class="info" role="status">
+            <div class="statusText">
+              <h1 id="status">Connecting…</h1>
+              <div class="byline" id="statusNote">
+                <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-check" /></svg
+                ><span id="when">Checking sync</span>
+              </div>
+              <button id="statusLink" type="button" hidden>
+                <span></span>
+                <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-right" /></svg>
+              </button>
+            </div>
+            <div class="idAction prompt" hidden>Agent prompt <button class="copy" id="copyIssue" aria-label="Copy diagnostic prompt"></button></div>
+          </div>
+        </div>
+        <div class="rows">
+          <button class="row" data-go="setup">
+            <span class="symbol"
+              ><svg class="ic" viewBox="0 0 24 24" aria-hidden="true">
+                <circle cx="12" cy="7" r="4" />
+                <path d="M4 21v-2a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v2" /></svg
+            ></span>
+            <span class="grow">Identity</span><span id="identity" class="clip"></span>
+            <span class="arrow"
+              ><svg class="ic" aria-hidden="true"><use href="#i-right" /></svg
+            ></span>
+          </button>
+          <button class="row" data-go="conflicts" id="reviewConflicts" hidden>
+            <span class="grow">Site conflicts</span><span id="conflictCount"></span>
+          </button>
+          <button class="item" id="site" role="switch" aria-checked="false" hidden>
+            <span class="symbol"><span class="favicon"></span></span>
+            <span class="grow"
+              ><span class="nm" id="host"></span><span class="desc" id="siteHint"></span
+            ></span>
+            <span class="switch"></span
+            ><span class="arrow" hidden
+              ><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-right" /></svg
+            ></span>
+          </button>
+          <div class="row" id="captureWarning" role="status" hidden>
+            <span class="grow">
+              <strong id="warningCount"></strong>
+              <span class="desc" id="warningReason"></span>
+            </span>
+            <button class="prompt" id="retryCapture" type="button" hidden>Retry</button>
+          </div>
+          <p class="help" id="siteSharing" hidden>
+            Turning sync back on can share visits and bookmarks saved while this site was excluded.
+          </p>
+          <button class="item" data-go="devices">
+            <span class="symbol"
+              ><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-devices" /></svg></span
+            ><span class="grow"
+              ><span class="nm">Devices</span
+              ><span class="desc" id="deviceHint">Checking connection…</span></span
+            >
+            <span class="arrow"
+              ><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-right" /></svg
+            ></span>
+          </button>
+          <button class="item" data-go="drive">
+            <span class="symbol"
+              ><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-terminal" /></svg
+            ></span>
+            <span class="grow"
+              ><span class="nm">Use with an agent</span
+              ><span class="desc">CLI and MCP instructions</span></span
+            >
+            <span class="arrow"
+              ><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-right" /></svg
+            ></span>
+          </button>
+        </div>
+      </section>
+      <section id="reload" hidden>
+        <header class="top">
+          <div class="word grow">Squishy</div>
+          <button class="tap" data-go="settings" aria-label="Settings">
+            <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-gear" /></svg>
+          </button>
+        </header>
+        <div class="center">
+          <div class="reload-art">
+            <svg class="sparkle" viewBox="0 0 14 18" aria-hidden="true">
+              <path d="M7 0q1 8 7 9-6 1-7 9Q6 10 0 9q6-1 7-9Z" /></svg
+            ><svg class="sparkle other" viewBox="0 0 14 18" aria-hidden="true">
+              <path d="M7 0q1 8 7 9-6 1-7 9Q6 10 0 9q6-1 7-9Z" /></svg
+            ><span class="favicon"></span
+            ><span class="badge"
+              ><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-reload" /></svg
+            ></span>
+          </div>
+          <h2 id="reloadTitle"></h2>
+          <p id="reloadDetails">
+            Save edits in all tabs for this site. Reloading will apply changes from your other device.
+          </p>
+        </div>
+        <div class="foot">
+          <button id="later" class="alt">Later</button><button id="skip" class="alt" hidden>Dismiss update</button
+          ><button id="apply" class="cta">Reload tab</button>
+        </div>
+      </section>
+      <header class="lead" id="lead" hidden>
+        <button class="tap" id="back" aria-label="Back">
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-left" /></svg>
+        </button>
+        <h3 id="heading" class="grow"></h3>
+        <button id="openTab" class="popout" data-onboarding title="Set up and pair devices in a full tab">
+          Open in tab <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-open" /></svg>
+        </button>
+      </header>
+      <section id="conflicts" hidden>
+        <p class="help">
+          Restore makes a saved copy the current version on paired devices. Dismiss removes the copy from
+          this device.
+        </p>
+        <div id="conflictList"></div>
+      </section>
+      <section id="devices" hidden>
+        <div class="rows">
+          <div class="item">
+            <span class="symbol"
+              ><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-laptop" /></svg></span
+            ><span class="grow"
+              ><span class="nm" id="selfName">This browser</span
+              ><span class="desc" id="selfStatus">This device</span></span
+            >
+          </div>
+          <div id="peerList"></div>
+        </div>
+        <div class="foot">
+          <button class="cta" id="add" data-go="pair">
+            <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-plus" /></svg> Add a device
+          </button>
+        </div>
+      </section>
+      <section id="pair" hidden>
+        <div class="guide">
+          <img class="art" src="devices.svg" alt="" />
+          <div id="pairOptions"></div>
+        </div>
+      </section>
+      <section id="drive" hidden>
+        <div class="guide">
+          <p>Run your agent on the computer running <code>sq serve</code>.</p>
+          <h3>CLI <span>For agents with terminal access</span></h3>
+          <div class="copyRow">
+            <code class="grow">sq status&#10;sq open https://example.com/</code>
+            <button class="copy" id="copyCli" aria-label="Copy CLI commands"></button>
+          </div>
+          <p>
+            Replace <code>ID</code> with the returned <code>tabId</code> in
+            <code>sq snapshot --tab ID</code> and <code>sq close-tab ID</code>.
+          </p>
+          <h3>MCP <span>For agents that use tools</span></h3>
+          <p>
+            Add <code>sq mcp</code> as a stdio server in your agent’s settings. Reconnect and check for
+            <code>browser_open_tab</code>.
+          </p>
+          <div class="copyRow">
+            MCP configuration
+            <button class="copy" id="copyMcp" aria-label="Copy MCP configuration"></button>
+          </div>
+          <div class="copyRow">
+            First task for your agent
+            <button class="copy" id="copyTask" aria-label="Copy first task for your agent"></button>
+          </div>
+          <p class="agentHint">Paste into chat to test on example.com.</p>
+        </div>
+      </section>
+      <section id="code" hidden>
+        <div class="guide" id="ticketBox"></div>
+      </section>
+      <section id="join" hidden>
+        <form id="joinForm">
+          <div class="spaced">
+            <p>
+              On the other machine, run <code>sq pair</code> and paste its code here. Only pair devices you
+              trust with your browsing data and signed-in sessions.
+            </p>
+            <input
+              class="field"
+              id="ticketInput"
+              aria-label="Pairing code"
+              placeholder="Pairing code"
+              spellcheck="false"
+              autocomplete="off"
+              required
+            />
+          </div>
+          <div class="foot"><button class="cta" id="connect" type="submit">Connect</button></div>
+        </form>
+      </section>
+      <section id="device" hidden>
+        <div class="identity">
+          <span class="deviceIcon">
+            <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-server" /></svg>
+          </span>
+          <div class="grow">
+            <h2 class="clip" id="deviceName"></h2>
+            <p id="deviceState" role="status"></p>
+          </div>
+        </div>
+        <div class="progress" id="deviceProgress" role="status" hidden></div>
+      </section>
+      <aside id="recovery" hidden aria-labelledby="recoveryTitle">
+        <h3 id="recoveryTitle"></h3>
+        <ol>
+          <li id="firstStep"></li>
+          <li id="secondStep"></li>
+        </ol>
+        <p id="retryHint"></p>
+        <div class="copyRow">
+          Instructions for your agent
+          <button class="copy" id="copyRecovery" aria-label="Copy instructions for your agent"></button>
+        </div>
+        <p class="agentHint" id="agentHint" role="status"></p>
+        <textarea id="manualCopy" readonly hidden aria-label="Instructions for your agent"></textarea>
+        <div class="recoveryLinks">
+          <button class="soft" id="recheck">
+            <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-reload" /></svg>
+            <span>Check again</span>
+          </button>
+          <button class="soft" data-onboarding>
+            Setup guide <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-open" /></svg>
+          </button>
+        </div>
+      </aside>
+      <div id="deviceActions" hidden>
+        <div class="idAction">Device ID <button class="copy" id="copyPeer" aria-label="Copy device ID"></button></div>
+        <button class="soft danger" data-go="remove">Remove device</button>
+      </div>
+      <section id="remove" hidden>
+        <div class="center">
+          <h2 id="confirmName"></h2>
+          <p>Sync will stop for this device. It will keep data it already received.</p>
+        </div>
+        <div class="foot">
+          <button class="alt" data-go="devices">Cancel</button
+          ><button class="alt danger" id="revoke">Remove</button>
+        </div>
+      </section>
+      <section id="settings" hidden>
+        <div class="list">
+          <button class="row" data-go="devices">
+            <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-devices" /></svg
+            ><span class="grow">Devices</span
+            ><span class="arrow"
+              ><span id="connected"></span
+              ><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-right" /></svg
+            ></span>
+          </button>
+          <button class="row" id="settingsPause">
+            <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-pause" /></svg
+            ><span class="grow">Pause sync</span>
+          </button>
+          <button class="row" id="sync">
+            <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-reload" /></svg
+            ><span class="grow">Sync now</span><span class="arrow" id="syncTime"></span>
+          </button>
+          <button class="row" data-go="exceptions">
+            <svg class="ic" viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="12" cy="12" r="9" />
+              <path d="M8 12h8" /></svg
+            ><span class="grow">Excluded sites</span
+            ><span class="arrow"
+              ><span id="exclusionCount"></span
+              ><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-right" /></svg
+            ></span>
+          </button>
+          <button class="row" data-go="drive">
+            <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-server" /></svg>
+            <span class="grow">Use with an agent</span>
+            <span class="arrow"
+              ><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-right" /></svg
+            ></span>
+          </button>
+          <button class="row" data-go="advanced">
+            <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-tune" /></svg
+            ><span class="grow">Advanced</span
+            ><span class="arrow"
+              ><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-right" /></svg
+            ></span>
+          </button>
+          <button class="row danger" id="disconnect">Turn off sync and unlink this browser</button>
+        </div>
+      </section>
+      <section id="exceptions" hidden>
+        <p class="help" id="allowSharing" hidden>
+          If you allow sync, Squishy can share visits and bookmarks saved while the site was excluded.
+        </p>
+        <div class="list" id="exclusions"></div>
+        <p class="help">
+          Exclusions apply to this browser, including subdomains. Other devices may still have earlier data.
+        </p>
+      </section>
+      <section id="advanced" hidden>
+        <div id="errorBox" hidden>
+          <p id="diagnostic"></p>
+          <div class="idAction prompt">Agent prompt <button class="copy" id="copyDiagnostic" aria-label="Copy diagnostic prompt"></button></div>
+        </div>
+        <div class="diagnostics" id="details"></div>
+        <div class="foot">
+          <div class="idAction">Device ID <button class="copy" id="copySelf" aria-label="Copy this device’s ID"></button></div>
+        </div>
+      </section>
+      <p id="feedback" role="status" hidden></p>
+      <textarea id="copyFallback" hidden readonly aria-label="Text to copy"></textarea>
+    </main>
+    <template id="conflictTemplate">
+      <div class="row">
+        <span class="grow"><span class="nm"></span><span class="desc"></span></span>
+        <button data-action="restore">Restore</button>
+        <button data-action="dismiss">Dismiss</button>
+      </div>
+    </template>
+    <template id="peerTemplate"
+      ><button class="item">
+        <span class="symbol"
+          ><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-server" /></svg></span
+        ><span class="grow"><span class="nm"></span><span class="desc"></span></span
+        ><span class="mini"><span class="dot"></span><span></span></span
+        ><span class="arrow"
+          ><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-right" /></svg
+        ></span></button
+    ></template>
+  </body>
+</html>

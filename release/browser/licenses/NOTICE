@@ -1,0 +1,7 @@
+Chromium is distributed under the BSD terms in LICENSE.chromium.
+Those terms also cover the BSD-marked Malleable configuration and branding
+changes, Copyright 2026 The Malleable Authors.
+
+See LICENSE for the MIT-licensed Malleable and Executor Browser additions,
+LICENSE.ungoogled-chromium for the ungoogled-chromium patches, and
+THIRD_PARTY_NOTICES.html for Chromium's third-party software licenses.

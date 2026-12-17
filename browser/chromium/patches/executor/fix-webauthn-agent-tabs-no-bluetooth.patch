@@ -1,0 +1,66 @@
+diff --git a/chrome/browser/webauthn/BUILD.gn b/chrome/browser/webauthn/BUILD.gn
+--- a/chrome/browser/webauthn/BUILD.gn
++++ b/chrome/browser/webauthn/BUILD.gn
+@@ -160,6 +160,7 @@ source_set("impl") {
+       ":chrome_web_authentication_delegate",
+       ":unexportable_key_utils",
+       "//chrome/app:generated_resources",
++      "//chrome/browser/executor:agent_registry",
+       "//chrome/app/vector_icons",
+       "//chrome/browser/affiliations",
+       "//chrome/browser/net",
+diff --git a/chrome/browser/webauthn/chrome_authenticator_request_delegate.cc b/chrome/browser/webauthn/chrome_authenticator_request_delegate.cc
+--- a/chrome/browser/webauthn/chrome_authenticator_request_delegate.cc
++++ b/chrome/browser/webauthn/chrome_authenticator_request_delegate.cc
+@@ -32,6 +32,7 @@
+ #include "base/values.h"
+ #include "build/build_config.h"
+ #include "build/chromeos_buildflags.h"
++#include "chrome/browser/executor/agent_registry.h"
+ #include "chrome/browser/net/system_network_context_manager.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/profiles/profile_observer.h"
+@@ -69,6 +70,7 @@
+ #include "components/signin/public/identity_manager/identity_manager.h"
+ #include "components/sync/protocol/webauthn_credential_specifics.pb.h"
+ #include "components/sync/service/sync_service.h"
++#include "components/tabs/public/tab_interface.h"
+ #include "components/trusted_vault/frontend_trusted_vault_connection.h"
+ #include "components/user_prefs/user_prefs.h"
+ #include "components/webauthn/content/browser/immediate_request_rate_limiter.h"
+@@ -127,6 +129,19 @@ using TransportAvailabilityInfo =
+ 
+ namespace {
+ 
++// Executor Browser: whether the frame's tab is held by an agent session
++// (opened or borrowed).
++bool IsInAgentSession(content::RenderFrameHost* render_frame_host) {
++  content::WebContents* web_contents =
++      render_frame_host
++          ? content::WebContents::FromRenderFrameHost(render_frame_host)
++          : nullptr;
++  tabs::TabInterface* tab =
++      web_contents ? tabs::TabInterface::MaybeGetFromContents(web_contents)
++                   : nullptr;
++  return tab && executor::AgentRegistry::Get().FindTab(tab->GetHandle());
++}
++
+ ChromeAuthenticatorRequestDelegate::TestObserver* g_observer = nullptr;
+ 
+ static constexpr char kGoogleRpId[] = "google.com";
+@@ -627,7 +642,14 @@ void ChromeAuthenticatorRequestDelegate::ConfigureDiscoveries(
+   }
+ #endif
+ 
+-  discovery_factory->set_cable_data(request_type, qr_generator_key);
++  // Executor Browser: no phone (hybrid) sign-in for a tab an agent session
++  // holds. Without caBLE data there is no hybrid discovery, so Bluetooth is
++  // never touched: on macOS that raises a system permission prompt that
++  // nobody is there to answer while an agent works. The person can use their
++  // phone from their own tab.
++  if (!IsInAgentSession(GetRenderFrameHost())) {
++    discovery_factory->set_cable_data(request_type, qr_generator_key);
++  }
+ 
+   if (SystemNetworkContextManager::GetInstance()) {
+     // caBLE and the enclave depend on the network context factory.

@@ -1,0 +1,2725 @@
+diff --git a/chrome/browser/devtools/executor_protocol.pdl b/chrome/browser/devtools/executor_protocol.pdl
+--- a/chrome/browser/devtools/executor_protocol.pdl
++++ b/chrome/browser/devtools/executor_protocol.pdl
+@@ -237,6 +237,37 @@ experimental domain Executor
+       array of Tab tabs
+       array of TabGroup groups
+ 
++  # ======================= M2 profiles and sessions =======================
++  type Profile extends object
++    properties
++      # Directory base name ("Default", "Profile 1"); stable across launches.
++      string profileDir
++      string name
++      boolean loaded
++      boolean lastUsed
++      # Volatile: changes whenever the profile reloads (macOS destroy-on-close).
++      optional Browser.BrowserContextID browserContextId
++      integer windowCount
++
++  type SessionStatus extends string
++    enum
++      working
++      idle
++
++  type AgentSession extends object
++    properties
++      string sessionId
++      string label
++      SessionStatus status
++      # "Claude Code · minisforum"
++      optional string client
++      optional string avatarText
++      # "#RRGGBB"
++      optional string avatarColor
++      optional string lastAction
++      # Agent-tab downloads go to <downloadPath>/<guid> (Playwright layout).
++      optional string downloadPath
++
+   # ======================= commands =======================
+   # M1. Feature probe; stock browsers answer -32601.
+   command getInfo
+@@ -357,3 +388,121 @@ experimental domain Executor
+       optional WindowId windowId
+     returns
+       array of TabWindow windows
++
++  # M2
++  command listProfiles
++    returns
++      array of Profile profiles
++
++  # M2. Async. Never force-loads synchronously.
++  command loadProfile
++    parameters
++      string profileDir
++    returns
++      Browser.BrowserContextID browserContextId
++
++  # M2. Async. Background, muted (default), appended, tagged before insertion.
++  command createTab
++    parameters
++      string sessionId
++      optional string profileDir
++      optional string url
++      optional WindowId windowId
++      optional boolean muted
++    returns
++      Target.TargetID targetId
++      Target.TargetID tabTargetId
++      WindowId windowId
++      Browser.BrowserContextID browserContextId
++
++  # M2. Membership for existing tabs (borrow = kind borrowed; popup join =
++  # opened).
++  command addSessionTab
++    parameters
++      string sessionId
++      Target.TargetID targetId
++      AgentTabKind kind
++
++  # M2. Untag (release a borrowed tab; never closes).
++  command removeSessionTab
++    parameters
++      Target.TargetID targetId
++
++  # M2
++  command setTabMuted
++    parameters
++      Target.TargetID targetId
++      boolean muted
++
++  # M2 (state used by downloads and settings), M3 (sidebar rendering).
++  command upsertSession
++    parameters
++      AgentSession session
++
++  # M2
++  command removeSession
++    parameters
++      string sessionId
++
++  # M3
++  command setAttention
++    parameters
++      string sessionId
++      Target.TargetID targetId
++      optional string note
++
++  # M3
++  command clearAttention
++    parameters
++      string sessionId
++
++  # M2. For chrome://settings/agents: where agents connect and the bearer
++  # token (non-empty). Pushed once HTTP MCP listens and again after every
++  # token rotation. Cleared when this session ends.
++  command setServerInfo
++    parameters
++      array of string mcpUrls
++      string token
++
++  # ======================= events =======================
++  # M2 (settings page End), M3 (sidebar End session).
++  event endSessionRequested
++    parameters
++      string sessionId
++
++  # M3. A session tab became the active tab.
++  event tabSelected
++    parameters
++      string sessionId
++      Target.TargetID targetId
++      boolean byUser
++
++  # M3
++  event attentionCleared
++    parameters
++      string sessionId
++      Target.TargetID targetId
++      enum reason
++        selected
++        tabClosed
++        released
++
++  # M3. Browser tagged a popup/link opened from an agent-opened tab.
++  event tabAdded
++    parameters
++      string sessionId
++      Target.TargetID targetId
++      optional Target.TargetID openerTargetId
++
++  # M3. A session tab closed (by Rhys, the page, or a crash).
++  event tabRemoved
++    parameters
++      string sessionId
++      Target.TargetID targetId
++
++  # M2
++  event profilesChanged
++
++  # M2. Settings › Agents "Regenerate": rotate the token, then push the new
++  # one with setServerInfo. Sent only to the session that pushed the info.
++  event regenerateTokenRequested
+diff --git a/chrome/browser/devtools/inspector_protocol_config.json b/chrome/browser/devtools/inspector_protocol_config.json
+--- a/chrome/browser/devtools/inspector_protocol_config.json
++++ b/chrome/browser/devtools/inspector_protocol_config.json
+@@ -72,7 +72,7 @@
+             },
+             {
+                 "domain": "Executor",
+-                "async": [ "screenshot", "click", "dispatchMouseEvent", "pressKeys", "insertText", "runCommand" ]
++                "async": [ "screenshot", "click", "dispatchMouseEvent", "pressKeys", "insertText", "runCommand", "loadProfile", "createTab" ]
+             }
+         ]
+     },
+diff --git a/chrome/browser/executor/BUILD.gn b/chrome/browser/executor/BUILD.gn
+--- a/chrome/browser/executor/BUILD.gn
++++ b/chrome/browser/executor/BUILD.gn
+@@ -16,3 +16,22 @@ source_set("api") {
+   ]
+   deps = [ "//base" ]
+ }
++
++# Agent sessions, tab tags and attention, keyed by tabs::TabHandle, and the
++# MCP server info shown by chrome://settings/agents. A leaf so that tab strip,
++# session restore, navigation, download and settings code can depend on it
++# without depending on views or the DevTools protocol.
++source_set("agent_registry") {
++  sources = [
++    "agent_registry.cc",
++    "agent_registry.h",
++    "agent_server_info.cc",
++    "agent_server_info.h",
++  ]
++  public_deps = [
++    "//base",
++    "//components/tabs:public",
++    "//skia",
++  ]
++  deps = [ "//content/public/browser" ]
++}
+diff --git a/chrome/browser/executor/agent_registry.cc b/chrome/browser/executor/agent_registry.cc
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/executor/agent_registry.cc
+@@ -0,0 +1,646 @@
++// Copyright 2026 The Executor Browser Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/executor/agent_registry.h"
++
++#include <algorithm>
++#include <utility>
++
++#include <algorithm>
++#include "base/functional/bind.h"
++#include "base/location.h"
++#include "base/task/sequenced_task_runner.h"
++#include "content/public/browser/web_contents.h"
++
++namespace executor {
++
++AgentSessionState::AgentSessionState() = default;
++AgentSessionState::AgentSessionState(const AgentSessionState&) = default;
++AgentSessionState& AgentSessionState::operator=(const AgentSessionState&) =
++    default;
++AgentSessionState::AgentSessionState(AgentSessionState&&) = default;
++AgentSessionState& AgentSessionState::operator=(AgentSessionState&&) = default;
++AgentSessionState::~AgentSessionState() = default;
++
++AgentAttention::AgentAttention() = default;
++AgentAttention::AgentAttention(const AgentAttention&) = default;
++AgentAttention& AgentAttention::operator=(const AgentAttention&) = default;
++AgentAttention::~AgentAttention() = default;
++
++AgentRegistry::Session::Session() = default;
++AgentRegistry::Session::Session(Session&&) = default;
++AgentRegistry::Session& AgentRegistry::Session::operator=(Session&&) = default;
++AgentRegistry::Session::~Session() = default;
++
++AgentRegistry::TabRecord::TabRecord() = default;
++AgentRegistry::TabRecord::TabRecord(TabRecord&&) = default;
++AgentRegistry::TabRecord& AgentRegistry::TabRecord::operator=(TabRecord&&) =
++    default;
++AgentRegistry::TabRecord::~TabRecord() = default;
++
++AgentRegistry::AgentRegistry() = default;
++AgentRegistry::~AgentRegistry() = default;
++
++// static
++AgentRegistry& AgentRegistry::Get() {
++  static base::NoDestructor<AgentRegistry> instance;
++  return *instance;
++}
++
++void AgentRegistry::AddObserver(Observer* observer) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  observers_.AddObserver(observer);
++}
++
++void AgentRegistry::RemoveObserver(Observer* observer) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  observers_.RemoveObserver(observer);
++}
++
++// ---- Sessions ----
++
++void AgentRegistry::UpsertSession(AgentSessionState state, const void* owner) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  const std::string id = state.id;
++  auto [it, inserted] = sessions_.try_emplace(id);
++  if (inserted) {
++    it->second.serial = next_serial_++;
++  }
++  it->second.state = std::move(state);
++  it->second.owner = owner;
++  NotifySessionsChanged();
++}
++
++void AgentRegistry::RemoveSession(const std::string& session_id) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  auto it = sessions_.find(session_id);
++  if (it == sessions_.end()) {
++    return;
++  }
++  std::optional<tabs::TabHandle> highlighted;
++  if (it->second.attention) {
++    highlighted = it->second.attention->tab;
++  }
++  sessions_.erase(it);
++
++  std::vector<tabs::TabHandle> changed;
++  for (auto& [handle, record] : tabs_) {
++    if (record.entry && record.entry->session_id == session_id) {
++      record.entry.reset();
++      record.owner = nullptr;
++      record.orphaned = false;
++      record.pending_added_opener.reset();
++      record.did_insert = {};
++      changed.push_back(handle);
++    }
++  }
++  if (highlighted && !std::ranges::contains(changed, *highlighted)) {
++    changed.push_back(*highlighted);
++  }
++  for (const tabs::TabHandle& handle : changed) {
++    MaybeUnwatch(handle);
++  }
++  NotifySessionsChanged();
++  for (const tabs::TabHandle& handle : changed) {
++    NotifyTabChanged(handle);
++  }
++}
++
++const AgentSessionState* AgentRegistry::FindSession(
++    const std::string& session_id) const {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  auto it = sessions_.find(session_id);
++  return it == sessions_.end() ? nullptr : &it->second.state;
++}
++
++std::vector<const AgentSessionState*> AgentRegistry::GetSessions() const {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  std::vector<const Session*> ordered;
++  ordered.reserve(sessions_.size());
++  for (const auto& [id, session] : sessions_) {
++    ordered.push_back(&session);
++  }
++  std::ranges::sort(ordered, [](const Session* a, const Session* b) {
++    return a->serial < b->serial;
++  });
++  std::vector<const AgentSessionState*> result;
++  result.reserve(ordered.size());
++  for (const Session* session : ordered) {
++    result.push_back(&session->state);
++  }
++  return result;
++}
++
++// ---- Tabs ----
++
++AgentRegistry::TabRecord& AgentRegistry::Watch(tabs::TabInterface* tab) {
++  auto [it, inserted] = tabs_.try_emplace(tab->GetHandle());
++  if (inserted) {
++    // The registry is never destroyed, so Unretained is safe; the
++    // subscription dies with the record or with the tab.
++    it->second.will_detach = tab->RegisterWillDetach(base::BindRepeating(
++        &AgentRegistry::OnWillDetach, base::Unretained(this)));
++  }
++  return it->second;
++}
++
++bool AgentRegistry::IsHighlighted(tabs::TabHandle tab) const {
++  for (const auto& [id, session] : sessions_) {
++    if (session.attention && session.attention->tab == tab) {
++      return true;
++    }
++  }
++  return false;
++}
++
++void AgentRegistry::MaybeUnwatch(tabs::TabHandle tab) {
++  auto it = tabs_.find(tab);
++  if (it == tabs_.end()) {
++    return;
++  }
++  if (!it->second.entry && !IsHighlighted(tab)) {
++    tabs_.erase(it);
++  }
++}
++
++void AgentRegistry::SetTab(tabs::TabInterface* tab,
++                           AgentTabEntry entry,
++                           const void* owner) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  CHECK(tab);
++  const tabs::TabHandle handle = tab->GetHandle();
++  std::optional<std::string> moved_from;
++  {
++    TabRecord& record = Watch(tab);
++    if (record.entry && record.entry->session_id != entry.session_id) {
++      moved_from = record.entry->session_id;
++    }
++    record.entry = std::move(entry);
++    record.owner = owner;
++    record.orphaned = false;
++  }
++  // Moving a tab to another session drops the old session's highlight on it.
++  bool released_attention = false;
++  if (moved_from) {
++    auto session = sessions_.find(*moved_from);
++    if (session != sessions_.end() && session->second.attention &&
++        session->second.attention->tab == handle) {
++      session->second.attention.reset();
++      released_attention = true;
++    }
++  }
++  if (released_attention) {
++    NotifySessionsChanged();
++    for (Observer& observer : observers_) {
++      observer.OnAttentionCleared(*moved_from, tab,
++                                  AttentionClearReason::kReleased);
++    }
++  }
++  NotifyTabChanged(handle);
++}
++
++bool AgentRegistry::AdoptTabOpenedFrom(tabs::TabInterface* tab,
++                                       const tabs::TabInterface* opener) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  if (!tab || !opener) {
++    return false;
++  }
++  auto source = tabs_.find(opener->GetHandle());
++  if (source == tabs_.end() || !source->second.entry ||
++      source->second.entry->kind != AgentTabKind::kOpened ||
++      source->second.orphaned) {
++    return false;
++  }
++  const AgentTabEntry entry = *source->second.entry;
++  const void* owner = source->second.owner;
++  const tabs::TabHandle opener_handle = opener->GetHandle();
++
++  TabRecord& record = Watch(tab);
++  record.entry = entry;
++  record.owner = owner;
++  record.orphaned = false;
++  record.pending_added_opener = opener_handle;
++  record.did_insert = tab->RegisterDidInsert(base::BindRepeating(
++      &AgentRegistry::OnDidInsert, base::Unretained(this)));
++  NotifyTabChanged(tab->GetHandle());
++  return true;
++}
++
++void AgentRegistry::OnDidInsert(tabs::TabInterface* tab) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  auto it = tabs_.find(tab->GetHandle());
++  if (it == tabs_.end()) {
++    return;
++  }
++  TabRecord& record = it->second;
++  if (!record.pending_added_opener || !record.entry) {
++    return;
++  }
++  tabs::TabInterface* opener = record.pending_added_opener->Get();
++  const std::string session_id = record.entry->session_id;
++  record.pending_added_opener.reset();
++  // Only the first insertion is an addition; later ones are moves between
++  // windows. Resetting a subscription from inside its own notification is
++  // allowed by base::CallbackList.
++  record.did_insert = {};
++  for (Observer& observer : observers_) {
++    observer.OnTabAdded(session_id, tab, opener);
++  }
++}
++
++void AgentRegistry::ClearTab(tabs::TabHandle handle) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  auto it = tabs_.find(handle);
++  if (it == tabs_.end() || !it->second.entry) {
++    return;
++  }
++  const std::string session_id = it->second.entry->session_id;
++  it->second.entry.reset();
++  it->second.owner = nullptr;
++  it->second.orphaned = false;
++  it->second.pending_added_opener.reset();
++  it->second.did_insert = {};
++
++  bool released_attention = false;
++  auto session = sessions_.find(session_id);
++  if (session != sessions_.end() && session->second.attention &&
++      session->second.attention->tab == handle) {
++    session->second.attention.reset();
++    released_attention = true;
++  }
++  MaybeUnwatch(handle);
++
++  if (released_attention) {
++    NotifySessionsChanged();
++    if (tabs::TabInterface* tab = handle.Get()) {
++      for (Observer& observer : observers_) {
++        observer.OnAttentionCleared(session_id, tab,
++                                    AttentionClearReason::kReleased);
++      }
++    }
++  }
++  NotifyTabChanged(handle);
++}
++
++const AgentTabEntry* AgentRegistry::FindTab(tabs::TabHandle tab) const {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  auto it = tabs_.find(tab);
++  if (it == tabs_.end() || !it->second.entry) {
++    return nullptr;
++  }
++  return &*it->second.entry;
++}
++
++const void* AgentRegistry::OwnerOf(tabs::TabHandle tab) const {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  auto it = tabs_.find(tab);
++  return it == tabs_.end() ? nullptr : it->second.owner;
++}
++
++std::vector<tabs::TabHandle> AgentRegistry::GetSessionTabs(
++    const std::string& session_id) const {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  std::vector<tabs::TabHandle> result;
++  for (const auto& [handle, record] : tabs_) {
++    if (record.entry && record.entry->session_id == session_id &&
++        handle.Get()) {
++      result.push_back(handle);
++    }
++  }
++  return result;
++}
++
++// ---- Attention ----
++
++bool AgentRegistry::SetAttention(const std::string& session_id,
++                                 tabs::TabInterface* tab,
++                                 std::optional<std::string> note) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  CHECK(tab);
++  auto it = sessions_.find(session_id);
++  if (it == sessions_.end()) {
++    return false;
++  }
++  const tabs::TabHandle handle = tab->GetHandle();
++  std::optional<tabs::TabHandle> previous;
++  if (it->second.attention && it->second.attention->tab != handle) {
++    previous = it->second.attention->tab;
++  }
++  // Watch the tab, so closing it clears the highlight.
++  Watch(tab);
++  AgentAttention attention;
++  attention.tab = handle;
++  attention.note = std::move(note);
++  it->second.attention = std::move(attention);
++  if (previous) {
++    MaybeUnwatch(*previous);
++  }
++  NotifySessionsChanged();
++  if (previous) {
++    NotifyTabChanged(*previous);
++  }
++  NotifyTabChanged(handle);
++  return true;
++}
++
++void AgentRegistry::ClearAttention(const std::string& session_id) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  auto it = sessions_.find(session_id);
++  if (it == sessions_.end() || !it->second.attention) {
++    return;
++  }
++  const tabs::TabHandle tab = it->second.attention->tab;
++  it->second.attention.reset();
++  MaybeUnwatch(tab);
++  NotifySessionsChanged();
++  NotifyTabChanged(tab);
++}
++
++const AgentAttention* AgentRegistry::FindAttention(
++    const std::string& session_id) const {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  auto it = sessions_.find(session_id);
++  if (it == sessions_.end() || !it->second.attention) {
++    return nullptr;
++  }
++  return &*it->second.attention;
++}
++
++const AgentAttention* AgentRegistry::FindAttentionOnTab(
++    tabs::TabHandle tab) const {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  const Session* first = nullptr;
++  for (const auto& [id, session] : sessions_) {
++    if (session.attention && session.attention->tab == tab &&
++        (!first || session.serial < first->serial)) {
++      first = &session;
++    }
++  }
++  return first ? &*first->attention : nullptr;
++}
++
++// ---- Browser-originated ----
++
++void AgentRegistry::OnTabActivated(tabs::TabInterface* tab, bool by_user) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  if (!tab) {
++    return;
++  }
++  if (const AgentTabEntry* entry = FindTab(tab->GetHandle())) {
++    const std::string session_id = entry->session_id;
++    for (Observer& observer : observers_) {
++      observer.OnTabSelected(session_id, tab, by_user);
++    }
++  }
++  if (by_user) {
++    OnUserSelectedTab(tab);
++  }
++}
++
++void AgentRegistry::OnUserSelectedTab(tabs::TabInterface* tab) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  if (!tab) {
++    return;
++  }
++  const tabs::TabHandle handle = tab->GetHandle();
++  std::vector<std::string> cleared;
++  for (auto& [id, session] : sessions_) {
++    if (session.attention && session.attention->tab == handle) {
++      session.attention.reset();
++      cleared.push_back(id);
++    }
++  }
++  if (cleared.empty()) {
++    return;
++  }
++  MaybeUnwatch(handle);
++  NotifySessionsChanged();
++  NotifyTabChanged(handle);
++  for (const std::string& session_id : cleared) {
++    for (Observer& observer : observers_) {
++      observer.OnAttentionCleared(session_id, tab,
++                                  AttentionClearReason::kSelected);
++    }
++  }
++}
++
++void AgentRegistry::RequestEndSession(const std::string& session_id) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  if (!sessions_.contains(session_id)) {
++    return;
++  }
++  for (Observer& observer : observers_) {
++    observer.OnEndSessionRequested(session_id);
++  }
++}
++
++// ---- Owners ----
++
++void AgentRegistry::ClearOwner(const void* owner) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  if (!owner) {
++    return;
++  }
++  std::set<std::string> ended;
++  for (const auto& [id, session] : sessions_) {
++    if (session.owner == owner) {
++      ended.insert(id);
++    }
++  }
++
++  std::vector<tabs::TabHandle> to_close;
++  std::vector<tabs::TabHandle> released;
++  for (auto& [handle, record] : tabs_) {
++    if (!record.entry) {
++      continue;
++    }
++    if (record.owner != owner && !ended.contains(record.entry->session_id)) {
++      continue;
++    }
++    if (record.entry->kind == AgentTabKind::kOpened) {
++      // Keep the tag until the tab is gone, so it never shows in Tabs.
++      record.owner = nullptr;
++      record.orphaned = true;
++      record.pending_added_opener.reset();
++      record.did_insert = {};
++      to_close.push_back(handle);
++    } else {
++      record.entry.reset();
++      record.owner = nullptr;
++      released.push_back(handle);
++    }
++  }
++
++  std::vector<tabs::TabHandle> unhighlighted;
++  for (const std::string& id : ended) {
++    auto it = sessions_.find(id);
++    if (it->second.attention) {
++      unhighlighted.push_back(it->second.attention->tab);
++    }
++    sessions_.erase(it);
++  }
++  for (const tabs::TabHandle& handle : released) {
++    MaybeUnwatch(handle);
++  }
++  for (const tabs::TabHandle& handle : unhighlighted) {
++    MaybeUnwatch(handle);
++  }
++
++  if (!ended.empty()) {
++    NotifySessionsChanged();
++  }
++  for (const tabs::TabHandle& handle : released) {
++    NotifyTabChanged(handle);
++  }
++  for (const tabs::TabHandle& handle : unhighlighted) {
++    NotifyTabChanged(handle);
++  }
++
++  // Late in shutdown there is no task runner; the windows are gone by then.
++  if (!to_close.empty() && base::SequencedTaskRunner::HasCurrentDefault()) {
++    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE,
++        base::BindOnce(&AgentRegistry::CloseOrphanedTabs,
++                       weak_factory_.GetWeakPtr(), std::move(to_close)));
++  }
++}
++
++void AgentRegistry::CloseOrphanedTabs(std::vector<tabs::TabHandle> tabs) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  for (const tabs::TabHandle& handle : tabs) {
++    auto it = tabs_.find(handle);
++    // Skip tabs that are gone or were adopted again (SetTab clears
++    // `orphaned`).
++    if (it == tabs_.end() || !it->second.orphaned) {
++      continue;
++    }
++    tabs::TabInterface* tab = handle.Get();
++    // Closing goes through the tab strip's delegate.
++    if (!tab || !tab->GetBrowserWindowInterface()) {
++      continue;
++    }
++    // Force-close, as Target.closeTarget does when a live server ends its
++    // session: unload handlers run, beforeunload does not. TabInterface::
++    // Close() would run beforeunload, and a "Leave site?" prompt is an
++    // app-modal dialog that activates the agent's tab and window, which no
++    // one is left to answer.
++    tab->GetContents()->ClosePage();
++  }
++}
++
++// ---- Tab lifetime ----
++
++void AgentRegistry::OnWillDetach(tabs::TabInterface* tab,
++                                 tabs::TabInterface::DetachReason reason) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  if (reason != tabs::TabInterface::DetachReason::kDelete) {
++    return;
++  }
++  const tabs::TabHandle handle = tab->GetHandle();
++  auto it = tabs_.find(handle);
++  if (it == tabs_.end()) {
++    return;
++  }
++  std::optional<std::string> removed_from;
++  if (it->second.entry) {
++    removed_from = it->second.entry->session_id;
++  }
++  std::vector<std::string> unhighlighted;
++  for (auto& [id, session] : sessions_) {
++    if (session.attention && session.attention->tab == handle) {
++      session.attention.reset();
++      unhighlighted.push_back(id);
++    }
++  }
++  // Destroys the subscription from inside its own notification, which
++  // base::CallbackList allows.
++  tabs_.erase(it);
++
++  if (!unhighlighted.empty()) {
++    NotifySessionsChanged();
++  }
++  for (const std::string& session_id : unhighlighted) {
++    for (Observer& observer : observers_) {
++      observer.OnAttentionCleared(session_id, tab,
++                                  AttentionClearReason::kTabClosed);
++    }
++  }
++  if (removed_from) {
++    for (Observer& observer : observers_) {
++      observer.OnTabRemoved(*removed_from, tab);
++    }
++  }
++}
++
++// ---- Downloads ----
++
++std::optional<base::FilePath> AgentRegistry::DownloadDirFor(
++    content::WebContents* contents) const {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  if (!contents) {
++    return std::nullopt;
++  }
++  const tabs::TabInterface* tab =
++      tabs::TabInterface::MaybeGetFromContents(contents);
++  if (!tab) {
++    return std::nullopt;
++  }
++  const AgentTabEntry* entry = FindTab(tab->GetHandle());
++  if (!entry) {
++    return std::nullopt;
++  }
++  const AgentSessionState* session = FindSession(entry->session_id);
++  if (!session || session->download_path.empty()) {
++    return std::nullopt;
++  }
++  if (entry->kind == AgentTabKind::kBorrowed && !session->working) {
++    return std::nullopt;
++  }
++  return session->download_path;
++}
++
++void AgentRegistry::NoteAgentDownload(const std::string& guid) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  agent_downloads_.insert(guid);
++}
++
++bool AgentRegistry::IsAgentDownload(const std::string& guid) const {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  return agent_downloads_.contains(guid);
++}
++
++// ---- Notifications ----
++
++void AgentRegistry::NotifySessionsChanged() {
++  for (Observer& observer : observers_) {
++    observer.OnSessionsChanged();
++  }
++}
++
++void AgentRegistry::NotifyTabChanged(tabs::TabHandle handle) {
++  tabs::TabInterface* tab = handle.Get();
++  if (!tab) {
++    return;
++  }
++  for (Observer& observer : observers_) {
++    observer.OnTabChanged(tab);
++  }
++}
++
++// ---- Free functions ----
++
++bool IsAgentOpenedTab(const tabs::TabInterface* tab) {
++  if (!tab) {
++    return false;
++  }
++  const AgentTabEntry* entry = AgentRegistry::Get().FindTab(tab->GetHandle());
++  return entry && entry->kind == AgentTabKind::kOpened;
++}
++
++bool IsAgentOpenedContents(content::WebContents* contents) {
++  return contents &&
++         IsAgentOpenedTab(tabs::TabInterface::MaybeGetFromContents(contents));
++}
++
++}  // namespace executor
+diff --git a/chrome/browser/executor/agent_registry.h b/chrome/browser/executor/agent_registry.h
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/executor/agent_registry.h
+@@ -0,0 +1,307 @@
++// Copyright 2026 The Executor Browser Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_EXECUTOR_AGENT_REGISTRY_H_
++#define CHROME_BROWSER_EXECUTOR_AGENT_REGISTRY_H_
++
++#include <cstdint>
++#include <map>
++#include <optional>
++#include <set>
++#include <string>
++#include <vector>
++
++#include "base/callback_list.h"
++#include "base/files/file_path.h"
++#include "base/memory/weak_ptr.h"
++#include "base/no_destructor.h"
++#include "base/observer_list.h"
++#include "base/observer_list_types.h"
++#include "base/sequence_checker.h"
++#include "components/tabs/public/tab_interface.h"
++#include "third_party/skia/include/core/SkColor.h"
++
++namespace content {
++class WebContents;
++}  // namespace content
++
++namespace executor {
++
++// How a tab belongs to an agent session.
++enum class AgentTabKind {
++  // Opened by the session (Executor.createTab, or a popup or link from one of
++  // its opened tabs). Closed when the session ends.
++  kOpened,
++  // One of the person's tabs the session attached to. Released (untagged,
++  // never closed) when the session ends.
++  kBorrowed,
++};
++
++// Why a "look at this tab" highlight went away without the agent clearing it.
++enum class AttentionClearReason {
++  // The person selected the tab.
++  kSelected,
++  // The tab closed.
++  kTabClosed,
++  // The session released the tab (Executor.removeSessionTab).
++  kReleased,
++};
++
++// The tag of one agent tab.
++struct AgentTabEntry {
++  std::string session_id;
++  AgentTabKind kind = AgentTabKind::kOpened;
++};
++
++// One session row, as the agent server last pushed it
++// (Executor.upsertSession). Tab membership is not part of it (D6).
++struct AgentSessionState {
++  AgentSessionState();
++  AgentSessionState(const AgentSessionState&);
++  AgentSessionState& operator=(const AgentSessionState&);
++  AgentSessionState(AgentSessionState&&);
++  AgentSessionState& operator=(AgentSessionState&&);
++  ~AgentSessionState();
++
++  std::string id;
++  std::string label;
++  // True while a tool call of the session is in flight.
++  bool working = false;
++  // Empty when not given.
++  std::string client;
++  std::string avatar_text;
++  std::optional<SkColor> avatar_color;
++  std::string last_action;
++  // Where downloads of the session's tabs go, as <download_path>/<guid>.
++  // Empty: the session's downloads are not routed.
++  base::FilePath download_path;
++};
++
++// A session's "look at this tab" highlight. The tab need not be a member of
++// the session.
++struct AgentAttention {
++  AgentAttention();
++  AgentAttention(const AgentAttention&);
++  AgentAttention& operator=(const AgentAttention&);
++  ~AgentAttention();
++
++  tabs::TabHandle tab;
++  // UTF-8. Absent when the agent gave no note.
++  std::optional<std::string> note;
++};
++
++// Browser-side mirror of the agent server's sessions: session rows, the tags
++// of agent tabs (keyed by tabs::TabHandle, which survives discards and moves
++// between windows) and attention highlights. The agent server owns the
++// state; the browser only adds what it originates (popups from agent tabs,
++// tab closes, selections, End session). The MCP server's address for the
++// settings page is in AgentServerInfo.
++//
++// UI thread only. Holds no WebContents or TabInterface pointers: entries are
++// keyed by handles and dropped when their tab is deleted
++// (TabInterface::RegisterWillDetach with kDelete).
++//
++// Every write made on behalf of a CDP client records that client (`owner`,
++// compared by identity only). ClearOwner() ends everything a client left
++// behind, so a crashed or disconnected agent server never leaves agent tabs
++// in the person's windows.
++class AgentRegistry {
++ public:
++  // Notifications are sent after the registry has changed. Observers may read
++  // and write the registry from them. `tab` arguments are alive for the
++  // duration of the call.
++  class Observer : public base::CheckedObserver {
++   public:
++    // A session was added, changed or removed, or its attention changed.
++    virtual void OnSessionsChanged() {}
++    // `tab`'s tag or attention changed.
++    virtual void OnTabChanged(tabs::TabInterface* tab) {}
++    // The browser tagged `tab` itself (a popup or link from an agent-opened
++    // tab) and it is now in a tab strip. `opener` may be null.
++    virtual void OnTabAdded(const std::string& session_id,
++                            tabs::TabInterface* tab,
++                            tabs::TabInterface* opener) {}
++    // A tab of the session is being deleted. Its tag is already gone.
++    virtual void OnTabRemoved(const std::string& session_id,
++                              tabs::TabInterface* tab) {}
++    // A tab of the session became the active tab of its window.
++    virtual void OnTabSelected(const std::string& session_id,
++                               tabs::TabInterface* tab,
++                               bool by_user) {}
++    // The session's attention on `tab` was cleared by the browser.
++    virtual void OnAttentionCleared(const std::string& session_id,
++                                    tabs::TabInterface* tab,
++                                    AttentionClearReason reason) {}
++    // The person asked to end the session (settings page, Agents sidebar).
++    virtual void OnEndSessionRequested(const std::string& session_id) {}
++  };
++
++  static AgentRegistry& Get();
++
++  AgentRegistry(const AgentRegistry&) = delete;
++  AgentRegistry& operator=(const AgentRegistry&) = delete;
++
++  void AddObserver(Observer* observer);
++  void RemoveObserver(Observer* observer);
++
++  // ---- Sessions ----
++
++  // Adds the session or replaces its row. Never changes membership or
++  // attention.
++  void UpsertSession(AgentSessionState state, const void* owner);
++  // Removes the session and its attention, and untags its remaining tabs
++  // without closing them. A live agent server closes its opened tabs before
++  // it removes the session, so leftovers come only from races, and untagging
++  // cannot lose the person's data. No-op for an unknown id.
++  void RemoveSession(const std::string& session_id);
++  const AgentSessionState* FindSession(const std::string& session_id) const;
++  // In creation order.
++  std::vector<const AgentSessionState*> GetSessions() const;
++  bool HasSessions() const { return !sessions_.empty(); }
++
++  // ---- Tabs ----
++
++  // Tags `tab`. Valid before the tab is inserted into a tab strip, which is
++  // how agent-opened tabs never appear in the person's tab list. Replaces an
++  // existing tag. The session need not exist yet.
++  void SetTab(tabs::TabInterface* tab,
++              AgentTabEntry entry,
++              const void* owner);
++  // Tags `tab` (not yet inserted) as opened by the session of `opener` when
++  // `opener` is an agent-opened tab; OnTabAdded() follows once `tab` is
++  // inserted. Popups and links from borrowed tabs stay the person's. Returns
++  // whether `tab` was tagged.
++  bool AdoptTabOpenedFrom(tabs::TabInterface* tab,
++                          const tabs::TabInterface* opener);
++  // Untags `tab`. Clears the attention of the tab's session if it pointed at
++  // `tab`, with OnAttentionCleared(kReleased). No-op for an untagged tab.
++  void ClearTab(tabs::TabHandle tab);
++  // Null when `tab` is not an agent tab.
++  const AgentTabEntry* FindTab(tabs::TabHandle tab) const;
++  // The owner recorded for `tab`'s tag, or null.
++  const void* OwnerOf(tabs::TabHandle tab) const;
++  // Tabs tagged for the session that are still alive.
++  std::vector<tabs::TabHandle> GetSessionTabs(
++      const std::string& session_id) const;
++
++  // ---- Attention ----
++
++  // Highlights `tab` for the session, replacing the session's previous
++  // highlight. Returns false if the session does not exist.
++  bool SetAttention(const std::string& session_id,
++                    tabs::TabInterface* tab,
++                    std::optional<std::string> note);
++  // Removes the session's highlight. No event: the agent asked for it.
++  void ClearAttention(const std::string& session_id);
++  // Null when the session has no highlight.
++  const AgentAttention* FindAttention(const std::string& session_id) const;
++  // The first highlight on `tab` in session creation order, or null.
++  const AgentAttention* FindAttentionOnTab(tabs::TabHandle tab) const;
++
++  // ---- Browser-originated ----
++
++  // `tab` became the active tab of its window. Sends OnTabSelected() for a
++  // session tab, and when `by_user`, clears highlights on it as
++  // OnUserSelectedTab() does.
++  void OnTabActivated(tabs::TabInterface* tab, bool by_user);
++  // The person looked at `tab` without a selection change that carries a user
++  // gesture (tab search, a click on the already-active row, an Agents row).
++  // Clears every highlight on it with OnAttentionCleared(kSelected).
++  void OnUserSelectedTab(tabs::TabInterface* tab);
++  // The person asked to end the session. No-op for an unknown id.
++  void RequestEndSession(const std::string& session_id);
++
++  // ---- Owners ----
++
++  // Ends everything `owner` wrote: removes its sessions, releases its
++  // borrowed tabs and closes its opened tabs. Ownership is detached
++  // synchronously, so a client allocated later at the same address owns
++  // nothing; the opened tabs keep their tags (so they never flash into the
++  // person's tab list) and are closed in a posted task, because this runs
++  // while a DevTools session is being torn down. They are force-closed like
++  // Target.closeTarget: no beforeunload prompt.
++  void ClearOwner(const void* owner);
++
++  // ---- Downloads ----
++
++  // Where a download started by `contents` must go, if it is an agent
++  // download: the session's download path for an opened tab, and for a
++  // borrowed tab only while the session is working (a tool call is in
++  // flight), so the person's own downloads in that tab keep Chrome's
++  // behavior. Null `contents` or any other tab: nullopt.
++  std::optional<base::FilePath> DownloadDirFor(
++      content::WebContents* contents) const;
++  // Records a download routed by DownloadDirFor().
++  void NoteAgentDownload(const std::string& guid);
++  bool IsAgentDownload(const std::string& guid) const;
++
++ private:
++  friend class base::NoDestructor<AgentRegistry>;
++
++  struct Session {
++    Session();
++    Session(Session&&);
++    Session& operator=(Session&&);
++    ~Session();
++
++    AgentSessionState state;
++    const void* owner = nullptr;
++    // Creation order.
++    uint64_t serial = 0;
++    std::optional<AgentAttention> attention;
++  };
++
++  // A tab the registry watches: tagged, highlighted, or both.
++  struct TabRecord {
++    TabRecord();
++    TabRecord(TabRecord&&);
++    TabRecord& operator=(TabRecord&&);
++    ~TabRecord();
++
++    std::optional<AgentTabEntry> entry;
++    const void* owner = nullptr;
++    // Opened by an owner that went away; closed by a posted task.
++    bool orphaned = false;
++    // Set by AdoptTabOpenedFrom() until the tab is inserted.
++    std::optional<tabs::TabHandle> pending_added_opener;
++    base::CallbackListSubscription will_detach;
++    base::CallbackListSubscription did_insert;
++  };
++
++  AgentRegistry();
++  ~AgentRegistry();
++
++  TabRecord& Watch(tabs::TabInterface* tab);
++  // Drops the record of `tab` when it is neither tagged nor highlighted.
++  void MaybeUnwatch(tabs::TabHandle tab);
++  bool IsHighlighted(tabs::TabHandle tab) const;
++
++  void OnWillDetach(tabs::TabInterface* tab,
++                    tabs::TabInterface::DetachReason reason);
++  void OnDidInsert(tabs::TabInterface* tab);
++  void CloseOrphanedTabs(std::vector<tabs::TabHandle> tabs);
++
++  void NotifySessionsChanged();
++  void NotifyTabChanged(tabs::TabHandle tab);
++
++  SEQUENCE_CHECKER(sequence_checker_);
++
++  std::map<std::string, Session> sessions_;
++  uint64_t next_serial_ = 0;
++  std::map<tabs::TabHandle, TabRecord> tabs_;
++
++  std::set<std::string> agent_downloads_;
++
++  base::ObserverList<Observer> observers_;
++  base::WeakPtrFactory<AgentRegistry> weak_factory_{this};
++};
++
++// Whether `tab` is tagged as opened by an agent session.
++bool IsAgentOpenedTab(const tabs::TabInterface* tab);
++// Same, looked up from the tab's WebContents. False for non-tab contents.
++bool IsAgentOpenedContents(content::WebContents* contents);
++
++}  // namespace executor
++
++#endif  // CHROME_BROWSER_EXECUTOR_AGENT_REGISTRY_H_
+diff --git a/chrome/browser/executor/agent_server_info.cc b/chrome/browser/executor/agent_server_info.cc
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/executor/agent_server_info.cc
+@@ -0,0 +1,73 @@
++// Copyright 2026 The Executor Browser Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/executor/agent_server_info.h"
++
++#include <utility>
++
++#include "base/check.h"
++#include "base/no_destructor.h"
++
++namespace executor {
++
++namespace {
++
++uintptr_t ToId(const void* owner) {
++  return reinterpret_cast<uintptr_t>(owner);
++}
++
++}  // namespace
++
++// static
++AgentServerInfo& AgentServerInfo::Get() {
++  static base::NoDestructor<AgentServerInfo> instance;
++  return *instance;
++}
++
++AgentServerInfo::AgentServerInfo() = default;
++AgentServerInfo::~AgentServerInfo() = default;
++
++void AgentServerInfo::Set(std::vector<std::string> mcp_urls,
++                          std::string token,
++                          const void* owner) {
++  CHECK(owner);
++  mcp_urls_ = std::move(mcp_urls);
++  token_ = std::move(token);
++  owner_id_ = ToId(owner);
++  regeneration_pending_ = false;
++  changed_callbacks_.Notify();
++}
++
++void AgentServerInfo::ClearOwner(const void* owner) {
++  if (!owner || owner_id_ != ToId(owner)) {
++    return;
++  }
++  mcp_urls_.clear();
++  token_.clear();
++  owner_id_ = 0;
++  regeneration_pending_ = false;
++  changed_callbacks_.Notify();
++}
++
++bool AgentServerInfo::RequestTokenRegeneration() {
++  if (!connected()) {
++    return false;
++  }
++  regeneration_pending_ = true;
++  changed_callbacks_.Notify();
++  regeneration_callbacks_.Notify(reinterpret_cast<const void*>(owner_id_));
++  return true;
++}
++
++base::CallbackListSubscription AgentServerInfo::RegisterChanged(
++    base::RepeatingClosure callback) {
++  return changed_callbacks_.Add(std::move(callback));
++}
++
++base::CallbackListSubscription AgentServerInfo::RegisterRegenerationRequested(
++    RegenerationCallback callback) {
++  return regeneration_callbacks_.Add(std::move(callback));
++}
++
++}  // namespace executor
+diff --git a/chrome/browser/executor/agent_server_info.h b/chrome/browser/executor/agent_server_info.h
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/executor/agent_server_info.h
+@@ -0,0 +1,91 @@
++// Copyright 2026 The Executor Browser Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_EXECUTOR_AGENT_SERVER_INFO_H_
++#define CHROME_BROWSER_EXECUTOR_AGENT_SERVER_INFO_H_
++
++#include <cstdint>
++#include <string>
++#include <vector>
++
++#include "base/callback_list.h"
++#include "base/functional/callback.h"
++
++namespace base {
++template <typename T>
++class NoDestructor;
++}  // namespace base
++
++namespace executor {
++
++// What chrome://settings/agents shows about the agent server: the MCP URLs
++// agents connect to and the bearer token they send.
++//
++// The agent server pushes both with `Executor.setServerInfo` once HTTP MCP
++// listens, and again after it rotates the token. The settings page asks for a
++// rotation through RequestTokenRegeneration(), which the `Executor` handler
++// of the session that pushed the info forwards as the
++// `Executor.regenerateTokenRequested` event.
++//
++// Owners are the root DevToolsAgentHostClient of the issuing session. They
++// are compared for identity only and never dereferenced. UI thread only.
++class AgentServerInfo {
++ public:
++  using RegenerationCallback = base::RepeatingCallback<void(const void* owner)>;
++
++  static AgentServerInfo& Get();
++
++  AgentServerInfo(const AgentServerInfo&) = delete;
++  AgentServerInfo& operator=(const AgentServerInfo&) = delete;
++
++  // `Executor.setServerInfo`. Replaces the info (last writer wins) and ends a
++  // pending regeneration.
++  void Set(std::vector<std::string> mcp_urls,
++           std::string token,
++           const void* owner);
++
++  // The session of `owner` ended (the server exited or is restarting). Drops
++  // its info. No-op for any other owner.
++  void ClearOwner(const void* owner);
++
++  // True between Set() and ClearOwner() of the same owner.
++  bool connected() const { return owner_id_ != 0; }
++  const std::vector<std::string>& mcp_urls() const { return mcp_urls_; }
++  const std::string& token() const { return token_; }
++  // A rotation was requested and the server has not pushed new info yet.
++  bool regeneration_pending() const { return regeneration_pending_; }
++
++  // Settings "Regenerate". Asks the server that pushed the current info to
++  // rotate the token. Returns false, and changes nothing, when no server is
++  // connected.
++  bool RequestTokenRegeneration();
++
++  // Runs after any change to the state above.
++  [[nodiscard]] base::CallbackListSubscription RegisterChanged(
++      base::RepeatingClosure callback);
++
++  // Runs with the owner of the current info on RequestTokenRegeneration().
++  // A subscriber acts only when the owner is its own session.
++  [[nodiscard]] base::CallbackListSubscription RegisterRegenerationRequested(
++      RegenerationCallback callback);
++
++ private:
++  friend class base::NoDestructor<AgentServerInfo>;
++
++  AgentServerInfo();
++  ~AgentServerInfo();
++
++  std::vector<std::string> mcp_urls_;
++  std::string token_;
++  bool regeneration_pending_ = false;
++  // Address of the owner, as an integer: compared, never dereferenced.
++  uintptr_t owner_id_ = 0;
++
++  base::RepeatingClosureList changed_callbacks_;
++  base::RepeatingCallbackList<void(const void*)> regeneration_callbacks_;
++};
++
++}  // namespace executor
++
++#endif  // CHROME_BROWSER_EXECUTOR_AGENT_SERVER_INFO_H_
+diff --git a/chrome/browser/ui/views/executor/BUILD.gn b/chrome/browser/ui/views/executor/BUILD.gn
+--- a/chrome/browser/ui/views/executor/BUILD.gn
++++ b/chrome/browser/ui/views/executor/BUILD.gn
+@@ -26,6 +26,10 @@ source_set("executor") {
+   public = [ "executor_browser_main_extra_parts.h" ]
+ 
+   sources = [
++    "agent_selection_tracker.cc",
++    "agent_selection_tracker.h",
++    "agent_tabs.cc",
++    "agent_tabs.h",
+     "agent_ui_dispatch_mac.h",
+     "agent_ui_dispatch_mac.mm",
+     "command_names.cc",
+@@ -37,6 +41,8 @@ source_set("executor") {
+     "key_parser.h",
+     "native_menu_tracker_mac.h",
+     "native_menu_tracker_mac.mm",
++    "profiles.cc",
++    "profiles.h",
+     "tab_model.cc",
+     "tab_model.h",
+     "ui_input_injector.h",
+@@ -56,17 +62,27 @@ source_set("executor") {
+     ":command_names",
+     "//base",
+     "//chrome/app:command_ids",
++    "//chrome/browser:browser_process",
+ 
+     # The generated protocol/executor.h (Executor::Backend, Frontend,
+     # Dispatcher and types). Its visibility must include this directory.
+     "//chrome/browser/devtools:protocol_generated_sources",
++    "//chrome/browser/executor:agent_registry",
+     "//chrome/browser/executor:api",
+     "//chrome/browser/profiles:profile",
++    "//chrome/browser/profiles:profile_manager",
++    "//chrome/browser/profiles:profile_util",
+     "//chrome/browser/ui:browser_commands",
++    "//chrome/browser/ui:browser_tab_strip",
++    "//chrome/browser/ui:browser_tab_strip_tracker",
+     "//chrome/browser/ui/browser_window",
++    "//chrome/browser/ui/browser_window:create_browser_window",
+     "//chrome/browser/ui/tabs",
++    "//chrome/browser/ui/tabs:tab_enums",
+     "//chrome/browser/ui/tabs:tab_group",
++    "//chrome/browser/ui/tabs:tab_model",
+     "//chrome/browser/ui/tabs:tab_strip",
++    "//chrome/browser/ui/tabs:utils",
+     "//chrome/browser/ui/views/frame:browser_view_header",
+     "//components/sessions:session_id",
+     "//components/split_tabs",
+diff --git a/chrome/browser/ui/views/executor/agent_selection_tracker.cc b/chrome/browser/ui/views/executor/agent_selection_tracker.cc
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/ui/views/executor/agent_selection_tracker.cc
+@@ -0,0 +1,38 @@
++// Copyright 2026 The Executor Browser Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/views/executor/agent_selection_tracker.h"
++
++#include "chrome/browser/executor/agent_registry.h"
++#include "components/tabs/public/tab_interface.h"
++
++namespace executor {
++
++AgentSelectionTracker::AgentSelectionTracker() {
++  tracker_.Init();
++}
++
++AgentSelectionTracker::~AgentSelectionTracker() = default;
++
++void AgentSelectionTracker::OnTabStripModelChanged(
++    TabStripModel* tab_strip_model,
++    const TabStripModelChange& change,
++    const TabStripSelectionChange& selection) {
++  // Init() reports each existing window's current state; that is not a
++  // selection.
++  if (tracker_.is_processing_initial_browsers()) {
++    return;
++  }
++  // A discard swaps the contents of the same tab; that is not a selection
++  // either.
++  if (!selection.active_tab_changed() || !selection.new_tab ||
++      selection.old_tab == selection.new_tab) {
++    return;
++  }
++  AgentRegistry::Get().OnTabActivated(
++      selection.new_tab,
++      (selection.reason & CHANGE_REASON_USER_GESTURE) != 0);
++}
++
++}  // namespace executor
+diff --git a/chrome/browser/ui/views/executor/agent_selection_tracker.h b/chrome/browser/ui/views/executor/agent_selection_tracker.h
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/ui/views/executor/agent_selection_tracker.h
+@@ -0,0 +1,37 @@
++// Copyright 2026 The Executor Browser Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_VIEWS_EXECUTOR_AGENT_SELECTION_TRACKER_H_
++#define CHROME_BROWSER_UI_VIEWS_EXECUTOR_AGENT_SELECTION_TRACKER_H_
++
++#include "chrome/browser/ui/browser_tab_strip_tracker.h"
++#include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
++
++namespace executor {
++
++// Reports active-tab changes in every browser window to the AgentRegistry,
++// which turns them into Executor.tabSelected for session tabs and, for
++// changes that carry a user gesture, clears "look at this tab" highlights
++// (Executor.attentionCleared{reason: selected}). One per browser process,
++// owned by ExecutorBrowserMainExtraParts.
++class AgentSelectionTracker : public TabStripModelObserver {
++ public:
++  AgentSelectionTracker();
++  AgentSelectionTracker(const AgentSelectionTracker&) = delete;
++  AgentSelectionTracker& operator=(const AgentSelectionTracker&) = delete;
++  ~AgentSelectionTracker() override;
++
++  // TabStripModelObserver:
++  void OnTabStripModelChanged(
++      TabStripModel* tab_strip_model,
++      const TabStripModelChange& change,
++      const TabStripSelectionChange& selection) override;
++
++ private:
++  BrowserTabStripTracker tracker_{this, nullptr};
++};
++
++}  // namespace executor
++
++#endif  // CHROME_BROWSER_UI_VIEWS_EXECUTOR_AGENT_SELECTION_TRACKER_H_
+diff --git a/chrome/browser/ui/views/executor/agent_tabs.cc b/chrome/browser/ui/views/executor/agent_tabs.cc
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/ui/views/executor/agent_tabs.cc
+@@ -0,0 +1,280 @@
++// Copyright 2026 The Executor Browser Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/views/executor/agent_tabs.h"
++
++#include <memory>
++#include <utility>
++
++#include "base/functional/bind.h"
++#include "base/memory/scoped_refptr.h"
++#include "base/strings/strcat.h"
++#include "base/strings/string_number_conversions.h"
++#include "chrome/browser/executor/agent_registry.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/profiles/profile_manager.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
++#include "chrome/browser/ui/browser_window/public/create_browser_window.h"
++#include "chrome/browser/ui/browser_window/public/desktop_browser_window_capabilities.h"
++#include "chrome/browser/ui/tabs/tab_enums.h"
++#include "chrome/browser/ui/tabs/tab_model.h"
++#include "chrome/browser/ui/tabs/tab_muted_utils.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/browser/ui/views/executor/profiles.h"
++#include "chrome/browser/ui/views/executor/tab_model.h"
++#include "components/tabs/public/tab_interface.h"
++#include "content/public/browser/devtools_agent_host.h"
++#include "content/public/browser/navigation_controller.h"
++#include "content/public/browser/web_contents.h"
++#include "ui/base/base_window.h"
++#include "ui/base/mojom/window_show_state.mojom.h"
++#include "ui/base/page_transition_types.h"
++#include "url/gurl.h"
++#include "url/url_constants.h"
++
++namespace executor {
++
++namespace {
++
++bool IsUsableWindow(BrowserWindowInterface* browser) {
++  return browser->GetType() == BrowserWindowInterface::TYPE_NORMAL &&
++         !browser->IsDeleteScheduled() && browser->GetTabStripModel() &&
++         !browser->capabilities()->IsAttemptingToCloseBrowser();
++}
++
++BrowserWindowInterface* FindWindowById(int window_id) {
++  for (BrowserWindowInterface* browser : GetAllBrowserWindowInterfaces()) {
++    if (browser->GetSessionID().id() == window_id) {
++      return browser;
++    }
++  }
++  return nullptr;
++}
++
++// The profile's most recently activated normal window, as
++// Target.createTarget picks one (chrome/browser/devtools/protocol/
++// target_handler.cc).
++BrowserWindowInterface* FindWindowForProfile(Profile* profile) {
++  BrowserWindowInterface* found = nullptr;
++  ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
++      [profile, &found](BrowserWindowInterface* browser) {
++        if (browser->GetProfile() == profile && IsUsableWindow(browser)) {
++          found = browser;
++          return false;
++        }
++        return true;
++      });
++  return found;
++}
++
++// Inserts the agent tab. The tag is applied before AddTab(), so every
++// TabStripModel observer (and the M3 tab strip views) sees an agent tab from
++// its first notification.
++tabs::TabInterface* InsertAgentTab(BrowserWindowInterface* browser,
++                                   const GURL& url,
++                                   const std::string& session_id,
++                                   bool muted,
++                                   const void* owner) {
++  TabStripModel* model = browser->GetTabStripModel();
++  content::WebContents::CreateParams create_params(browser->GetProfile());
++  create_params.initially_hidden = true;
++  std::unique_ptr<content::WebContents> contents =
++      content::WebContents::Create(create_params);
++
++  // The TabModel attaches the tab helpers (including the sound content
++  // setting observer), so mute after it exists.
++  auto tab = std::make_unique<tabs::TabModel>(std::move(contents), model);
++  tabs::TabInterface* inserted = tab.get();
++  if (muted) {
++    SetTabAudioMuted(inserted->GetContents(), true,
++                     TabMutedReason::kAudioIndicator, std::string());
++  }
++  AgentTabEntry entry;
++  entry.session_id = session_id;
++  entry.kind = AgentTabKind::kOpened;
++  AgentRegistry::Get().SetTab(inserted, std::move(entry), owner);
++
++  // Appended with a forced index: never activated, never inherits an opener
++  // or a group (tab_strip_model.cc AddTab).
++  model->AddTab(std::move(tab), model->count(),
++                ui::PAGE_TRANSITION_AUTO_TOPLEVEL,
++                AddTabTypes::ADD_FORCE_INDEX);
++
++  content::NavigationController::LoadURLParams load(url);
++  load.transition_type = ui::PAGE_TRANSITION_AUTO_TOPLEVEL;
++  inserted->GetContents()->GetController().LoadURLWithParams(load);
++  return inserted;
++}
++
++CreatedTab Describe(BrowserWindowInterface* browser, tabs::TabInterface* tab) {
++  CreatedTab created;
++  content::WebContents* contents = tab->GetContents();
++  created.target_id = PageTargetIdForTab(tab);
++  created.tab_target_id =
++      content::DevToolsAgentHost::GetOrCreateForTab(contents)->GetId();
++  created.window_id = browser->GetSessionID().id();
++  created.browser_context_id = browser->GetProfile()->UniqueId();
++  return created;
++}
++
++void InsertIntoNewWindow(GURL url,
++                         CreateTabRequest request,
++                         CreateTabCallback callback,
++                         BrowserWindowInterface* browser) {
++  if (!browser || !browser->GetTabStripModel()) {
++    std::move(callback).Run(
++        base::unexpected(std::string("Failed to create a browser window")));
++    return;
++  }
++  tabs::TabInterface* tab = InsertAgentTab(
++      browser, url, request.session_id, request.muted, request.owner);
++  // A new window for an agent tab must not take focus from the person.
++  browser->GetWindow()->ShowInactive();
++  std::move(callback).Run(Describe(browser, tab));
++}
++
++void CreateInProfile(GURL url,
++                     CreateTabRequest request,
++                     CreateTabCallback callback,
++                     Profile* profile) {
++  if (BrowserWindowInterface* browser = FindWindowForProfile(profile)) {
++    tabs::TabInterface* tab = InsertAgentTab(
++        browser, url, request.session_id, request.muted, request.owner);
++    std::move(callback).Run(Describe(browser, tab));
++    return;
++  }
++  // Browser::Create() CHECKs this. It fails during shutdown and for a profile
++  // being deleted, both of which an agent request can race with.
++  if (GetBrowserWindowCreationStatusForProfile(*profile) !=
++      BrowserWindowInterface::CreationStatus::kOk) {
++    std::move(callback).Run(base::unexpected(base::StrCat(
++        {"Cannot open a window for profile '", ProfileDirFor(profile),
++         "' now"})));
++    return;
++  }
++  BrowserWindowCreateParams params(*profile, /*from_user_gesture=*/false);
++  params.initial_show_state = ui::mojom::WindowShowState::kInactive;
++  // The window exists only to hold the agent tab: never restore the
++  // profile's last session into it.
++  params.should_trigger_session_restore = false;
++  CreateBrowserWindow(std::move(params),
++                      base::BindOnce(&InsertIntoNewWindow, std::move(url),
++                                     std::move(request), std::move(callback)));
++}
++
++void OnProfileForTab(GURL url,
++                     CreateTabRequest request,
++                     CreateTabCallback callback,
++                     base::expected<Profile*, std::string> profile) {
++  if (!profile.has_value()) {
++    std::move(callback).Run(base::unexpected(profile.error()));
++    return;
++  }
++  CreateInProfile(std::move(url), std::move(request), std::move(callback),
++                  *profile);
++}
++
++}  // namespace
++
++CreateTabRequest::CreateTabRequest() = default;
++CreateTabRequest::CreateTabRequest(CreateTabRequest&&) = default;
++CreateTabRequest& CreateTabRequest::operator=(CreateTabRequest&&) = default;
++CreateTabRequest::~CreateTabRequest() = default;
++
++base::expected<tabs::TabInterface*, std::string> FindTabByTargetId(
++    const std::string& target_id) {
++  scoped_refptr<content::DevToolsAgentHost> host =
++      content::DevToolsAgentHost::GetForId(target_id);
++  if (!host) {
++    return base::unexpected(base::StrCat({"No target ", target_id}));
++  }
++  const std::string type = host->GetType();
++  content::WebContents* contents = host->GetWebContents();
++  tabs::TabInterface* tab =
++      (type == content::DevToolsAgentHost::kTypePage ||
++       type == content::DevToolsAgentHost::kTypeTab) &&
++              contents
++          ? tabs::TabInterface::MaybeGetFromContents(contents)
++          : nullptr;
++  if (!tab) {
++    return base::unexpected(
++        base::StrCat({"Target ", target_id, " is not a browser tab"}));
++  }
++  return tab;
++}
++
++std::string PageTargetIdForTab(tabs::TabInterface* tab) {
++  return content::DevToolsAgentHost::GetOrCreateFor(tab->GetContents())
++      ->GetId();
++}
++
++void CreateAgentTab(CreateTabRequest request, CreateTabCallback callback) {
++  GURL url(url::kAboutBlankURL);
++  if (request.url && !request.url->empty()) {
++    url = GURL(*request.url);
++    if (!url.is_valid()) {
++      std::move(callback).Run(base::unexpected(
++          base::StrCat({"Invalid url '", *request.url, "'"})));
++      return;
++    }
++  }
++
++  if (request.window_id) {
++    BrowserWindowInterface* browser = FindWindowById(*request.window_id);
++    if (!browser || !IsUsableWindow(browser)) {
++      std::move(callback).Run(base::unexpected(
++          base::StrCat({"No normal browser window ",
++                        base::NumberToString(*request.window_id)})));
++      return;
++    }
++    Profile* profile = browser->GetProfile();
++    if (!profile->IsRegularProfile()) {
++      std::move(callback).Run(base::unexpected(std::string(
++          "Agent tabs cannot be opened in incognito or guest windows")));
++      return;
++    }
++    if (request.profile_dir && *request.profile_dir != ProfileDirFor(profile)) {
++      std::move(callback).Run(base::unexpected(
++          base::StrCat({"Window ", base::NumberToString(*request.window_id),
++                        " belongs to profile '", ProfileDirFor(profile),
++                        "', not '", *request.profile_dir, "'"})));
++      return;
++    }
++    tabs::TabInterface* tab = InsertAgentTab(
++        browser, url, request.session_id, request.muted, request.owner);
++    std::move(callback).Run(Describe(browser, tab));
++    return;
++  }
++
++  if (request.profile_dir) {
++    if (Profile* profile = FindLoadedProfile(*request.profile_dir)) {
++      CreateInProfile(std::move(url), std::move(request), std::move(callback),
++                      profile);
++      return;
++    }
++    const std::string profile_dir = *request.profile_dir;
++    LoadProfileAsync(profile_dir,
++                     base::BindOnce(&OnProfileForTab, std::move(url),
++                                    std::move(request), std::move(callback)));
++    return;
++  }
++
++  // No profile given: the last used one, if it is loaded. Never force-load.
++  Profile* last_used = ProfileManager::GetLastUsedProfileIfLoaded();
++  if (!last_used || !last_used->GetOriginalProfile()->IsRegularProfile()) {
++    std::move(callback).Run(base::unexpected(std::string(
++        "No profile is loaded; pass profileDir (see listProfiles)")));
++    return;
++  }
++  CreateInProfile(std::move(url), std::move(request), std::move(callback),
++                  last_used->GetOriginalProfile());
++}
++
++void SetAgentTabMuted(tabs::TabInterface* tab, bool muted) {
++  SetTabAudioMuted(tab->GetContents(), muted, TabMutedReason::kAudioIndicator,
++                   std::string());
++}
++
++}  // namespace executor
+diff --git a/chrome/browser/ui/views/executor/agent_tabs.h b/chrome/browser/ui/views/executor/agent_tabs.h
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/ui/views/executor/agent_tabs.h
+@@ -0,0 +1,72 @@
++// Copyright 2026 The Executor Browser Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_VIEWS_EXECUTOR_AGENT_TABS_H_
++#define CHROME_BROWSER_UI_VIEWS_EXECUTOR_AGENT_TABS_H_
++
++#include <optional>
++#include <string>
++
++#include "base/functional/callback.h"
++#include "base/types/expected.h"
++
++namespace tabs {
++class TabInterface;
++}  // namespace tabs
++
++namespace executor {
++
++// The tab of a CDP page target (main-frame host) or tab target, as
++// getTabModel, Target.* and Playwright report them. Fails for unknown ids and
++// for targets that are not tabs (workers, frames, extension pages, DevTools).
++base::expected<tabs::TabInterface*, std::string> FindTabByTargetId(
++    const std::string& target_id);
++
++// The page targetId of `tab` (its main-frame host).
++std::string PageTargetIdForTab(tabs::TabInterface* tab);
++
++// Executor.createTab.
++struct CreateTabRequest {
++  CreateTabRequest();
++  CreateTabRequest(CreateTabRequest&&);
++  CreateTabRequest& operator=(CreateTabRequest&&);
++  ~CreateTabRequest();
++
++  std::string session_id;
++  // Directory base name; the last used profile when absent.
++  std::optional<std::string> profile_dir;
++  // about:blank when absent or empty.
++  std::optional<std::string> url;
++  std::optional<int> window_id;
++  bool muted = true;
++  // The CDP client that asked (AgentRegistry owner).
++  const void* owner = nullptr;
++};
++
++struct CreatedTab {
++  std::string target_id;
++  std::string tab_target_id;
++  int window_id = 0;
++  std::string browser_context_id;
++};
++
++using CreateTabCallback =
++    base::OnceCallback<void(base::expected<CreatedTab, std::string>)>;
++
++// Opens a tab for an agent session the way Aside does: tagged as opened by
++// the session before it is inserted (so it never shows among the person's
++// tabs), appended at the end of the strip outside any group, in the
++// background, muted by default, never taking focus. The window is
++// `window_id`, else the profile's most recently active normal window; with
++// none, a new window is created and shown inactive. An unloaded profile is
++// loaded first, asynchronously. `callback` may run synchronously.
++void CreateAgentTab(CreateTabRequest request, CreateTabCallback callback);
++
++// Mutes or unmutes the tab the way the tab's audio indicator does, which the
++// sound content setting never undoes.
++void SetAgentTabMuted(tabs::TabInterface* tab, bool muted);
++
++}  // namespace executor
++
++#endif  // CHROME_BROWSER_UI_VIEWS_EXECUTOR_AGENT_TABS_H_
+diff --git a/chrome/browser/ui/views/executor/executor_browser_main_extra_parts.cc b/chrome/browser/ui/views/executor/executor_browser_main_extra_parts.cc
+--- a/chrome/browser/ui/views/executor/executor_browser_main_extra_parts.cc
++++ b/chrome/browser/ui/views/executor/executor_browser_main_extra_parts.cc
+@@ -6,6 +6,7 @@
+ 
+ #include "chrome/browser/executor/executor_domain_factory.h"
+ #include "chrome/browser/executor/native_escape.h"
++#include "chrome/browser/ui/views/executor/agent_selection_tracker.h"
+ #include "chrome/browser/ui/views/executor/agent_ui_dispatch_mac.h"
+ #include "chrome/browser/ui/views/executor/executor_handler.h"
+ #include "chrome/browser/ui/views/executor/native_menu_tracker_mac.h"
+@@ -23,3 +24,11 @@ void ExecutorBrowserMainExtraParts::PreProfileInit() {
+   // Executor session are still listed.
+   executor::StartNativeMenuTracking();
+ }
++
++void ExecutorBrowserMainExtraParts::PostBrowserStart() {
++  selection_tracker_ = std::make_unique<executor::AgentSelectionTracker>();
++}
++
++void ExecutorBrowserMainExtraParts::PostMainMessageLoopRun() {
++  selection_tracker_.reset();
++}
+diff --git a/chrome/browser/ui/views/executor/executor_browser_main_extra_parts.h b/chrome/browser/ui/views/executor/executor_browser_main_extra_parts.h
+--- a/chrome/browser/ui/views/executor/executor_browser_main_extra_parts.h
++++ b/chrome/browser/ui/views/executor/executor_browser_main_extra_parts.h
+@@ -5,8 +5,14 @@
+ #ifndef CHROME_BROWSER_UI_VIEWS_EXECUTOR_EXECUTOR_BROWSER_MAIN_EXTRA_PARTS_H_
+ #define CHROME_BROWSER_UI_VIEWS_EXECUTOR_EXECUTOR_BROWSER_MAIN_EXTRA_PARTS_H_
+ 
++#include <memory>
++
+ #include "chrome/browser/chrome_browser_main_extra_parts.h"
+ 
++namespace executor {
++class AgentSelectionTracker;
++}  // namespace executor
++
+ // Executor Browser start-up: registers the `Executor` CDP domain handler
+ // factory before any DevTools session can exist, registers the native escape
+ // handler for the private CDP channel's reader thread, and starts native menu
+@@ -24,6 +30,13 @@ class ExecutorBrowserMainExtraParts : public ChromeBrowserMainExtraParts {
+   // (chrome/browser/chrome_browser_main.cc), so every session sees the
+   // factory.
+   void PreProfileInit() override;
++  // Starts selection tracking.
++  void PostBrowserStart() override;
++  // Stops selection tracking.
++  void PostMainMessageLoopRun() override;
++
++ private:
++  std::unique_ptr<executor::AgentSelectionTracker> selection_tracker_;
+ };
+ 
+ #endif  // CHROME_BROWSER_UI_VIEWS_EXECUTOR_EXECUTOR_BROWSER_MAIN_EXTRA_PARTS_H_
+diff --git a/chrome/browser/ui/views/executor/executor_handler.cc b/chrome/browser/ui/views/executor/executor_handler.cc
+--- a/chrome/browser/ui/views/executor/executor_handler.cc
++++ b/chrome/browser/ui/views/executor/executor_handler.cc
+@@ -5,27 +5,36 @@
+ #include "chrome/browser/ui/views/executor/executor_handler.h"
+ 
+ #include <iterator>
++#include <string_view>
+ #include <utility>
+ #include <vector>
+ 
++#include "base/files/file_path.h"
+ #include "base/functional/bind.h"
+ #include "base/location.h"
+ #include "base/strings/strcat.h"
++#include "base/strings/string_number_conversions.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "base/task/sequenced_task_runner.h"
+ #include "base/types/expected.h"
++#include "chrome/browser/executor/agent_server_info.h"
++#include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/browser_commands.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/views/executor/agent_tabs.h"
+ #include "chrome/browser/ui/views/executor/agent_ui_dispatch_mac.h"
+ #include "chrome/browser/ui/views/executor/command_names.h"
+ #include "chrome/browser/ui/views/executor/key_parser.h"
+ #include "chrome/browser/ui/views/executor/native_menu_tracker_mac.h"
++#include "chrome/browser/ui/views/executor/profiles.h"
+ #include "chrome/browser/ui/views/executor/tab_model.h"
+ #include "chrome/browser/ui/views/executor/ui_input_injector.h"
+ #include "chrome/browser/ui/views/executor/view_tree.h"
+ #include "chrome/browser/ui/views/executor/widget_capture.h"
+ #include "chrome/browser/ui/views/executor/widget_enumerator.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
++#include "components/tabs/public/tab_interface.h"
++#include "third_party/skia/include/core/SkColor.h"
+ #include "ui/base/accelerators/accelerator.h"
+ #include "ui/views/controls/menu/menu_controller.h"
+ #include "ui/views/widget/widget.h"
+@@ -39,8 +48,8 @@ using Backend = protocol::Executor::Backend;
+ 
+ constexpr char kProtocolVersion[] = "1.3";
+ // Feature groups this build implements; the agent server probes them to
+-// detect partial builds. M2 adds "profiles", "sessions" and "downloads".
+-constexpr const char* kFeatures[] = {"ui", "tabs"};
++// detect partial builds.
++constexpr const char* kFeatures[] = {"ui", "tabs", "profiles", "sessions"};
+ 
+ // A menu the agent opened takes no mouse capture and no key monitor, so the
+ // person cannot dismiss it with Escape or a click elsewhere in the window. It
+@@ -187,6 +196,57 @@ void SendScreenshot(std::unique_ptr<Backend::ScreenshotCallback> callback,
+                         std::move(composed), std::move(uncaptured));
+ }
+ 
++std::optional<AgentTabKind> ParseAgentTabKind(std::string_view kind) {
++  if (kind == "opened") {
++    return AgentTabKind::kOpened;
++  }
++  if (kind == "borrowed") {
++    return AgentTabKind::kBorrowed;
++  }
++  return std::nullopt;
++}
++
++// "#RRGGBB".
++std::optional<SkColor> ParseAvatarColor(std::string_view color) {
++  uint32_t rgb = 0;
++  if (color.size() != 7 || color[0] != '#' ||
++      !base::HexStringToUInt(color.substr(1), &rgb)) {
++    return std::nullopt;
++  }
++  return SkColorSetRGB((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
++}
++
++std::string_view AttentionClearReasonName(AttentionClearReason reason) {
++  switch (reason) {
++    case AttentionClearReason::kSelected:
++      return "selected";
++    case AttentionClearReason::kTabClosed:
++      return "tabClosed";
++    case AttentionClearReason::kReleased:
++      return "released";
++  }
++}
++
++void SendLoadedProfile(
++    std::unique_ptr<Backend::LoadProfileCallback> callback,
++    base::expected<Profile*, std::string> profile) {
++  if (!profile.has_value()) {
++    callback->sendFailure(Response::ServerError(profile.error()));
++    return;
++  }
++  callback->sendSuccess((*profile)->UniqueId());
++}
++
++void SendCreatedTab(std::unique_ptr<Backend::CreateTabCallback> callback,
++                    base::expected<CreatedTab, std::string> created) {
++  if (!created.has_value()) {
++    callback->sendFailure(Response::ServerError(created.error()));
++    return;
++  }
++  callback->sendSuccess(created->target_id, created->tab_target_id,
++                        created->window_id, created->browser_context_id);
++}
++
+ std::unique_ptr<protocol::Executor::Command> BuildCommand(
+     std::string_view name,
+     int id,
+@@ -209,9 +269,23 @@ ExecutorHandler::ExecutorHandler(protocol::UberDispatcher* dispatcher,
+   frontend_ =
+       std::make_unique<protocol::Executor::Frontend>(dispatcher->channel());
+   StartNativeMenuTracking();
++  registry_observation_.Observe(&AgentRegistry::Get());
++  regeneration_subscription_ =
++      AgentServerInfo::Get().RegisterRegenerationRequested(base::BindRepeating(
++          &ExecutorHandler::OnTokenRegenerationRequested,
++          base::Unretained(this)));
+ }
+ 
+ ExecutorHandler::~ExecutorHandler() {
++  // End the sessions this client left behind: its opened tabs close and its
++  // borrowed tabs are released, so a crashed or disconnected agent server
++  // never leaves agent tabs in the person's windows.
++  registry_observation_.Reset();
++  AgentRegistry::Get().ClearOwner(owner_.get());
++  // The server that pushed the settings page's URLs and token is gone (or is
++  // being restarted); the page must not keep showing them.
++  AgentServerInfo::Get().ClearOwner(owner_.get());
++
+   // Posted, not run here: this runs while the session is being torn down, and
+   // cancelling runs menu close callbacks synchronously. Late in shutdown there
+   // may be no task runner; no menus are left then.
+@@ -232,11 +306,16 @@ Response ExecutorHandler::GetInfo(
+ 
+ Response ExecutorHandler::Enable() {
+   enabled_ = true;
++  if (!profiles_watcher_) {
++    profiles_watcher_ = std::make_unique<ProfilesWatcher>(base::BindRepeating(
++        &ExecutorHandler::OnProfilesChanged, base::Unretained(this)));
++  }
+   return Response::Success();
+ }
+ 
+ Response ExecutorHandler::Disable() {
+   enabled_ = false;
++  profiles_watcher_.reset();
+   return Response::Success();
+ }
+ 
+@@ -454,6 +533,233 @@ Response ExecutorHandler::GetTabModel(
+   return Response::Success();
+ }
+ 
++Response ExecutorHandler::ListProfiles(
++    std::unique_ptr<protocol::Array<protocol::Executor::Profile>>*
++        out_profiles) {
++  *out_profiles = executor::ListProfiles();
++  return Response::Success();
++}
++
++void ExecutorHandler::LoadProfile(
++    const std::string& profile_dir,
++    std::unique_ptr<LoadProfileCallback> callback) {
++  LoadProfileAsync(profile_dir,
++                   base::BindOnce(&SendLoadedProfile, std::move(callback)));
++}
++
++void ExecutorHandler::CreateTab(const std::string& session_id,
++                                std::optional<std::string> profile_dir,
++                                std::optional<std::string> url,
++                                std::optional<int> window_id,
++                                std::optional<bool> muted,
++                                std::unique_ptr<CreateTabCallback> callback) {
++  if (session_id.empty()) {
++    callback->sendFailure(Response::InvalidParams("sessionId is empty"));
++    return;
++  }
++  CreateTabRequest request;
++  request.session_id = session_id;
++  request.profile_dir = std::move(profile_dir);
++  request.url = std::move(url);
++  request.window_id = window_id;
++  request.muted = muted.value_or(true);
++  request.owner = owner_.get();
++  CreateAgentTab(std::move(request),
++                 base::BindOnce(&SendCreatedTab, std::move(callback)));
++}
++
++Response ExecutorHandler::AddSessionTab(const std::string& session_id,
++                                        const std::string& target_id,
++                                        const std::string& kind) {
++  if (session_id.empty()) {
++    return Response::InvalidParams("sessionId is empty");
++  }
++  std::optional<AgentTabKind> parsed = ParseAgentTabKind(kind);
++  if (!parsed) {
++    return Response::InvalidParams(
++        base::StrCat({"kind must be 'opened' or 'borrowed', not '", kind,
++                      "'"}));
++  }
++  base::expected<tabs::TabInterface*, std::string> tab =
++      FindTabByTargetId(target_id);
++  if (!tab.has_value()) {
++    return Response::InvalidParams(tab.error());
++  }
++  AgentTabEntry entry;
++  entry.session_id = session_id;
++  entry.kind = *parsed;
++  AgentRegistry::Get().SetTab(*tab, std::move(entry), owner_.get());
++  return Response::Success();
++}
++
++Response ExecutorHandler::RemoveSessionTab(const std::string& target_id) {
++  base::expected<tabs::TabInterface*, std::string> tab =
++      FindTabByTargetId(target_id);
++  if (!tab.has_value()) {
++    // A tab that has closed has nothing left to release.
++    return Response::Success();
++  }
++  AgentRegistry::Get().ClearTab((*tab)->GetHandle());
++  return Response::Success();
++}
++
++Response ExecutorHandler::SetTabMuted(const std::string& target_id,
++                                      bool muted) {
++  base::expected<tabs::TabInterface*, std::string> tab =
++      FindTabByTargetId(target_id);
++  if (!tab.has_value()) {
++    return Response::InvalidParams(tab.error());
++  }
++  SetAgentTabMuted(*tab, muted);
++  return Response::Success();
++}
++
++Response ExecutorHandler::UpsertSession(
++    std::unique_ptr<protocol::Executor::AgentSession> session) {
++  if (!session) {
++    return Response::InvalidParams("session is missing");
++  }
++  AgentSessionState state;
++  state.id = session->GetSessionId();
++  if (state.id.empty()) {
++    return Response::InvalidParams("session.sessionId is empty");
++  }
++  state.label = session->GetLabel();
++  const std::string status = session->GetStatus();
++  if (status != "working" && status != "idle") {
++    return Response::InvalidParams(
++        base::StrCat({"session.status must be 'working' or 'idle', not '",
++                      status, "'"}));
++  }
++  state.working = status == "working";
++  state.client = session->GetClient(std::string());
++  state.avatar_text = session->GetAvatarText(std::string());
++  state.last_action = session->GetLastAction(std::string());
++  if (session->HasAvatarColor()) {
++    const std::string color = session->GetAvatarColor(std::string());
++    state.avatar_color = ParseAvatarColor(color);
++    if (!state.avatar_color) {
++      return Response::InvalidParams(base::StrCat(
++          {"session.avatarColor must be '#RRGGBB', not '", color, "'"}));
++    }
++  }
++  const std::string download_path = session->GetDownloadPath(std::string());
++  if (!download_path.empty()) {
++    state.download_path = base::FilePath::FromUTF8Unsafe(download_path);
++    if (!state.download_path.IsAbsolute() ||
++        state.download_path.ReferencesParent()) {
++      return Response::InvalidParams(base::StrCat(
++          {"session.downloadPath must be an absolute path, not '",
++           download_path, "'"}));
++    }
++  }
++  AgentRegistry::Get().UpsertSession(std::move(state), owner_.get());
++  return Response::Success();
++}
++
++Response ExecutorHandler::RemoveSession(const std::string& session_id) {
++  AgentRegistry::Get().RemoveSession(session_id);
++  return Response::Success();
++}
++
++Response ExecutorHandler::SetAttention(const std::string& session_id,
++                                       const std::string& target_id,
++                                       std::optional<std::string> note) {
++  base::expected<tabs::TabInterface*, std::string> tab =
++      FindTabByTargetId(target_id);
++  if (!tab.has_value()) {
++    return Response::InvalidParams(tab.error());
++  }
++  if (!AgentRegistry::Get().SetAttention(session_id, *tab, std::move(note))) {
++    return Response::InvalidParams(
++        base::StrCat({"No session '", session_id, "'; upsertSession first"}));
++  }
++  return Response::Success();
++}
++
++Response ExecutorHandler::ClearAttention(const std::string& session_id) {
++  AgentRegistry::Get().ClearAttention(session_id);
++  return Response::Success();
++}
++
++Response ExecutorHandler::SetServerInfo(
++    std::unique_ptr<protocol::Array<std::string>> mcp_urls,
++    const std::string& token) {
++  if (token.empty()) {
++    return Response::InvalidParams("token must not be empty");
++  }
++  std::vector<std::string> urls;
++  if (mcp_urls) {
++    urls = std::move(*mcp_urls);
++  }
++  AgentServerInfo::Get().Set(std::move(urls), token, owner_.get());
++  return Response::Success();
++}
++
++// ---- Events ----
++// Sent to every enabled Executor session; the agent server ignores sessions it
++// does not know.
++
++void ExecutorHandler::OnTabAdded(const std::string& session_id,
++                                 tabs::TabInterface* tab,
++                                 tabs::TabInterface* opener) {
++  if (!enabled_) {
++    return;
++  }
++  std::optional<std::string> opener_target_id;
++  if (opener) {
++    opener_target_id = PageTargetIdForTab(opener);
++  }
++  frontend_->TabAdded(session_id, PageTargetIdForTab(tab),
++                      std::move(opener_target_id));
++}
++
++void ExecutorHandler::OnTabRemoved(const std::string& session_id,
++                                   tabs::TabInterface* tab) {
++  if (enabled_) {
++    frontend_->TabRemoved(session_id, PageTargetIdForTab(tab));
++  }
++}
++
++void ExecutorHandler::OnTabSelected(const std::string& session_id,
++                                    tabs::TabInterface* tab,
++                                    bool by_user) {
++  if (enabled_) {
++    frontend_->TabSelected(session_id, PageTargetIdForTab(tab), by_user);
++  }
++}
++
++void ExecutorHandler::OnAttentionCleared(const std::string& session_id,
++                                         tabs::TabInterface* tab,
++                                         AttentionClearReason reason) {
++  if (enabled_) {
++    frontend_->AttentionCleared(session_id, PageTargetIdForTab(tab),
++                                std::string(AttentionClearReasonName(reason)));
++  }
++}
++
++void ExecutorHandler::OnEndSessionRequested(const std::string& session_id) {
++  if (enabled_) {
++    frontend_->EndSessionRequested(session_id);
++  }
++}
++
++void ExecutorHandler::OnTokenRegenerationRequested(const void* owner) {
++  // Only the session that pushed the info can rotate its token. Like every
++  // event, it is sent only while enabled; the settings page stays "pending"
++  // until the server pushes new info or the session ends.
++  if (owner != owner_.get() || !enabled_) {
++    return;
++  }
++  frontend_->RegenerateTokenRequested();
++}
++
++void ExecutorHandler::OnProfilesChanged() {
++  if (enabled_) {
++    frontend_->ProfilesChanged();
++  }
++}
++
+ std::unique_ptr<DomainHandler> CreateExecutorHandler(
+     protocol::UberDispatcher* dispatcher,
+     const content::DevToolsAgentHostClient* owner) {
+diff --git a/chrome/browser/ui/views/executor/executor_handler.h b/chrome/browser/ui/views/executor/executor_handler.h
+--- a/chrome/browser/ui/views/executor/executor_handler.h
++++ b/chrome/browser/ui/views/executor/executor_handler.h
+@@ -9,8 +9,11 @@
+ #include <optional>
+ #include <string>
+ 
++#include "base/callback_list.h"
+ #include "base/memory/raw_ptr.h"
++#include "base/scoped_observation.h"
+ #include "chrome/browser/devtools/protocol/executor.h"
++#include "chrome/browser/executor/agent_registry.h"
+ #include "chrome/browser/executor/executor_domain_factory.h"
+ 
+ namespace content {
+@@ -19,6 +22,8 @@ class DevToolsAgentHostClient;
+ 
+ namespace executor {
+ 
++class ProfilesWatcher;
++
+ // The `Executor` CDP domain. ChromeDevToolsSession creates one per gated
+ // browser-target session (the private CDP channel's root session, or a
+ // --remote-debugging-pipe launcher) through the factory registered by
+@@ -28,8 +33,15 @@ namespace executor {
+ // Every input, command and menu activation is handed to RunAgentUiAction()
+ // and replied to when it returns, or after kAgentUiActionWatchdog if it is
+ // still inside a nested loop.
++//
++// Agent sessions, tab tags and attention (M2) live in the AgentRegistry.
++// Every write is recorded under owner(); when the session goes away (the
++// agent server exited or its channel closed) the registry ends what it left
++// behind. Registry and profile changes become Executor.* events while
++// enabled.
+ class ExecutorHandler : public DomainHandler,
+-                        public protocol::Executor::Backend {
++                        public protocol::Executor::Backend,
++                        public AgentRegistry::Observer {
+  public:
+   ExecutorHandler(protocol::UberDispatcher* dispatcher,
+                   const content::DevToolsAgentHostClient* owner);
+@@ -97,12 +109,62 @@ class ExecutorHandler : public DomainHandler,
+       std::optional<int> window_id,
+       std::unique_ptr<protocol::Array<protocol::Executor::TabWindow>>*
+           out_windows) override;
++  protocol::Response ListProfiles(
++      std::unique_ptr<protocol::Array<protocol::Executor::Profile>>*
++          out_profiles) override;
++  void LoadProfile(const std::string& profile_dir,
++                   std::unique_ptr<LoadProfileCallback> callback) override;
++  void CreateTab(const std::string& session_id,
++                 std::optional<std::string> profile_dir,
++                 std::optional<std::string> url,
++                 std::optional<int> window_id,
++                 std::optional<bool> muted,
++                 std::unique_ptr<CreateTabCallback> callback) override;
++  protocol::Response AddSessionTab(const std::string& session_id,
++                                   const std::string& target_id,
++                                   const std::string& kind) override;
++  protocol::Response RemoveSessionTab(const std::string& target_id) override;
++  protocol::Response SetTabMuted(const std::string& target_id,
++                                 bool muted) override;
++  protocol::Response UpsertSession(
++      std::unique_ptr<protocol::Executor::AgentSession> session) override;
++  protocol::Response RemoveSession(const std::string& session_id) override;
++  protocol::Response SetAttention(const std::string& session_id,
++                                  const std::string& target_id,
++                                  std::optional<std::string> note) override;
++  protocol::Response ClearAttention(const std::string& session_id) override;
++  protocol::Response SetServerInfo(
++      std::unique_ptr<protocol::Array<std::string>> mcp_urls,
++      const std::string& token) override;
++
++  // AgentRegistry::Observer:
++  void OnTabAdded(const std::string& session_id,
++                  tabs::TabInterface* tab,
++                  tabs::TabInterface* opener) override;
++  void OnTabRemoved(const std::string& session_id,
++                    tabs::TabInterface* tab) override;
++  void OnTabSelected(const std::string& session_id,
++                     tabs::TabInterface* tab,
++                     bool by_user) override;
++  void OnAttentionCleared(const std::string& session_id,
++                          tabs::TabInterface* tab,
++                          AttentionClearReason reason) override;
++  void OnEndSessionRequested(const std::string& session_id) override;
+ 
+  private:
++  void OnProfilesChanged();
++  // AgentServerInfo regeneration request (settings page "Regenerate").
++  void OnTokenRegenerationRequested(const void* owner);
++
+   const raw_ptr<const content::DevToolsAgentHostClient> owner_;
+   // Events are sent only between enable and disable.
+   bool enabled_ = false;
+   std::unique_ptr<protocol::Executor::Frontend> frontend_;
++  base::ScopedObservation<AgentRegistry, AgentRegistry::Observer>
++      registry_observation_{this};
++  // Created by Enable(), destroyed by Disable().
++  std::unique_ptr<ProfilesWatcher> profiles_watcher_;
++  base::CallbackListSubscription regeneration_subscription_;
+ };
+ 
+ // Matches executor::DomainHandlerFactory; registered at PreProfileInit.
+diff --git a/chrome/browser/ui/views/executor/profiles.cc b/chrome/browser/ui/views/executor/profiles.cc
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/ui/views/executor/profiles.cc
+@@ -0,0 +1,200 @@
++// Copyright 2026 The Executor Browser Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/views/executor/profiles.h"
++
++#include <utility>
++
++#include "base/files/file_path.h"
++#include "base/functional/bind.h"
++#include "base/strings/strcat.h"
++#include "base/strings/utf_string_conversions.h"
++#include "chrome/browser/browser_process.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/profiles/profile_attributes_entry.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
++
++namespace executor {
++
++namespace {
++
++ProfileManager* GetProfileManager() {
++  return g_browser_process ? g_browser_process->profile_manager() : nullptr;
++}
++
++int CountWindows(Profile* profile) {
++  int count = 0;
++  for (BrowserWindowInterface* browser : GetAllBrowserWindowInterfaces()) {
++    if (!browser->IsDeleteScheduled() && browser->GetProfile() == profile) {
++      ++count;
++    }
++  }
++  return count;
++}
++
++// A profile directory is a single path component inside the user data
++// directory. Rejects separators and parent references, so a request can never
++// name a directory outside it, and the "<dir>/incognito" form of
++// getTabModel/getWindows.
++bool IsValidProfileDir(const std::string& profile_dir) {
++  if (profile_dir.empty() || profile_dir == "." || profile_dir == "..") {
++    return false;
++  }
++  return profile_dir.find('/') == std::string::npos &&
++         profile_dir.find('\\') == std::string::npos;
++}
++
++base::expected<base::FilePath, std::string> ResolveProfilePath(
++    ProfileManager* manager,
++    const std::string& profile_dir) {
++  if (!IsValidProfileDir(profile_dir)) {
++    return base::unexpected(base::StrCat(
++        {"'", profile_dir,
++         "' is not a profile directory; incognito profiles cannot be used "
++         "here. See listProfiles"}));
++  }
++  const base::FilePath path =
++      manager->user_data_dir().Append(base::FilePath::FromUTF8Unsafe(
++          profile_dir));
++  if (!manager->GetProfileAttributesStorage().GetProfileAttributesWithPath(
++          path)) {
++    return base::unexpected(base::StrCat(
++        {"No profile '", profile_dir, "'. See listProfiles"}));
++  }
++  return path;
++}
++
++void OnProfileLoaded(std::string profile_dir,
++                     ProfileCallback callback,
++                     Profile* profile) {
++  if (!profile) {
++    std::move(callback).Run(base::unexpected(
++        base::StrCat({"Profile '", profile_dir, "' failed to load"})));
++    return;
++  }
++  std::move(callback).Run(profile);
++}
++
++}  // namespace
++
++std::unique_ptr<protocol::Array<protocol::Executor::Profile>> ListProfiles() {
++  auto result =
++      std::make_unique<protocol::Array<protocol::Executor::Profile>>();
++  ProfileManager* manager = GetProfileManager();
++  if (!manager) {
++    return result;
++  }
++  const base::FilePath last_used = ProfileManager::GetLastUsedProfileBaseName();
++  for (ProfileAttributesEntry* entry :
++       manager->GetProfileAttributesStorage()
++           .GetAllProfilesAttributesSortedForDisplay()) {
++    const base::FilePath path = entry->GetPath();
++    Profile* profile = manager->GetProfileByPath(path);
++    std::unique_ptr<protocol::Executor::Profile> item =
++        protocol::Executor::Profile::Create()
++            .SetProfileDir(path.BaseName().AsUTF8Unsafe())
++            .SetName(base::UTF16ToUTF8(entry->GetLocalProfileName()))
++            .SetLoaded(profile != nullptr)
++            .SetLastUsed(path.BaseName() == last_used)
++            .SetWindowCount(profile ? CountWindows(profile) : 0)
++            .Build();
++    if (profile) {
++      item->SetBrowserContextId(profile->UniqueId());
++    }
++    result->push_back(std::move(item));
++  }
++  return result;
++}
++
++Profile* FindLoadedProfile(const std::string& profile_dir) {
++  ProfileManager* manager = GetProfileManager();
++  if (!manager || !IsValidProfileDir(profile_dir)) {
++    return nullptr;
++  }
++  Profile* profile = manager->GetProfileByPath(manager->user_data_dir().Append(
++      base::FilePath::FromUTF8Unsafe(profile_dir)));
++  return profile && profile->IsRegularProfile() ? profile : nullptr;
++}
++
++void LoadProfileAsync(const std::string& profile_dir,
++                      ProfileCallback callback) {
++  ProfileManager* manager = GetProfileManager();
++  if (!manager) {
++    std::move(callback).Run(
++        base::unexpected(std::string("The browser is shutting down")));
++    return;
++  }
++  base::expected<base::FilePath, std::string> path =
++      ResolveProfilePath(manager, profile_dir);
++  if (!path.has_value()) {
++    std::move(callback).Run(base::unexpected(path.error()));
++    return;
++  }
++  if (Profile* loaded = manager->GetProfileByPath(*path)) {
++    std::move(callback).Run(loaded);
++    return;
++  }
++  // LoadProfileByPath() only fails synchronously when the directory is not a
++  // known profile, which ResolveProfilePath() has ruled out; the callback runs
++  // in every other case.
++  manager->LoadProfileByPath(
++      *path, /*incognito=*/false,
++      base::BindOnce(&OnProfileLoaded, profile_dir, std::move(callback)));
++}
++
++ProfilesWatcher::ProfilesWatcher(base::RepeatingClosure on_changed)
++    : on_changed_(std::move(on_changed)) {
++  ProfileManager* manager = GetProfileManager();
++  if (!manager) {
++    return;
++  }
++  manager_observation_.Observe(manager);
++  storage_observation_.Observe(&manager->GetProfileAttributesStorage());
++  for (Profile* profile : manager->GetLoadedProfiles()) {
++    ObserveProfile(profile);
++  }
++}
++
++ProfilesWatcher::~ProfilesWatcher() = default;
++
++void ProfilesWatcher::ObserveProfile(Profile* profile) {
++  if (profile && profile->IsRegularProfile() &&
++      !profile_observations_.IsObservingSource(profile)) {
++    profile_observations_.AddObservation(profile);
++  }
++}
++
++void ProfilesWatcher::OnProfileAdded(Profile* profile) {
++  ObserveProfile(profile);
++  on_changed_.Run();
++}
++
++void ProfilesWatcher::OnProfileManagerDestroying() {
++  profile_observations_.RemoveAllObservations();
++  storage_observation_.Reset();
++  manager_observation_.Reset();
++}
++
++void ProfilesWatcher::OnProfileWillBeDestroyed(Profile* profile) {
++  profile_observations_.RemoveObservation(profile);
++  on_changed_.Run();
++}
++
++void ProfilesWatcher::OnProfileAdded(const base::FilePath& profile_path) {
++  on_changed_.Run();
++}
++
++void ProfilesWatcher::OnProfileWasRemoved(const base::FilePath& profile_path,
++                                          const std::u16string& profile_name) {
++  on_changed_.Run();
++}
++
++void ProfilesWatcher::OnProfileNameChanged(
++    const base::FilePath& profile_path,
++    const std::u16string& old_profile_name) {
++  on_changed_.Run();
++}
++
++}  // namespace executor
+diff --git a/chrome/browser/ui/views/executor/profiles.h b/chrome/browser/ui/views/executor/profiles.h
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/ui/views/executor/profiles.h
+@@ -0,0 +1,84 @@
++// Copyright 2026 The Executor Browser Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_VIEWS_EXECUTOR_PROFILES_H_
++#define CHROME_BROWSER_UI_VIEWS_EXECUTOR_PROFILES_H_
++
++#include <memory>
++#include <string>
++
++#include "base/files/file_path.h"
++#include "base/functional/callback.h"
++#include "base/scoped_multi_source_observation.h"
++#include "base/scoped_observation.h"
++#include "base/types/expected.h"
++#include "chrome/browser/devtools/protocol/executor.h"
++#include "chrome/browser/profiles/profile_attributes_storage.h"
++#include "chrome/browser/profiles/profile_attributes_storage_observer.h"
++#include "chrome/browser/profiles/profile_manager.h"
++#include "chrome/browser/profiles/profile_manager_observer.h"
++#include "chrome/browser/profiles/profile_observer.h"
++
++class Profile;
++
++namespace executor {
++
++// Executor.listProfiles: every profile in the user data directory, in the
++// person's display order, with its CDP browser context id when loaded.
++std::unique_ptr<protocol::Array<protocol::Executor::Profile>> ListProfiles();
++
++// The loaded regular profile whose directory base name is `profile_dir`, or
++// null. Never loads a profile.
++Profile* FindLoadedProfile(const std::string& profile_dir);
++
++// Calls `callback` with the regular profile of `profile_dir`, loading it
++// asynchronously first if needed (never a synchronous load). Fails for an
++// unknown directory and for incognito ("<dir>/incognito") profiles.
++using ProfileCallback =
++    base::OnceCallback<void(base::expected<Profile*, std::string>)>;
++void LoadProfileAsync(const std::string& profile_dir, ProfileCallback callback);
++
++// Runs `on_changed` whenever the profile list or a profile's browser context
++// changes: a profile is added, removed, renamed, loaded or about to be
++// destroyed (on macOS a profile unloads with its last window and comes back
++// with a new context id).
++class ProfilesWatcher : public ProfileManagerObserver,
++                        public ProfileObserver,
++                        public ProfileAttributesStorageObserver {
++ public:
++  explicit ProfilesWatcher(base::RepeatingClosure on_changed);
++  ProfilesWatcher(const ProfilesWatcher&) = delete;
++  ProfilesWatcher& operator=(const ProfilesWatcher&) = delete;
++  ~ProfilesWatcher() override;
++
++  // ProfileManagerObserver:
++  void OnProfileAdded(Profile* profile) override;
++  void OnProfileManagerDestroying() override;
++
++  // ProfileObserver:
++  void OnProfileWillBeDestroyed(Profile* profile) override;
++
++  // ProfileAttributesStorageObserver:
++  void OnProfileAdded(const base::FilePath& profile_path) override;
++  void OnProfileWasRemoved(const base::FilePath& profile_path,
++                           const std::u16string& profile_name) override;
++  void OnProfileNameChanged(const base::FilePath& profile_path,
++                            const std::u16string& old_profile_name) override;
++
++ private:
++  void ObserveProfile(Profile* profile);
++
++  base::RepeatingClosure on_changed_;
++  base::ScopedObservation<ProfileManager, ProfileManagerObserver>
++      manager_observation_{this};
++  base::ScopedObservation<ProfileAttributesStorage,
++                          ProfileAttributesStorageObserver>
++      storage_observation_{this};
++  base::ScopedMultiSourceObservation<Profile, ProfileObserver>
++      profile_observations_{this};
++};
++
++}  // namespace executor
++
++#endif  // CHROME_BROWSER_UI_VIEWS_EXECUTOR_PROFILES_H_
+diff --git a/chrome/browser/ui/views/executor/tab_model.cc b/chrome/browser/ui/views/executor/tab_model.cc
+--- a/chrome/browser/ui/views/executor/tab_model.cc
++++ b/chrome/browser/ui/views/executor/tab_model.cc
+@@ -10,6 +10,7 @@
+ #include "base/strings/strcat.h"
+ #include "base/strings/string_number_conversions.h"
+ #include "base/strings/utf_string_conversions.h"
++#include "chrome/browser/executor/agent_registry.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+@@ -61,6 +62,29 @@ std::string ColorName(tab_groups::TabGroupColorId color) {
+   }
+ }
+ 
++// The tab's agent session fields, or null for the person's own tabs.
++std::unique_ptr<protocol::Executor::AgentTabInfo> BuildAgentInfo(
++    tabs::TabInterface* tab) {
++  const AgentRegistry& registry = AgentRegistry::Get();
++  const AgentTabEntry* entry = registry.FindTab(tab->GetHandle());
++  if (!entry) {
++    return nullptr;
++  }
++  const AgentAttention* attention = registry.FindAttention(entry->session_id);
++  const bool highlighted = attention && attention->tab == tab->GetHandle();
++  std::unique_ptr<protocol::Executor::AgentTabInfo> info =
++      protocol::Executor::AgentTabInfo::Create()
++          .SetSessionId(entry->session_id)
++          .SetKind(entry->kind == AgentTabKind::kOpened ? "opened"
++                                                        : "borrowed")
++          .SetAttention(highlighted)
++          .Build();
++  if (highlighted && attention->note) {
++    info->SetAttentionNote(*attention->note);
++  }
++  return info;
++}
++
+ std::unique_ptr<Tab> BuildTab(TabStripModel* model, int index) {
+   tabs::TabInterface* tab = model->GetTabAtIndex(index);
+   content::WebContents* contents = tab->GetContents();
+@@ -85,6 +109,10 @@ std::unique_ptr<Tab> BuildTab(TabStripModel* model, int index) {
+   if (std::optional<split_tabs::SplitTabId> split = tab->GetSplit()) {
+     result->SetSplitId(split->ToString());
+   }
++  if (std::unique_ptr<protocol::Executor::AgentTabInfo> agent =
++          BuildAgentInfo(tab)) {
++    result->SetAgent(std::move(agent));
++  }
+   return result;
+ }
+ 

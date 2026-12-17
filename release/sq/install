@@ -1,0 +1,122 @@
+#!/bin/bash
+# curl -fsSL https://squishy.software/sq/install | bash -s -- [--version X.Y.Z] [install options]
+# Install and pair in one step: ... | bash -s -- [--headless] --join sq-pair:...
+set -euo pipefail
+
+fail() {
+  printf 'Squishy installer: %s\n' "$1" >&2
+  exit 1
+}
+
+download() {
+  local status
+  status=$(curl -qfsSL --globoff "${transport[@]}" --proto-redir '=https' \
+    --output "$tmp/$1" --write-out '%{http_code}' "$base/$1") ||
+    fail "Could not download $1"
+  [[ $status == 200 ]] || fail "Unexpected HTTP status $status for $1"
+}
+
+metadata() {
+  download "$1"
+  # Reject binary data before the shell or awk can silently discard NUL bytes.
+  LC_ALL=C tr -cd '\012\040-\176' < "$tmp/$1" | cmp -s - "$tmp/$1" ||
+    fail "Invalid characters in $1"
+}
+
+main() {
+  local base=${SQUISHY_RELEASE_BASE-https://squishy.software/sq}
+  local transport
+  local loopback='^http://(127\.0\.0\.1|localhost|\[::1\])(:[0-9]+)?(/|$)'
+  local version='' semver='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+  local os arch asset expected actual code
+  local args=(install)
+  while (( $# )); do
+    case "$1" in
+      --version|--version=*)
+        [[ -z $version ]] || fail "Specify --version only once"
+        if [[ $1 == --version ]]; then
+          shift
+          version=${1-}
+        else
+          version=${1#*=}
+        fi
+        [[ -n $version ]] || fail "--version requires X.Y.Z"
+        ;;
+      --join|--join=*)
+        # Check the pairing code before downloading anything. Never echo it: it is a secret.
+        if [[ $1 == --join ]]; then
+          shift
+          code=${1-}
+        else
+          code=${1#*=}
+        fi
+        [[ $code == sq-pair:?* ]] ||
+          fail "--join needs the complete sq-pair: code from Add a device or sq pair"
+        args+=(--join "$code")
+        ;;
+      --) args+=("$@"); break ;;
+      *) args+=("$1") ;;
+    esac
+    shift
+  done
+
+  base=${base%/}
+  if [[ $base == https://?* ]]; then
+    transport=(--proto '=https')
+  elif [[ $base =~ $loopback ]]; then
+    transport=(--proto '=http,https' --noproxy '*')
+  else
+    fail "SQUISHY_RELEASE_BASE must use HTTPS or loopback HTTP"
+  fi
+
+  case "$(uname -s)" in
+    Darwin) os=darwin ;;
+    Linux) os=linux ;;
+    *) fail "Squishy supports macOS and Linux" ;;
+  esac
+  case "$(uname -m)" in
+    arm64|aarch64) arch=arm64 ;;
+    x86_64|amd64) arch=x64 ;;
+    *) fail "Squishy requires arm64 or x64" ;;
+  esac
+  asset="sq-$os-$arch"
+
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/squishy.XXXXXXXX")
+  trap 'rm -rf -- "$tmp"' EXIT
+  trap 'exit 1' HUP INT TERM
+  if [[ -z $version ]]; then
+    metadata stable.txt
+    version=$(awk 'NR != 1 { exit 1 } { print }' "$tmp/stable.txt") ||
+      fail "Expected one version in stable.txt"
+  fi
+  [[ $version =~ $semver ]] || fail "Expected a release version like 1.2.3"
+  base="$base/$version"
+
+  metadata SHA256SUMS
+  expected=$(LC_ALL=C awk -v asset="$asset" '
+    length($1) != 64 || $1 !~ /^[0-9a-f]+$/ || NF != 2 { exit 1 }
+    index($2, "/") || $0 != $1 "  " $2 { exit 1 }
+    $2 == asset { count++; print $1 }
+    END { if (count != 1) exit 1 }
+  ' "$tmp/SHA256SUMS") || fail "Expected one valid SHA256SUMS entry for $asset"
+
+  download "$asset"
+  [[ -s $tmp/$asset ]] || fail "Empty download for $asset"
+  if command -v sha256sum >/dev/null 2>&1; then
+    actual=$(sha256sum < "$tmp/$asset")
+  elif command -v shasum >/dev/null 2>&1; then
+    actual=$(shasum -a 256 < "$tmp/$asset")
+  else
+    fail "Install sha256sum or shasum to verify the download"
+  fi
+  [[ ${actual%% *} == "$expected" ]] || fail "SHA-256 mismatch for $asset"
+
+  chmod 700 "$tmp/$asset"
+  if [[ -t 1 ]] && { : </dev/tty; } 2>/dev/null; then
+    "$tmp/$asset" "${args[@]}" </dev/tty
+  else
+    "$tmp/$asset" "${args[@]}" </dev/null
+  fi
+}
+
+main "$@"

@@ -1,0 +1,72 @@
+diff --git a/chrome/browser/ui/views/executor/widget_capture.cc b/chrome/browser/ui/views/executor/widget_capture.cc
+--- a/chrome/browser/ui/views/executor/widget_capture.cc
++++ b/chrome/browser/ui/views/executor/widget_capture.cc
+@@ -20,11 +20,14 @@
+ #include "base/task/thread_pool.h"
+ #include "base/time/time.h"
+ #include "base/timer/timer.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/views/executor/native_menu_tracker_mac.h"
+ #include "chrome/browser/ui/views/executor/view_tree.h"
+ #include "chrome/browser/ui/views/executor/widget_enumerator.h"
+ #include "components/viz/common/frame_sinks/copy_output_request.h"
++#include "components/tabs/public/tab_interface.h"
+ #include "components/viz/common/frame_sinks/copy_output_result.h"
++#include "content/public/browser/web_contents.h"
+ #include "third_party/skia/include/core/SkBitmap.h"
+ #include "third_party/skia/include/core/SkCanvas.h"
+ #include "third_party/skia/include/core/SkColor.h"
+@@ -46,6 +49,8 @@ namespace {
+ constexpr base::TimeDelta kWidgetCaptureTimeout = base::Seconds(3);
+ // Empty results are retried, as ui/snapshot/snapshot_aura.cc does.
+ constexpr int kMaxCaptureAttempts = 5;
++// How long a hidden tab gets to draw once it is captured.
++constexpr base::TimeDelta kHiddenTabWakeDelay = base::Milliseconds(500);
+ 
+ // One widget readback. Replies at most once, whichever of the copy result and
+ // the timeout comes first; a late copy result is dropped.
+@@ -64,6 +69,23 @@ class WidgetCaptureState : public base::RefCounted<WidgetCaptureState> {
+     timeout_.Start(FROM_HERE, kWidgetCaptureTimeout,
+                    base::BindOnce(&WidgetCaptureState::Finish,
+                                   base::WrapRefCounted(this), SkBitmap()));
++    // The lock keeps a minimized window's compositor drawing, but its active
++    // tab is hidden and draws nothing. Capture the tab as tab capture does
++    // (it renders while captured) and give it a moment to produce a frame.
++    if (widget_ && widget_->IsMinimized()) {
++      BrowserWindowInterface* browser = GetBrowserForRootWidget(widget_.get());
++      tabs::TabInterface* tab =
++          browser ? browser->GetActiveTabInterface() : nullptr;
++      if (tab && tab->GetContents()) {
++        contents_capture_ = tab->GetContents()->IncrementCapturerCount(
++            gfx::Size(), /*stay_hidden=*/false, /*stay_awake=*/true,
++            /*is_activity=*/false);
++        wake_delay_.Start(FROM_HERE, kHiddenTabWakeDelay,
++                          base::BindOnce(&WidgetCaptureState::Request,
++                                         base::WrapRefCounted(this)));
++        return;
++      }
++    }
+     Request();
+   }
+ 
+@@ -107,7 +129,9 @@ class WidgetCaptureState : public base::RefCounted<WidgetCaptureState> {
+ 
+   void Finish(SkBitmap bitmap) {
+     timeout_.Stop();
++    wake_delay_.Stop();
+     capture_lock_.RunAndReset();
++    contents_capture_.RunAndReset();
+     if (done_) {
+       std::move(done_).Run(std::move(bitmap));
+     }
+@@ -116,7 +140,10 @@ class WidgetCaptureState : public base::RefCounted<WidgetCaptureState> {
+   base::WeakPtr<views::Widget> widget_;
+   base::OnceCallback<void(SkBitmap)> done_;
+   base::ScopedClosureRunner capture_lock_;
++  // The active tab of a minimized window, captured while this readback runs.
++  base::ScopedClosureRunner contents_capture_;
+   base::OneShotTimer timeout_;
++  base::OneShotTimer wake_delay_;
+   int attempts_ = 0;
+ };
+ 

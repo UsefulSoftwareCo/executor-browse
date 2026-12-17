@@ -1,0 +1,801 @@
+diff --git a/chrome/browser/devtools/executor_protocol.pdl b/chrome/browser/devtools/executor_protocol.pdl
+--- a/chrome/browser/devtools/executor_protocol.pdl
++++ b/chrome/browser/devtools/executor_protocol.pdl
+@@ -62,6 +62,10 @@ experimental domain Executor
+       optional string message
+       # The action entered a nested loop that had not returned when we replied.
+       optional boolean nestedLoop
++      # The agent-opened views menu this action opened, and the one it closed
++      # (ids as in agentMenuClosed).
++      optional integer openedMenu
++      optional integer closedMenu
+ 
+   # ======================= M1: windows and UI tree =======================
+   type Window extends object
+@@ -390,6 +394,9 @@ experimental domain Executor
+       array of string keys
+     returns
+       array of KeyResult results
++      # As HitResult.openedMenu and closedMenu.
++      optional integer openedMenu
++      optional integer closedMenu
+ 
+   # M1. Async. Into the focused views TextInputClient of the window.
+   command insertText
+@@ -408,6 +415,9 @@ experimental domain Executor
+     returns
+       boolean executed
+       optional boolean nestedLoop
++      # As HitResult.openedMenu and closedMenu.
++      optional integer openedMenu
++      optional integer closedMenu
+ 
+   # M1
+   command listCommands
+@@ -426,6 +436,30 @@ experimental domain Executor
+ 
+   # M1. Close every open native and views menu.
+   command cancelMenus
++    returns
++      # The agent-opened views menu it closed (as HitResult.closedMenu).
++      optional integer closedMenu
++
++  # Event (kept beside cancelMenus). A views menu opened by agent input
++  # closed without agent input, when a person's menu would have closed:
++  # windowActivated (a browser window became key: the person clicked into
++  # the browser), appDeactivated (another app became active), otherMenu
++  # (another menu began tracking: the menu bar, a context menu, a page's
++  # pop-up list), itemChosen (the person chose an item), windowClosed (its
++  # window went away) or other (the browser closed it, for example when its
++  # tab changed). menuId is the menu's id from the openedMenu of the input
++  # that opened it. windowId is absent once the window is gone.
++  event agentMenuClosed
++    parameters
++      integer menuId
++      enum reason
++        windowActivated
++        appDeactivated
++        otherMenu
++        itemChosen
++        windowClosed
++        other
++      optional WindowId windowId
+ 
+   # M1 (agent fields filled from M2)
+   command getTabModel
+diff --git a/chrome/browser/ui/views/executor/agent_ui_dispatch_mac.mm b/chrome/browser/ui/views/executor/agent_ui_dispatch_mac.mm
+--- a/chrome/browser/ui/views/executor/agent_ui_dispatch_mac.mm
++++ b/chrome/browser/ui/views/executor/agent_ui_dispatch_mac.mm
+@@ -36,6 +36,8 @@ void NativeEscape(bool abort_modal) {
+   // Only plain values are captured: this may run on any thread.
+   const bool abort = abort_modal;
+   CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{
++    // The agent's own cancel: not reported as an agentMenuClosed event.
++    views::ScopedAgentInput agent_input;
+     CancelNativeMenus();
+     views::MenuController::CancelAllActive(/*disable_animation=*/true);
+     if (abort && NSApp.modalWindow) {
+diff --git a/chrome/browser/ui/views/executor/executor_handler.cc b/chrome/browser/ui/views/executor/executor_handler.cc
+--- a/chrome/browser/ui/views/executor/executor_handler.cc
++++ b/chrome/browser/ui/views/executor/executor_handler.cc
+@@ -42,6 +42,7 @@
+ #include "components/tabs/public/tab_interface.h"
+ #include "third_party/skia/include/core/SkColor.h"
+ #include "ui/base/accelerators/accelerator.h"
++#include "ui/views/agent_input_scope.h"
+ #include "ui/views/controls/menu/menu_controller.h"
+ #include "ui/views/widget/widget.h"
+ 
+@@ -66,6 +67,8 @@ constexpr const char* kFeatures[] = {"ui",          "tabs",      "profiles",
+ // menus only ever come from synthetic input on off-screen pages, and while one
+ // is open its page ignores further right-clicks, so they all close too.
+ void CancelAgentOpenedMenus() {
++  // The agent's own cancel: not reported as an agentMenuClosed event.
++  views::ScopedAgentInput agent_input;
+   views::MenuController* controller =
+       views::MenuController::GetActiveInstance();
+   if (controller && controller->opened_by_agent()) {
+@@ -78,6 +81,41 @@ constexpr char kNestedLoopMessage[] =
+     "The action entered a nested loop (for example a native menu) that has "
+     "not returned; inspect getViewTree, then cancelMenus or Executor.escape";
+ 
++// The agent-opened views menu an input action opened, and the one it closed:
++// views::MenuController::GetShowingAgentMenuId() before and after it. The
++// agent server keeps which session's input opened a menu, so that it can tell
++// that session when the menu closes later (agentMenuClosed carries the id),
++// and when another session's input closes it.
++struct AgentMenuChange {
++  std::optional<int> opened;
++  std::optional<int> closed;
++};
++
++template <typename R>
++struct WithAgentMenuChange {
++  R result;
++  AgentMenuChange menus;
++};
++
++template <typename R>
++base::OnceCallback<WithAgentMenuChange<R>()> TrackingAgentMenus(
++    base::OnceCallback<R()> action) {
++  return base::BindOnce(
++      [](base::OnceCallback<R()> action) {
++        const int before = views::MenuController::GetShowingAgentMenuId();
++        WithAgentMenuChange<R> tracked{std::move(action).Run(), {}};
++        const int after = views::MenuController::GetShowingAgentMenuId();
++        if (before && before != after) {
++          tracked.menus.closed = before;
++        }
++        if (after && after != before) {
++          tracked.menus.opened = after;
++        }
++        return tracked;
++      },
++      std::move(action));
++}
++
+ // Groups as getWindows/getViewTree report them: every browser window
+ // (minimized ones included) and every other visible top-level window. Hidden
+ // members are dropped unless `show_hidden`.
+@@ -102,7 +140,8 @@ std::vector<WidgetGroup> ReportedGroups(std::optional<int> window_id,
+ }
+ 
+ std::unique_ptr<protocol::Executor::HitResult> ToProtocol(
+-    const HitResult& hit) {
++    const HitResult& hit,
++    const AgentMenuChange& menus) {
+   std::unique_ptr<protocol::Executor::HitResult> result =
+       protocol::Executor::HitResult::Create()
+           .SetKind(std::string(HitKindToString(hit.kind)))
+@@ -120,38 +159,46 @@ std::unique_ptr<protocol::Executor::HitResult> ToProtocol(
+   if (hit.nested_loop) {
+     result->SetNestedLoop(true);
+   }
++  if (menus.opened) {
++    result->SetOpenedMenu(*menus.opened);
++  }
++  if (menus.closed) {
++    result->SetClosedMenu(*menus.closed);
++  }
+   return result;
+ }
+ 
+ template <typename Callback>
+ void SendHit(std::unique_ptr<Callback> callback,
+-             std::optional<HitResult> hit) {
++             std::optional<WithAgentMenuChange<HitResult>> hit) {
+   if (!hit) {
+     HitResult nested;
+     nested.kind = HitKind::kView;
+     nested.dispatched = true;
+     nested.nested_loop = true;
+     nested.message = kNestedLoopMessage;
+-    hit = std::move(nested);
++    hit = WithAgentMenuChange<HitResult>{std::move(nested), {}};
+   }
+-  callback->sendSuccess(ToProtocol(*hit));
++  callback->sendSuccess(ToProtocol(hit->result, hit->menus));
+ }
+ 
+ void SendKeys(
+     std::unique_ptr<Backend::PressKeysCallback> callback,
+-    std::optional<base::expected<std::vector<KeyOutcome>, std::string>>
+-        outcomes) {
+-  if (!outcomes) {
++    std::optional<WithAgentMenuChange<
++        base::expected<std::vector<KeyOutcome>, std::string>>> tracked) {
++  if (!tracked) {
+     callback->sendFailure(Response::ServerError(kNestedLoopMessage));
+     return;
+   }
+-  if (!outcomes->has_value()) {
+-    callback->sendFailure(Response::ServerError(outcomes->error()));
++  const base::expected<std::vector<KeyOutcome>, std::string>& outcomes =
++      tracked->result;
++  if (!outcomes.has_value()) {
++    callback->sendFailure(Response::ServerError(outcomes.error()));
+     return;
+   }
+   auto results =
+       std::make_unique<protocol::Array<protocol::Executor::KeyResult>>();
+-  for (const KeyOutcome& outcome : outcomes->value()) {
++  for (const KeyOutcome& outcome : outcomes.value()) {
+     std::unique_ptr<protocol::Executor::KeyResult> result =
+         protocol::Executor::KeyResult::Create()
+             .SetKey(outcome.key)
+@@ -162,7 +209,8 @@ void SendKeys(
+     }
+     results->push_back(std::move(result));
+   }
+-  callback->sendSuccess(std::move(results));
++  callback->sendSuccess(std::move(results), tracked->menus.opened,
++                        tracked->menus.closed);
+ }
+ 
+ void SendText(std::unique_ptr<Backend::InsertTextCallback> callback,
+@@ -180,16 +228,22 @@ void SendText(std::unique_ptr<Backend::InsertTextCallback> callback,
+ 
+ void SendCommand(
+     std::unique_ptr<Backend::RunCommandCallback> callback,
+-    std::optional<base::expected<CommandOutcome, std::string>> outcome) {
+-  if (!outcome) {
+-    callback->sendSuccess(/*executed=*/true, /*nested_loop=*/true);
++    std::optional<
++        WithAgentMenuChange<base::expected<CommandOutcome, std::string>>>
++        tracked) {
++  if (!tracked) {
++    callback->sendSuccess(/*executed=*/true, /*nested_loop=*/true,
++                          /*opened_menu=*/std::nullopt,
++                          /*closed_menu=*/std::nullopt);
+     return;
+   }
+-  if (!outcome->has_value()) {
+-    callback->sendFailure(Response::ServerError(outcome->error()));
++  const base::expected<CommandOutcome, std::string>& outcome = tracked->result;
++  if (!outcome.has_value()) {
++    callback->sendFailure(Response::ServerError(outcome.error()));
+     return;
+   }
+-  callback->sendSuccess((*outcome)->executed, std::nullopt);
++  callback->sendSuccess(outcome->executed, std::nullopt, tracked->menus.opened,
++                        tracked->menus.closed);
+ }
+ 
+ void SendNativeValue(
+@@ -297,6 +351,9 @@ ExecutorHandler::ExecutorHandler(protocol::UberDispatcher* dispatcher,
+       AgentServerInfo::Get().RegisterRegenerationRequested(base::BindRepeating(
+           &ExecutorHandler::OnTokenRegenerationRequested,
+           base::Unretained(this)));
++  agent_menu_closed_subscription_ =
++      views::MenuController::AddAgentMenuClosedCallback(base::BindRepeating(
++          &ExecutorHandler::OnAgentMenuClosed, base::Unretained(this)));
+ }
+ 
+ ExecutorHandler::~ExecutorHandler() {
+@@ -440,8 +497,8 @@ void ExecutorHandler::DispatchMouseEvent(
+   request.click_count = click_count.value_or(1);
+   request.delta_x = delta_x.value_or(0);
+   request.delta_y = delta_y.value_or(0);
+-  RunAgentUiActionWithReply<HitResult>(
+-      base::BindOnce(&InjectMouseEvent, std::move(request)),
++  RunAgentUiActionWithReply<WithAgentMenuChange<HitResult>>(
++      TrackingAgentMenus(base::BindOnce(&InjectMouseEvent, std::move(request))),
+       base::BindOnce(&SendHit<DispatchMouseEventCallback>,
+                      std::move(callback)));
+ }
+@@ -462,8 +519,8 @@ void ExecutorHandler::Click(std::optional<std::string> ref,
+     callback->sendFailure(Response::InvalidParams(request.error()));
+     return;
+   }
+-  RunAgentUiActionWithReply<HitResult>(
+-      base::BindOnce(&InjectClick, std::move(*request)),
++  RunAgentUiActionWithReply<WithAgentMenuChange<HitResult>>(
++      TrackingAgentMenus(base::BindOnce(&InjectClick, std::move(*request))),
+       base::BindOnce(&SendHit<ClickCallback>, std::move(callback)));
+ }
+ 
+@@ -483,9 +540,10 @@ void ExecutorHandler::PressKeys(
+       return;
+     }
+   }
+-  RunAgentUiActionWithReply<
+-      base::expected<std::vector<KeyOutcome>, std::string>>(
+-      base::BindOnce(&InjectKeys, window_id, std::move(*keys)),
++  RunAgentUiActionWithReply<WithAgentMenuChange<
++      base::expected<std::vector<KeyOutcome>, std::string>>>(
++      TrackingAgentMenus(
++          base::BindOnce(&InjectKeys, window_id, std::move(*keys))),
+       base::BindOnce(&SendKeys, std::move(callback)));
+ }
+ 
+@@ -506,8 +564,10 @@ void ExecutorHandler::RunCommand(std::optional<int> window_id,
+         {"Unknown command '", name, "'; see listCommands"})));
+     return;
+   }
+-  RunAgentUiActionWithReply<base::expected<CommandOutcome, std::string>>(
+-      base::BindOnce(&RunBrowserCommand, window_id, *command_id),
++  RunAgentUiActionWithReply<
++      WithAgentMenuChange<base::expected<CommandOutcome, std::string>>>(
++      TrackingAgentMenus(
++          base::BindOnce(&RunBrowserCommand, window_id, *command_id)),
+       base::BindOnce(&SendCommand, std::move(callback)));
+ }
+ 
+@@ -609,9 +669,16 @@ void ExecutorHandler::SetNativeControlValue(
+       base::BindOnce(&SendNativeValue, std::move(callback)));
+ }
+ 
+-Response ExecutorHandler::CancelMenus() {
++Response ExecutorHandler::CancelMenus(std::optional<int>* out_closed_menu) {
++  // The agent's own cancel: not reported as an agentMenuClosed event.
++  views::ScopedAgentInput agent_input;
++  const int agent_menu = views::MenuController::GetShowingAgentMenuId();
+   CancelNativeMenus();
+   views::MenuController::CancelAllActive();
++  if (agent_menu &&
++      views::MenuController::GetShowingAgentMenuId() != agent_menu) {
++    *out_closed_menu = agent_menu;
++  }
+   return Response::Success();
+ }
+ 
+@@ -900,6 +967,45 @@ void ExecutorHandler::OnProfilesChanged() {
+   }
+ }
+ 
++void ExecutorHandler::OnAgentMenuClosed(
++    views::Widget* owner,
++    int menu_id,
++    views::MenuController::AgentMenuCloseReason reason) {
++  if (!enabled_) {
++    return;
++  }
++  using Reason = views::MenuController::AgentMenuCloseReason;
++  std::string reason_name;
++  switch (reason) {
++    case Reason::kWindowActivated:
++      reason_name = "windowActivated";
++      break;
++    case Reason::kAppDeactivated:
++      reason_name = "appDeactivated";
++      break;
++    case Reason::kOtherMenu:
++      reason_name = "otherMenu";
++      break;
++    case Reason::kItemChosen:
++      reason_name = "itemChosen";
++      break;
++    case Reason::kWindowClosed:
++      reason_name = "windowClosed";
++      break;
++    case Reason::kOther:
++      reason_name = "other";
++      break;
++  }
++  std::optional<int> window_id;
++  if (owner) {
++    if (std::optional<WidgetGroup> group =
++            FindWidgetGroupFor(owner, /*include_hidden=*/true)) {
++      window_id = group->window_id;
++    }
++  }
++  frontend_->AgentMenuClosed(menu_id, reason_name, std::move(window_id));
++}
++
+ std::unique_ptr<DomainHandler> CreateExecutorHandler(
+     protocol::UberDispatcher* dispatcher,
+     const content::DevToolsAgentHostClient* owner) {
+diff --git a/chrome/browser/ui/views/executor/executor_handler.h b/chrome/browser/ui/views/executor/executor_handler.h
+--- a/chrome/browser/ui/views/executor/executor_handler.h
++++ b/chrome/browser/ui/views/executor/executor_handler.h
+@@ -15,6 +15,7 @@
+ #include "chrome/browser/devtools/protocol/executor.h"
+ #include "chrome/browser/executor/agent_registry.h"
+ #include "chrome/browser/executor/executor_domain_factory.h"
++#include "ui/views/controls/menu/menu_controller.h"
+ 
+ namespace content {
+ class DevToolsAgentHostClient;
+@@ -108,7 +109,7 @@ class ExecutorHandler : public DomainHandler,
+       const std::string& ref,
+       const std::string& value,
+       std::unique_ptr<SetNativeControlValueCallback> callback) override;
+-  protocol::Response CancelMenus() override;
++  protocol::Response CancelMenus(std::optional<int>* out_closed_menu) override;
+   protocol::Response GetTabModel(
+       std::optional<int> window_id,
+       std::unique_ptr<protocol::Array<protocol::Executor::TabWindow>>*
+@@ -161,6 +162,10 @@ class ExecutorHandler : public DomainHandler,
+   void OnProfilesChanged();
+   // AgentServerInfo regeneration request (settings page "Regenerate").
+   void OnTokenRegenerationRequested(const void* owner);
++  // A menu the agent opened closed without agent input.
++  void OnAgentMenuClosed(views::Widget* owner,
++                         int menu_id,
++                         views::MenuController::AgentMenuCloseReason reason);
+ 
+   const raw_ptr<const content::DevToolsAgentHostClient> owner_;
+   // Events are sent only between enable and disable.
+@@ -171,6 +176,7 @@ class ExecutorHandler : public DomainHandler,
+   // Created by Enable(), destroyed by Disable().
+   std::unique_ptr<ProfilesWatcher> profiles_watcher_;
+   base::CallbackListSubscription regeneration_subscription_;
++  base::CallbackListSubscription agent_menu_closed_subscription_;
+ };
+ 
+ // Matches executor::DomainHandlerFactory; registered at PreProfileInit.
+diff --git a/ui/views/controls/menu/menu_cocoa_watcher_mac.h b/ui/views/controls/menu/menu_cocoa_watcher_mac.h
+--- a/ui/views/controls/menu/menu_cocoa_watcher_mac.h
++++ b/ui/views/controls/menu/menu_cocoa_watcher_mac.h
+@@ -25,11 +25,26 @@ enum class MacNotificationFilter {
+ // correct behavior.
+ class VIEWS_EXPORT MenuCocoaWatcherMac {
+  public:
++  // What made the watcher fire.
++  enum class Trigger {
++    // Another menu began tracking.
++    kOtherMenu,
++    // A window became key.
++    kWindowKey,
++    // Another application became active.
++    kAppDeactivated,
++  };
++
+   // Forces all MenuCocoaWatcherMac instances to ignore certain NSNotifications.
+   static void SetNotificationFilterForTesting(MacNotificationFilter filter);
+ 
+   explicit MenuCocoaWatcherMac(base::OnceClosure callback);
+ 
++  // Executor Browser: fires on the same notifications, and says which one.
++  // A menu an agent opened (MenuController::opened_by_agent()) closes exactly
++  // when a person's would; the agent is told why.
++  explicit MenuCocoaWatcherMac(base::OnceCallback<void(Trigger)> callback);
++
+   MenuCocoaWatcherMac(const MenuCocoaWatcherMac&) = delete;
+   MenuCocoaWatcherMac& operator=(const MenuCocoaWatcherMac&) = delete;
+ 
+@@ -40,10 +55,10 @@ class VIEWS_EXPORT MenuCocoaWatcherMac {
+   void SetIgnoreWindowKeyNotificationOnce();
+ 
+  private:
+-  void ExecuteCallback();
++  void ExecuteCallback(Trigger trigger);
+ 
+-  // The closure to call when the notification comes in.
+-  base::OnceClosure callback_;
++  // The callback to run when the notification comes in.
++  base::OnceCallback<void(Trigger)> callback_;
+ 
+   struct ObjCStorage;
+   std::unique_ptr<ObjCStorage> objc_storage_;
+diff --git a/ui/views/controls/menu/menu_cocoa_watcher_mac.mm b/ui/views/controls/menu/menu_cocoa_watcher_mac.mm
+--- a/ui/views/controls/menu/menu_cocoa_watcher_mac.mm
++++ b/ui/views/controls/menu/menu_cocoa_watcher_mac.mm
+@@ -10,6 +10,9 @@
+ #include <memory>
+ #include <utility>
+ 
++#include "base/functional/bind.h"
++#include "base/functional/callback_helpers.h"
++
+ namespace views {
+ namespace {
+ 
+@@ -45,6 +48,10 @@ struct MenuCocoaWatcherMac::ObjCStorage {
+ };
+ 
+ MenuCocoaWatcherMac::MenuCocoaWatcherMac(base::OnceClosure callback)
++    : MenuCocoaWatcherMac(base::IgnoreArgs<Trigger>(std::move(callback))) {}
++
++MenuCocoaWatcherMac::MenuCocoaWatcherMac(
++    base::OnceCallback<void(Trigger)> callback)
+     : callback_(std::move(callback)),
+       objc_storage_(std::make_unique<ObjCStorage>()) {
+   objc_storage_->observer_token_other_menu =
+@@ -57,7 +64,7 @@ MenuCocoaWatcherMac::MenuCocoaWatcherMac(base::OnceClosure callback)
+                       return;
+                     }
+ 
+-                    ExecuteCallback();
++                    ExecuteCallback(Trigger::kOtherMenu);
+                   }];
+   objc_storage_->observer_token_new_window_focus =
+       [[NSNotificationCenter defaultCenter]
+@@ -74,7 +81,7 @@ MenuCocoaWatcherMac::MenuCocoaWatcherMac(base::OnceClosure callback)
+                       return;
+                     }
+ 
+-                    ExecuteCallback();
++                    ExecuteCallback(Trigger::kWindowKey);
+                   }];
+   objc_storage_->observer_token_app_change =
+       [[[NSWorkspace sharedWorkspace] notificationCenter]
+@@ -91,7 +98,7 @@ MenuCocoaWatcherMac::MenuCocoaWatcherMac(base::OnceClosure callback)
+                     // a context menu while focused on another app, and still be
+                     // able to click on menu items without dismissing the menu.
+                     if (![[NSRunningApplication currentApplication] isActive]) {
+-                      ExecuteCallback();
++                      ExecuteCallback(Trigger::kAppDeactivated);
+                     }
+                   }];
+ }
+@@ -110,8 +117,12 @@ void MenuCocoaWatcherMac::SetNotificationFilterForTesting(
+   NotificationFilterInternal() = filter;
+ }
+ 
+-void MenuCocoaWatcherMac::ExecuteCallback() {
+-  __block base::OnceClosure callback = std::move(callback_);
++void MenuCocoaWatcherMac::ExecuteCallback(Trigger trigger) {
++  if (!callback_) {
++    return;
++  }
++  __block base::OnceClosure callback =
++      base::BindOnce(std::move(callback_), trigger);
+   dispatch_async(dispatch_get_main_queue(), ^{
+     if (callback) {
+       std::move(callback).Run();
+diff --git a/ui/views/controls/menu/menu_controller.cc b/ui/views/controls/menu/menu_controller.cc
+--- a/ui/views/controls/menu/menu_controller.cc
++++ b/ui/views/controls/menu/menu_controller.cc
+@@ -16,6 +16,7 @@
+ #include "base/i18n/case_conversion.h"
+ #include "base/i18n/rtl.h"
+ #include "base/memory/raw_ptr.h"
++#include "base/no_destructor.h"
+ #include "base/numerics/safe_conversions.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "base/task/single_thread_task_runner.h"
+@@ -117,6 +118,20 @@ void CollectWidgets(views::MenuItemView* item,
+ 
+ enum class MenuPartType { kNone, kMenuItem, kScrollUp, kScrollDown };
+ 
++// See MenuController::AddAgentMenuClosedCallback().
++using AgentMenuClosedCallbackList = base::RepeatingCallbackList<void(
++    views::Widget*,
++    int,
++    views::MenuController::AgentMenuCloseReason)>;
++AgentMenuClosedCallbackList& GetAgentMenuClosedCallbacks() {
++  static base::NoDestructor<AgentMenuClosedCallbackList> callbacks;
++  return *callbacks;
++}
++
++// The last id given to an agent-opened menu (MenuController::agent_menu_id_).
++// UI thread only.
++int g_last_agent_menu_id = 0;
++
+ // The menu controller manages the AX index attributes inside menu items. This
+ // property maintains a vector of menu children that were last assigned such
+ // attributes by MenuController::SetSelectionIndices() so that the controller
+@@ -680,6 +695,20 @@ void MenuController::CancelAllActive(bool disable_animation) {
+   }
+ }
+ 
++// static
++base::CallbackListSubscription MenuController::AddAgentMenuClosedCallback(
++    AgentMenuClosedCallback callback) {
++  return GetAgentMenuClosedCallbacks().Add(std::move(callback));
++}
++
++// static
++int MenuController::GetShowingAgentMenuId() {
++  const MenuController* controller = GetActiveInstance();
++  return controller && controller->showing_ && controller->opened_by_agent_
++             ? controller->agent_menu_id_
++             : 0;
++}
++
+ void MenuController::OnWidgetShowStateChanged(Widget* widget) {
+   CHECK_EQ(owner_, widget);
+ 
+@@ -771,6 +800,8 @@ void MenuController::Run(Widget* parent,
+     }
+     SetShowing(true);
+     opened_by_agent_ = ScopedAgentInput::IsActive();
++    agent_menu_id_ = opened_by_agent_ ? ++g_last_agent_menu_id : 0;
++    agent_menu_close_reason_.reset();
+ 
+     native_view_for_gestures_ = native_view_for_gestures;
+ 
+@@ -786,9 +817,39 @@ void MenuController::Run(Widget* parent,
+   }
+ 
+ #if BUILDFLAG(IS_MAC)
+-  menu_cocoa_watcher_ = std::make_unique<MenuCocoaWatcherMac>(
+-      base::BindOnce(&MenuController::Cancel, this->AsWeakPtr(), ExitType::kAll,
+-                     /*disable_animation=*/false));
++  if (opened_by_agent_) {
++    // Closes when a person's menu would, and says why. Agent input never
++    // makes a window key or activates an app, so these are the person's (or,
++    // for another menu, possibly a page pop-up the agent opened through CDP).
++    menu_cocoa_watcher_ = std::make_unique<MenuCocoaWatcherMac>(base::BindOnce(
++        [](base::WeakPtr<MenuController> controller,
++           MenuCocoaWatcherMac::Trigger trigger) {
++          if (!controller) {
++            return;
++          }
++          switch (trigger) {
++            case MenuCocoaWatcherMac::Trigger::kOtherMenu:
++              controller->NoteAgentMenuClosing(
++                  AgentMenuCloseReason::kOtherMenu);
++              break;
++            case MenuCocoaWatcherMac::Trigger::kWindowKey:
++              controller->NoteAgentMenuClosing(
++                  AgentMenuCloseReason::kWindowActivated);
++              break;
++            case MenuCocoaWatcherMac::Trigger::kAppDeactivated:
++              controller->NoteAgentMenuClosing(
++                  AgentMenuCloseReason::kAppDeactivated);
++              break;
++          }
++          controller->Cancel(ExitType::kAll, /*disable_animation=*/false);
++        },
++        this->AsWeakPtr()));
++  } else {
++    menu_cocoa_watcher_ = std::make_unique<MenuCocoaWatcherMac>(
++        base::BindOnce(&MenuController::Cancel, this->AsWeakPtr(),
++                       ExitType::kAll,
++                       /*disable_animation=*/false));
++  }
+ #endif
+ 
+   // Reset current state.
+@@ -863,6 +924,16 @@ void MenuController::Cancel(ExitType type, bool disable_animation) {
+     return;
+   }
+ 
++  // Agent input cancels an agent's menu directly (Escape, a click elsewhere,
++  // cancelMenus), or soon after in a posted task (a command it ran closing
++  // the tab the menu was for). Anything else closed it on the agent: kAll,
++  // or kDestroyed of the root run (its owner destroyed the menu runner).
++  if ((type == ExitType::kAll ||
++       (type == ExitType::kDestroyed && menu_stack_.empty())) &&
++      !ScopedAgentInput::IsActiveOrRecent()) {
++    NoteAgentMenuClosing(AgentMenuCloseReason::kOther);
++  }
++
+ #if defined(USE_AURA)
+   std::vector<std::unique_ptr<wm::ScopedAnimationDisabler>> animation_disablers;
+   if (disable_animation) {
+@@ -977,7 +1048,12 @@ bool MenuController::OnMousePressed(SubmenuView* source,
+   // change, which would dismiss the menu before mouse-release can execute the
+   // item. Fix: when inactive, ignore exactly one upcoming "become key"
+   // notification for this press.
+-  if (!ui::IsActiveApplication() && menu_cocoa_watcher_) {
++  //
++  // Not for an agent's press: it activates nothing, so the skip would swallow
++  // the person's next click into a browser window, and an agent's menu (which
++  // takes no capture) would stay open over the window they are using.
++  if (!ui::IsActiveApplication() && menu_cocoa_watcher_ &&
++      !ScopedAgentInput::IsActive()) {
+     menu_cocoa_watcher_->SetIgnoreWindowKeyNotificationOnce();
+   }
+ #endif
+@@ -1726,6 +1802,11 @@ void MenuController::OnWidgetDestroying(Widget* widget) {
+   // to releasing the runner or destroying the controller.
+   ScopedDeletionGuard guard(AsWeakPtr());
+   DCHECK_EQ(owner_, widget);
++  // Not soon after agent input: the agent's own command (closing the window
++  // or its last tab) destroys the owner in a posted task.
++  if (showing_ && !ScopedAgentInput::IsActiveOrRecent()) {
++    NoteAgentMenuClosing(AgentMenuCloseReason::kWindowClosed);
++  }
+   ClearOwner();
+   native_view_for_gestures_ = gfx::NativeView();
+ 
+@@ -1762,6 +1843,17 @@ void MenuController::SetShowing(bool showing) {
+       owner_->SetProperty(kMenuControllerKey, nullptr);
+     }
+   }
++  if (!showing_ && opened_by_agent_ && agent_menu_close_reason_) {
++    const AgentMenuCloseReason reason = *agent_menu_close_reason_;
++    agent_menu_close_reason_.reset();
++    GetAgentMenuClosedCallbacks().Notify(owner_.get(), agent_menu_id_, reason);
++  }
++}
++
++void MenuController::NoteAgentMenuClosing(AgentMenuCloseReason reason) {
++  if (opened_by_agent_ && !agent_menu_close_reason_) {
++    agent_menu_close_reason_ = reason;
++  }
+ }
+ 
+ // static
+@@ -2401,6 +2493,13 @@ MenuAnchorPosition MenuController::AdjustAnchorPositionForRtl(
+ }
+ 
+ void MenuController::Accept(MenuItemView* item, int event_flags) {
++  // An item of an agent's menu chosen without agent input: the person clicked
++  // it (the menu is drawn over their window). Its command is then theirs too
++  // (ReallyAccept()).
++  item_chosen_by_agent_ = ScopedAgentInput::IsActive();
++  if (!item_chosen_by_agent_) {
++    NoteAgentMenuClosing(AgentMenuCloseReason::kItemChosen);
++  }
+   // This counts as activation of a menu item. We don't put this logic in
+   // ReallyAccept() because we expect activation to happen while the element is
+   // visible to the user, but ReallyAccept() is called on Mac *after* the menu
+@@ -2437,10 +2536,12 @@ void MenuController::Accept(MenuItemView* item, int event_flags) {
+ void MenuController::ReallyAccept() {
+   DCHECK(!for_drop_);
+   // On Mac this runs after the closing animation, outside the input that
+-  // chose the item. A command from an agent's menu is still the agent's: it
+-  // must not activate the app (ui/views/agent_input_scope.h).
++  // chose the item. A command the agent chose from its menu is still the
++  // agent's: it must not activate the app (ui/views/agent_input_scope.h). An
++  // item the person chose there runs as the person's command, as in their own
++  // menu (fix-agent-menu-close-reported.patch).
+   std::optional<ScopedAgentInput> agent_input;
+-  if (opened_by_agent_) {
++  if (opened_by_agent_ && item_chosen_by_agent_) {
+     agent_input.emplace();
+   }
+ #if BUILDFLAG(IS_MAC)
+diff --git a/ui/views/controls/menu/menu_controller.h b/ui/views/controls/menu/menu_controller.h
+--- a/ui/views/controls/menu/menu_controller.h
++++ b/ui/views/controls/menu/menu_controller.h
+@@ -9,6 +9,7 @@
+ 
+ #include <list>
+ #include <memory>
++#include <optional>
+ #include <set>
+ #include <string>
+ #include <utility>
+@@ -174,6 +175,46 @@ class VIEWS_EXPORT MenuController final : public gfx::AnimationDelegate,
+   // OnWillDispatchKeyEvent(). Nested menus inherit the root menu's value.
+   bool opened_by_agent() const { return opened_by_agent_; }
+ 
++  // Why a menu an agent opened closed without agent input. On Mac it closes
++  // when a person's menu would (MenuCocoaWatcherMac); only the report is new.
++  enum class AgentMenuCloseReason {
++    // A window became key: the person clicked into a browser window (Mac).
++    kWindowActivated,
++    // Another app became active: the person switched apps (Mac).
++    kAppDeactivated,
++    // Another menu began tracking: the menu bar, a context menu or a page's
++    // pop-up list (Mac).
++    kOtherMenu,
++    // The person chose one of its items.
++    kItemChosen,
++    // Its owner widget (the window it was opened in) went away.
++    kWindowClosed,
++    // Something else closed it, such as its owner's code when the tab or
++    // control it belonged to changed.
++    kOther,
++  };
++
++  // Executor Browser: the id of the agent-opened menu showing now (the root
++  // run's, unique for the browser's lifetime), or 0 when the menu showing, if
++  // any, is not an agent's. Input dispatch compares it before and after an
++  // agent's action to tell the agent server which menu that action opened or
++  // closed, so it can tell the right session when the menu closes later.
++  static int GetShowingAgentMenuId();
++
++  // Executor Browser: called when the root menu of an agent-opened run stops
++  // showing without agent input, so the agent can be told that refs into the
++  // menu are gone. kItemChosen needs no agent input active; kOther and
++  // kWindowClosed none within ScopedAgentInput's grace period (a command the
++  // agent ran often closes the menu's tab or window in a posted task).
++  // `owner` is the widget the menu was opened from, or null once it is gone;
++  // `menu_id` is the run's GetShowingAgentMenuId(). Closes the agent causes
++  // (clicking an item, Escape, clicking elsewhere, cancelling menus) are not
++  // reported. UI thread only.
++  using AgentMenuClosedCallback = base::RepeatingCallback<
++      void(Widget* owner, int menu_id, AgentMenuCloseReason reason)>;
++  [[nodiscard]] static base::CallbackListSubscription
++  AddAgentMenuClosedCallback(AgentMenuClosedCallback callback);
++
+   // Whether or not drag operation is in progress.
+   bool drag_in_progress() const { return drag_in_progress_; }
+ 
+@@ -689,6 +730,10 @@ class VIEWS_EXPORT MenuController final : public gfx::AnimationDelegate,
+   // Sets showing_ state and updates owner_'s kMenuControllerKey property.
+   void SetShowing(bool showing);
+ 
++  // For an agent-opened run, records `reason` as why it is closing, unless a
++  // reason is already recorded.
++  void NoteAgentMenuClosing(AgentMenuCloseReason reason);
++
+   // Performs the teardown of menus. This will notify the delegate. If
+   // |exit_type_| is ExitType::kAll all nested runs will be exited.
+   void ExitMenu();
+@@ -766,6 +811,19 @@ class VIEWS_EXPORT MenuController final : public gfx::AnimationDelegate,
+   // See opened_by_agent(). Set when the root menu starts running.
+   bool opened_by_agent_ = false;
+ 
++  // See GetShowingAgentMenuId(). Set with opened_by_agent_; 0 when not an
++  // agent's run.
++  int agent_menu_id_ = 0;
++
++  // For an agent-opened run: why it is closing without agent input, set where
++  // the close starts and reported when the root menu stops showing (see
++  // AddAgentMenuClosedCallback()).
++  std::optional<AgentMenuCloseReason> agent_menu_close_reason_;
++
++  // Whether agent input chose the item Accept() was last called with. The
++  // command of an item the person chose in an agent's menu is the person's.
++  bool item_chosen_by_agent_ = false;
++
+   // As the user drags the mouse around pending_state_ changes immediately.
+   // When the user stops moving/dragging the mouse (or clicks the mouse)
+   // pending_state_ is committed to state_, potentially resulting in

@@ -1,0 +1,430 @@
+diff --git a/chrome/browser/devtools/executor_protocol.pdl b/chrome/browser/devtools/executor_protocol.pdl
+--- a/chrome/browser/devtools/executor_protocol.pdl
++++ b/chrome/browser/devtools/executor_protocol.pdl
+@@ -125,6 +125,9 @@ experimental domain Executor
+       boolean visible
+       boolean active
+       optional boolean modal
++      # A tab-modal dialog: page target of the tab it belongs to. The dialog
++      # is hidden while that tab is not the active tab of its window.
++      optional Target.TargetID targetId
+       ViewNode root
+       optional array of WidgetNode children
+ 
+@@ -193,6 +196,17 @@ experimental domain Executor
+       opened
+       borrowed
+ 
++  # "permissions" feature: the permission request of a tab waiting for an
++  # answer (Executor.answerPermissionRequest).
++  type PermissionRequest extends object
++    properties
++      # Permission names, e.g. "camera", "microphone", "geolocation".
++      array of string permissions
++      # Origin that asked.
++      string origin
++      # The browser shows a prompt only for the active tab of a window.
++      boolean promptShown
++
+   type AgentTabInfo extends object
+     properties
+       string sessionId
+@@ -218,6 +232,7 @@ experimental domain Executor
+       boolean discarded
+       boolean loading
+       optional AgentTabInfo agent
++      optional PermissionRequest permissionRequest
+ 
+   type TabGroup extends object
+     properties
+@@ -434,6 +449,18 @@ experimental domain Executor
+       Target.TargetID targetId
+       boolean muted
+ 
++  # "permissions" feature. Answers the tab's current permission request as
++  # its prompt would, also while no prompt is shown (a background tab).
++  # Fails when the tab has no request waiting.
++  command answerPermissionRequest
++    parameters
++      Target.TargetID targetId
++      enum action
++        allow
++        allowThisTime
++        block
++        dismiss
++
+   # M2 (state used by downloads and settings), M3 (sidebar rendering).
+   command upsertSession
+     parameters
+diff --git a/chrome/browser/ui/views/executor/BUILD.gn b/chrome/browser/ui/views/executor/BUILD.gn
+--- a/chrome/browser/ui/views/executor/BUILD.gn
++++ b/chrome/browser/ui/views/executor/BUILD.gn
+@@ -86,6 +86,8 @@ source_set("executor") {
+     "//chrome/browser/ui/tabs:tab_strip",
+     "//chrome/browser/ui/tabs:utils",
+     "//chrome/browser/ui/views/frame:browser_view_header",
++    "//components/constrained_window",
++    "//components/permissions",
+     "//components/sessions:session_id",
+     "//components/split_tabs",
+     "//components/tab_groups",
+diff --git a/chrome/browser/ui/views/executor/executor_handler.cc b/chrome/browser/ui/views/executor/executor_handler.cc
+--- a/chrome/browser/ui/views/executor/executor_handler.cc
++++ b/chrome/browser/ui/views/executor/executor_handler.cc
+@@ -37,6 +37,7 @@
+ #include "chrome/browser/ui/views/executor/widget_capture.h"
+ #include "chrome/browser/ui/views/executor/widget_enumerator.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
++#include "components/permissions/permission_request_manager.h"
+ #include "components/tabs/public/tab_interface.h"
+ #include "third_party/skia/include/core/SkColor.h"
+ #include "ui/base/accelerators/accelerator.h"
+@@ -53,8 +54,9 @@ using Backend = protocol::Executor::Backend;
+ constexpr char kProtocolVersion[] = "1.3";
+ // Feature groups this build implements; the agent server probes them to
+ // detect partial builds.
+-constexpr const char* kFeatures[] = {"ui",       "tabs",      "profiles",
+-                                     "sessions", "downloads", "agents"};
++constexpr const char* kFeatures[] = {"ui",        "tabs",     "profiles",
++                                     "sessions",  "downloads", "agents",
++                                     "permissions"};
+ 
+ // A menu the agent opened takes no mouse capture and no key monitor, so the
+ // person cannot dismiss it with Escape or a click elsewhere in the window. It
+@@ -644,6 +646,42 @@ Response ExecutorHandler::SetTabMuted(const std::string& target_id,
+   return Response::Success();
+ }
+ 
++Response ExecutorHandler::AnswerPermissionRequest(const std::string& target_id,
++                                                  const std::string& action) {
++  base::expected<tabs::TabInterface*, std::string> tab =
++      FindTabByTargetId(target_id);
++  if (!tab.has_value()) {
++    return Response::InvalidParams(tab.error());
++  }
++  permissions::PermissionRequestManager* manager =
++      permissions::PermissionRequestManager::FromWebContents(
++          (*tab)->GetContents());
++  if (!manager || !manager->IsRequestInProgress()) {
++    return Response::InvalidParams(
++        base::StrCat({"Tab ", target_id, " has no permission request waiting"}));
++  }
++  using Decision = permissions::PermissionRequestManager::AutomationDecision;
++  Decision decision;
++  if (action == protocol::Executor::AnswerPermissionRequest::ActionEnum::Allow) {
++    decision = Decision::kAllow;
++  } else if (action == protocol::Executor::AnswerPermissionRequest::
++                           ActionEnum::AllowThisTime) {
++    decision = Decision::kAllowThisTime;
++  } else if (action ==
++             protocol::Executor::AnswerPermissionRequest::ActionEnum::Block) {
++    decision = Decision::kBlock;
++  } else if (action ==
++             protocol::Executor::AnswerPermissionRequest::ActionEnum::Dismiss) {
++    decision = Decision::kDismiss;
++  } else {
++    return Response::InvalidParams(base::StrCat(
++        {"action must be allow, allowThisTime, block or dismiss, not '",
++         action, "'"}));
++  }
++  manager->DecideCurrentRequestsForAutomation(decision);
++  return Response::Success();
++}
++
+ Response ExecutorHandler::UpsertSession(
+     std::unique_ptr<protocol::Executor::AgentSession> session) {
+   if (!session) {
+diff --git a/chrome/browser/ui/views/executor/executor_handler.h b/chrome/browser/ui/views/executor/executor_handler.h
+--- a/chrome/browser/ui/views/executor/executor_handler.h
++++ b/chrome/browser/ui/views/executor/executor_handler.h
+@@ -126,6 +126,8 @@ class ExecutorHandler : public DomainHandler,
+   protocol::Response RemoveSessionTab(const std::string& target_id) override;
+   protocol::Response SetTabMuted(const std::string& target_id,
+                                  bool muted) override;
++  protocol::Response AnswerPermissionRequest(const std::string& target_id,
++                                             const std::string& action) override;
+   protocol::Response UpsertSession(
+       std::unique_ptr<protocol::Executor::AgentSession> session) override;
+   protocol::Response RemoveSession(const std::string& session_id) override;
+diff --git a/chrome/browser/ui/views/executor/tab_model.cc b/chrome/browser/ui/views/executor/tab_model.cc
+--- a/chrome/browser/ui/views/executor/tab_model.cc
++++ b/chrome/browser/ui/views/executor/tab_model.cc
+@@ -19,6 +19,9 @@
+ #include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
+ #include "chrome/browser/ui/views/executor/view_tree.h"
+ #include "components/sessions/core/session_id.h"
++#include "components/permissions/permission_request.h"
++#include "components/permissions/permission_request_manager.h"
++#include "components/permissions/request_type.h"
+ #include "components/split_tabs/split_tab_id.h"
+ #include "components/tab_groups/tab_group_color.h"
+ #include "components/tab_groups/tab_group_id.h"
+@@ -28,6 +31,7 @@
+ #include "content/public/browser/devtools_agent_host.h"
+ #include "content/public/browser/web_contents.h"
+ #include "url/gurl.h"
++#include "url/origin.h"
+ 
+ namespace executor {
+ 
+@@ -85,6 +89,27 @@ std::unique_ptr<protocol::Executor::AgentTabInfo> BuildAgentInfo(
+   return info;
+ }
+ 
++// The permission request waiting in `contents`, if any.
++std::unique_ptr<protocol::Executor::PermissionRequest> BuildPermissionRequest(
++    content::WebContents* contents) {
++  permissions::PermissionRequestManager* manager =
++      permissions::PermissionRequestManager::FromWebContents(contents);
++  if (!manager || !manager->IsRequestInProgress() ||
++      manager->Requests().empty()) {
++    return nullptr;
++  }
++  auto names = std::make_unique<protocol::Array<std::string>>();
++  for (const auto& request : manager->Requests()) {
++    names->push_back(
++        permissions::PermissionKeyForRequestType(request->request_type()));
++  }
++  return protocol::Executor::PermissionRequest::Create()
++      .SetPermissions(std::move(names))
++      .SetOrigin(url::Origin::Create(manager->GetRequestingOrigin()).Serialize())
++      .SetPromptShown(manager->GetCurrentPrompt() != nullptr)
++      .Build();
++}
++
+ std::unique_ptr<Tab> BuildTab(TabStripModel* model, int index) {
+   tabs::TabInterface* tab = model->GetTabAtIndex(index);
+   content::WebContents* contents = tab->GetContents();
+@@ -113,6 +138,10 @@ std::unique_ptr<Tab> BuildTab(TabStripModel* model, int index) {
+           BuildAgentInfo(tab)) {
+     result->SetAgent(std::move(agent));
+   }
++  if (std::unique_ptr<protocol::Executor::PermissionRequest> request =
++          BuildPermissionRequest(contents)) {
++    result->SetPermissionRequest(std::move(request));
++  }
+   return result;
+ }
+ 
+diff --git a/chrome/browser/ui/views/executor/view_tree.cc b/chrome/browser/ui/views/executor/view_tree.cc
+--- a/chrome/browser/ui/views/executor/view_tree.cc
++++ b/chrome/browser/ui/views/executor/view_tree.cc
+@@ -17,6 +17,7 @@
+ #include "chrome/browser/ui/views/executor/native_menu_tracker_mac.h"
+ #include "chrome/browser/ui/views/executor/tab_model.h"
+ #include "chrome/browser/ui/views/executor/widget_enumerator.h"
++#include "components/constrained_window/web_modal_dialog_initiator.h"
+ #include "content/public/browser/devtools_agent_host.h"
+ #include "content/public/browser/web_contents.h"
+ #include "ui/accessibility/ax_enum_util.h"
+@@ -181,6 +182,10 @@ std::unique_ptr<WidgetNode> BuildWidgetNode(
+   if (widget->IsModal()) {
+     node->SetModal(true);
+   }
++  if (content::WebContents* initiator =
++          constrained_window::GetWebModalDialogInitiator(widget)) {
++    node->SetTargetId(TargetIdForWebContents(initiator));
++  }
+ 
+   auto children = std::make_unique<protocol::Array<WidgetNode>>();
+   for (views::Widget* member : front_to_back) {
+diff --git a/components/constrained_window/BUILD.gn b/components/constrained_window/BUILD.gn
+--- a/components/constrained_window/BUILD.gn
++++ b/components/constrained_window/BUILD.gn
+@@ -16,6 +16,7 @@ static_library("constrained_window") {
+     "native_web_contents_modal_dialog_manager_views.cc",
+     "native_web_contents_modal_dialog_manager_views.h",
+     "show_modal_dialog_views.cc",
++    "web_modal_dialog_initiator.h",
+   ]
+ 
+   deps = [
+diff --git a/components/constrained_window/constrained_window_views.cc b/components/constrained_window/constrained_window_views.cc
+--- a/components/constrained_window/constrained_window_views.cc
++++ b/components/constrained_window/constrained_window_views.cc
+@@ -10,10 +10,12 @@
+ #include "base/check_op.h"
+ #include "base/functional/callback.h"
+ #include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
+ #include "base/no_destructor.h"
+ #include "base/scoped_observation.h"
+ #include "build/build_config.h"
+ #include "components/constrained_window/constrained_window_views_client.h"
++#include "components/constrained_window/web_modal_dialog_initiator.h"
+ #include "components/guest_view/browser/guest_view_base.h"
+ #include "components/web_modal/web_contents_modal_dialog_host.h"
+ #include "components/web_modal/web_contents_modal_dialog_manager.h"
+@@ -41,6 +43,18 @@ DEFINE_UI_CLASS_PROPERTY_TYPE(ModalDialogHostObserver*)
+ DEFINE_OWNED_UI_CLASS_PROPERTY_KEY(ModalDialogHostObserver,
+                                    kModalDialogHostObserverKey)
+ 
++namespace {
++// The WebContents a web-modal dialog widget was created for
++// (GetWebModalDialogInitiator()).
++struct WebModalDialogInitiator {
++  base::WeakPtr<content::WebContents> contents;
++};
++}  // namespace
++
++DEFINE_UI_CLASS_PROPERTY_TYPE(WebModalDialogInitiator*)
++DEFINE_OWNED_UI_CLASS_PROPERTY_KEY(WebModalDialogInitiator,
++                                   kWebModalDialogInitiatorKey)
++
+ namespace constrained_window {
+ 
+ const void* kConstrainedWindowWidgetIdentifier = "ConstrainedWindowWidget";
+@@ -305,6 +319,9 @@ views::Widget* CreateWebModalDialogViews(views::WidgetDelegate* dialog,
+       std::make_unique<ModalDialogHostObserverViews>(
+           dialog_host, widget, /*auto_update_position=*/false);
+   widget->SetProperty(kModalDialogHostObserverKey, std::move(observer));
++  widget->SetProperty(kWebModalDialogInitiatorKey,
++                      std::make_unique<WebModalDialogInitiator>(
++                          WebModalDialogInitiator{web_contents->GetWeakPtr()}));
+   ConfigureDesiredBoundsDelegate(dialog, dialog_host);
+   widget->SetNativeWindowProperty(
+       views::kWidgetIdentifierKey,
+@@ -313,6 +330,15 @@ views::Widget* CreateWebModalDialogViews(views::WidgetDelegate* dialog,
+   return widget;
+ }
+ 
++content::WebContents* GetWebModalDialogInitiator(const views::Widget* widget) {
++  if (!widget) {
++    return nullptr;
++  }
++  const WebModalDialogInitiator* initiator =
++      widget->GetProperty(kWebModalDialogInitiatorKey);
++  return initiator ? initiator->contents.get() : nullptr;
++}
++
+ views::Widget* CreateBrowserModalDialogViews(
+     std::unique_ptr<views::DialogDelegate> dialog,
+     gfx::NativeWindow parent) {
+diff --git a/components/constrained_window/web_modal_dialog_initiator.h b/components/constrained_window/web_modal_dialog_initiator.h
+new file mode 100644
+--- /dev/null
++++ b/components/constrained_window/web_modal_dialog_initiator.h
+@@ -0,0 +1,27 @@
++// Copyright 2026 The Executor Browser Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#ifndef COMPONENTS_CONSTRAINED_WINDOW_WEB_MODAL_DIALOG_INITIATOR_H_
++#define COMPONENTS_CONSTRAINED_WINDOW_WEB_MODAL_DIALOG_INITIATOR_H_
++
++namespace content {
++class WebContents;
++}  // namespace content
++
++namespace views {
++class Widget;
++}  // namespace views
++
++namespace constrained_window {
++
++// The WebContents a web-modal (tab-modal) dialog widget was created for by
++// CreateWebModalDialogViews(), or null for any other widget and once that
++// WebContents is gone. Lets browser automation tell which tab a dialog
++// belongs to, also while the dialog is hidden because its tab is in the
++// background.
++content::WebContents* GetWebModalDialogInitiator(const views::Widget* widget);
++
++}  // namespace constrained_window
++
++#endif  // COMPONENTS_CONSTRAINED_WINDOW_WEB_MODAL_DIALOG_INITIATOR_H_
+diff --git a/components/permissions/permission_request_manager.cc b/components/permissions/permission_request_manager.cc
+--- a/components/permissions/permission_request_manager.cc
++++ b/components/permissions/permission_request_manager.cc
+@@ -658,7 +658,7 @@ void PermissionRequestManager::Accept(const PromptOptions& prompt_options) {
+   if (ignore_callbacks_from_prompt_) {
+     return;
+   }
+-  DCHECK(view_);
++  DCHECK(view_ || deciding_for_automation_);
+   base::AutoReset<bool> block_preempt(&can_preempt_current_request_, false);
+   PermissionAction action = PermissionAction::GRANTED;
+ 
+@@ -684,6 +684,28 @@ void PermissionRequestManager::Accept(const PromptOptions& prompt_options) {
+   CurrentRequestsDecided(action, prompt_options);
+ }
+ 
++void PermissionRequestManager::DecideCurrentRequestsForAutomation(
++    AutomationDecision decision) {
++  if (!IsRequestInProgress()) {
++    return;
++  }
++  base::AutoReset<bool> for_automation(&deciding_for_automation_, true);
++  switch (decision) {
++    case AutomationDecision::kAllow:
++      Accept(/*prompt_options=*/std::monostate());
++      break;
++    case AutomationDecision::kAllowThisTime:
++      AcceptThisTime(/*prompt_options=*/std::monostate());
++      break;
++    case AutomationDecision::kBlock:
++      Deny(/*prompt_options=*/std::monostate());
++      break;
++    case AutomationDecision::kDismiss:
++      Dismiss(/*prompt_options=*/std::monostate());
++      break;
++  }
++}
++
+ void PermissionRequestManager::AcceptThisTime(
+     const PromptOptions& prompt_options) {
+   CHECK(requests_[0]->GetContentSettingsType() ==
+@@ -695,7 +717,7 @@ void PermissionRequestManager::AcceptThisTime(
+   if (ignore_callbacks_from_prompt_) {
+     return;
+   }
+-  DCHECK(view_);
++  DCHECK(view_ || deciding_for_automation_);
+   base::AutoReset<bool> block_preempt(&can_preempt_current_request_, false);
+ 
+   PermissionAction action = PermissionAction::GRANTED_ONCE;
+@@ -720,7 +742,7 @@ void PermissionRequestManager::Deny(const PromptOptions& prompt_options) {
+   if (ignore_callbacks_from_prompt_) {
+     return;
+   }
+-  DCHECK(view_);
++  DCHECK(view_ || deciding_for_automation_);
+   base::AutoReset<bool> block_preempt(&can_preempt_current_request_, false);
+ 
+   // Suppress any further prompts in this WebContents, from any origin, until
+@@ -754,7 +776,7 @@ void PermissionRequestManager::Dismiss(const PromptOptions& prompt_options) {
+   if (ignore_callbacks_from_prompt_) {
+     return;
+   }
+-  DCHECK(view_);
++  DCHECK(view_ || deciding_for_automation_);
+   base::AutoReset<bool> block_preempt(&can_preempt_current_request_, false);
+ 
+   PermissionAction action = PermissionAction::DISMISSED;
+diff --git a/components/permissions/permission_request_manager.h b/components/permissions/permission_request_manager.h
+--- a/components/permissions/permission_request_manager.h
++++ b/components/permissions/permission_request_manager.h
+@@ -197,6 +197,13 @@ class PermissionRequestManager
+   void Deny(const PromptOptions& prompt_options) override;
+   void Dismiss(const PromptOptions& prompt_options) override;
+   void Ignore(const PromptOptions& prompt_options) override;
++
++  // Executor Browser: browser automation answers the current requests as
++  // their prompt would. Unlike the PermissionPrompt::Delegate methods, this
++  // also works while no prompt is shown, which is the case for a request of a
++  // background tab. No-op when no request is in progress.
++  enum class AutomationDecision { kAllow, kAllowThisTime, kBlock, kDismiss };
++  void DecideCurrentRequestsForAutomation(AutomationDecision decision);
+   void FinalizeCurrentRequests() override;
+   void OpenHelpCenterLink(const ui::Event& event) override;
+   void PreIgnoreQuietPrompt() override;
+@@ -664,6 +671,10 @@ class PermissionRequestManager
+   // the bubble itself should be ignored.
+   bool ignore_callbacks_from_prompt_ = false;
+ 
++  // True inside DecideCurrentRequestsForAutomation(): a decision without a
++  // prompt view.
++  bool deciding_for_automation_ = false;
++
+   // Whether the web contents associated with this request manager supports
+   // permission prompts.
+   bool web_contents_supports_permission_requests_ = true;

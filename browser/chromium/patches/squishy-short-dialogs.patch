@@ -1,0 +1,46 @@
+diff --git a/chrome/browser/ui/views/javascript_tab_modal_dialog_view_views.cc b/chrome/browser/ui/views/javascript_tab_modal_dialog_view_views.cc
+--- a/chrome/browser/ui/views/javascript_tab_modal_dialog_view_views.cc
++++ b/chrome/browser/ui/views/javascript_tab_modal_dialog_view_views.cc
+@@ -137,11 +137,21 @@
+ 
+   message_box_view_ = new views::MessageBoxView(
+       message_text, /* detect_directionality = */ true);
++  // In short windows only the scrolling message should shrink. Keep the
++  // input at its preferred height and let the host fit the button row.
++  message_box_view_->SetDefaultFlex(1);
+   if (dialog_type == content::JAVASCRIPT_DIALOG_TYPE_PROMPT) {
+     message_box_view_->SetPromptField(default_prompt_text);
++    message_box_view_->SetFlexForView(message_box_view_->GetVisiblePromptField(),
++                                      0);
+   }
+ 
+-  SetLayoutManager(std::make_unique<views::FillLayout>());
++  // SetPromptField resets the minimum width. Keep the normal dialog size
++  // when there is room, but allow the message to wrap in a narrower host.
++  message_box_view_->SetPreferredSize(message_box_view_->GetPreferredSize({}));
++  message_box_view_->SetMinimumCrossAxisSize(0);
++  SetLayoutManager(std::make_unique<views::FillLayout>())
++      ->SetMinimumSizeEnabled(true);
+   AddChildViewRaw(message_box_view_.get());
+ 
+   constrained_window::ShowWebModalDialogViews(this, parent_web_contents);
+diff --git a/chrome/browser/ui/views/frame/browser_view.cc b/chrome/browser/ui/views/frame/browser_view.cc
+--- a/chrome/browser/ui/views/frame/browser_view.cc
++++ b/chrome/browser/ui/views/frame/browser_view.cc
+@@ -4868,7 +4868,15 @@
+ 
+ gfx::Size BrowserView::GetMinimumSize() const {
+   auto* const layout = GetBrowserViewLayout();
+-  return layout ? layout->GetMinimumSize(this) : gfx::Size();
++  gfx::Size minimum = layout ? layout->GetMinimumSize(this) : gfx::Size();
++#if BUILDFLAG(IS_LINUX)
++  // The web shell replaces the stock toolbar and tab strip. Let it fit a
++  // compact display instead of inheriting their 500 DIP width requirement.
++  if (IsSquishyShellUiActive()) {
++    minimum.set_width(std::min(minimum.width(), 360));
++  }
++#endif
++  return minimum;
+ }
+ 
+ ///////////////////////////////////////////////////////////////////////////////

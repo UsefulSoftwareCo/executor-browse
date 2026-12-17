@@ -1,0 +1,127 @@
+diff --git a/chrome/browser/ui/select_file_policy/chrome_select_file_policy.cc b/chrome/browser/ui/select_file_policy/chrome_select_file_policy.cc
+--- a/chrome/browser/ui/select_file_policy/chrome_select_file_policy.cc
++++ b/chrome/browser/ui/select_file_policy/chrome_select_file_policy.cc
+@@ -22,12 +22,36 @@
+ #include "components/infobars/core/infobar_delegate.h"
+ #endif
+ 
++namespace {
++
++// GetEmbedderTypeTag() of every ChromeSelectFilePolicy: only its address
++// matters.
++constexpr char kChromeSelectFilePolicyTag = 0;
++
++}  // namespace
++
+ ChromeSelectFilePolicy::ChromeSelectFilePolicy(
+     content::WebContents* source_contents)
+-    : source_contents_(source_contents) {}
++    : source_contents_(source_contents),
++      source_contents_weak_(source_contents ? source_contents->GetWeakPtr()
++                                            : nullptr) {}
+ 
+ ChromeSelectFilePolicy::~ChromeSelectFilePolicy() = default;
+ 
++const void* ChromeSelectFilePolicy::GetEmbedderTypeTag() const {
++  return &kChromeSelectFilePolicyTag;
++}
++
++// static
++content::WebContents* ChromeSelectFilePolicy::GetSourceContents(
++    const ui::SelectFilePolicy* policy) {
++  if (!policy || policy->GetEmbedderTypeTag() != &kChromeSelectFilePolicyTag) {
++    return nullptr;
++  }
++  return static_cast<const ChromeSelectFilePolicy*>(policy)
++      ->source_contents_weak_.get();
++}
++
+ bool ChromeSelectFilePolicy::CanOpenSelectFileDialog() {
+   if (source_contents_) {
+     Profile* profile =
+diff --git a/chrome/browser/ui/select_file_policy/chrome_select_file_policy.h b/chrome/browser/ui/select_file_policy/chrome_select_file_policy.h
+--- a/chrome/browser/ui/select_file_policy/chrome_select_file_policy.h
++++ b/chrome/browser/ui/select_file_policy/chrome_select_file_policy.h
+@@ -6,6 +6,7 @@
+ #define CHROME_BROWSER_UI_SELECT_FILE_POLICY_CHROME_SELECT_FILE_POLICY_H_
+ 
+ #include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
+ #include "ui/shell_dialogs/select_file_policy.h"
+ 
+ namespace content {
+@@ -26,12 +27,23 @@ class ChromeSelectFilePolicy : public ui::SelectFilePolicy {
+   // Overridden from ui::SelectFilePolicy:
+   bool CanOpenSelectFileDialog() override;
+   void SelectFileDenied() override;
++  const void* GetEmbedderTypeTag() const override;
+ 
+   // Returns true if local state allows showing file pickers.
+   static bool FileSelectDialogsAllowed();
+ 
++  // Executor Browser: the WebContents a dialog created with `policy` is for,
++  // when `policy` is a ChromeSelectFilePolicy and that WebContents still
++  // exists. Null otherwise. Lets a ui::SelectFileDialogFactory tell which tab
++  // a dialog belongs to (an agent's tab or the person's).
++  static content::WebContents* GetSourceContents(
++      const ui::SelectFilePolicy* policy);
++
+  private:
+   raw_ptr<content::WebContents, AcrossTasksDanglingUntriaged> source_contents_;
++  // The same WebContents, for GetSourceContents(): `source_contents_` may
++  // dangle.
++  base::WeakPtr<content::WebContents> source_contents_weak_;
+ };
+ 
+ #endif  // CHROME_BROWSER_UI_SELECT_FILE_POLICY_CHROME_SELECT_FILE_POLICY_H_
+diff --git a/chrome/browser/ui/webui/print_preview/pdf_printer_handler.cc b/chrome/browser/ui/webui/print_preview/pdf_printer_handler.cc
+--- a/chrome/browser/ui/webui/print_preview/pdf_printer_handler.cc
++++ b/chrome/browser/ui/webui/print_preview/pdf_printer_handler.cc
+@@ -531,8 +531,18 @@ void PdfPrinterHandler::OnDirectorySelected(const base::FilePath& filename,
+   }
+ #endif
+ 
+-  select_file_dialog_ =
+-      ui::SelectFileDialog::Create(this, nullptr /*policy already checked*/);
++  // Executor Browser: the policy (already checked in SelectFile(), so this
++  // check passes again) names the tab being printed, so that the dialog
++  // factory can tell whether an agent's tab asked for this dialog.
++  auto* preview_dialog_controller = PrintPreviewDialogController::GetInstance();
++  content::WebContents* printed_contents =
++      preview_dialog_controller
++          ? preview_dialog_controller->GetInitiator(preview_web_contents_)
++          : nullptr;
++  select_file_dialog_ = ui::SelectFileDialog::Create(
++      this, std::make_unique<ChromeSelectFilePolicy>(
++                printed_contents ? printed_contents
++                                 : preview_web_contents_.get()));
+   select_file_dialog_->SelectFile(
+       ui::SelectFileDialog::SELECT_SAVEAS_FILE, std::u16string(), path,
+       &file_type_info, 0, kPdfExtension,
+diff --git a/ui/shell_dialogs/select_file_policy.cc b/ui/shell_dialogs/select_file_policy.cc
+--- a/ui/shell_dialogs/select_file_policy.cc
++++ b/ui/shell_dialogs/select_file_policy.cc
+@@ -8,4 +8,8 @@ namespace ui {
+ 
+ SelectFilePolicy::~SelectFilePolicy() = default;
+ 
++const void* SelectFilePolicy::GetEmbedderTypeTag() const {
++  return nullptr;
++}
++
+ }  // namespace ui
+diff --git a/ui/shell_dialogs/select_file_policy.h b/ui/shell_dialogs/select_file_policy.h
+--- a/ui/shell_dialogs/select_file_policy.h
++++ b/ui/shell_dialogs/select_file_policy.h
+@@ -20,6 +20,11 @@ class SHELL_DIALOGS_EXPORT SelectFilePolicy {
+ 
+   // Called from the SelectFileDialog when we've denied a request.
+   virtual void SelectFileDenied() = 0;
++
++  // Executor Browser: identifies the embedder's policy class, so that the
++  // embedder's SelectFileDialogFactory can recognize its own policies without
++  // RTTI (ChromeSelectFilePolicy::GetSourceContents). Null by default.
++  virtual const void* GetEmbedderTypeTag() const;
+ };
+ 
+ }  // namespace ui

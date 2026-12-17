@@ -1,0 +1,325 @@
+# Copyright 2026 The Malleable Authors
+# Use of this source code is governed by the MIT license that can be
+# found in the LICENSE file.
+
+import("//build/config/ui.gni")
+
+# The seam stock code calls into (BrowserView, the tab WebContentsDelegate,
+# the permission prompt factory, DevTools). It depends on nothing of the
+# browser, so those targets can depend on it while the shell below depends on
+# them.
+source_set("hooks") {
+  sources = [
+    "squishy_shell_hooks.cc",
+    "squishy_shell_hooks.h",
+    "squishy_shell_switches.h",
+  ]
+  public_deps = [
+    "//base",
+    "//components/permissions",
+    "//content/public/browser",
+    "//ui/base",
+  ]
+  deps = [ "//components/tabs:public" ]
+}
+
+if (is_mac || is_linux || is_win) {
+  # The bundled `sq` sidecar's launch and API mapping (squishy_sidecar.h),
+  # and the packaged browser's profile selection that ChromeMain runs before
+  # headless mode (host_startup.h, squishy-runtime.patch). The name is the
+  # one //chrome:dependencies names.
+  source_set("host_runtime") {
+    sources = [
+      "host_startup.cc",
+      "host_startup.h",
+      "squishy_sidecar.cc",
+      "squishy_sidecar.h",
+    ]
+    public_deps = [
+      "//base",
+      "//url",
+    ]
+    deps = [
+      "//chrome/browser/executor/malleable_config",
+      "//chrome/browser/policy:path_parser",
+    ]
+    if (is_win) {
+      deps += [ "//chrome/browser/executor/malleable_config:win_files" ]
+    }
+  }
+
+  source_set("import_readers") {
+    sources = [
+      "import_chromium.cc",
+      "import_chromium.h",
+      "import_cookies.cc",
+      "import_cookies.h",
+      "import_data.h",
+      "import_other.cc",
+      "import_other.h",
+      "import_sources.cc",
+      "import_sources.h",
+      "import_sql.cc",
+      "import_sql.h",
+      "import_tabs.cc",
+      "import_tabs.h",
+    ]
+    public_deps = [
+      "//base",
+      "//url",
+    ]
+    deps = [
+      "//chrome/common:ini_parser",
+      "//components/autofill/core/browser",
+      "//crypto",
+      "//net",
+      "//sql",
+      "//third_party/boringssl",
+      "//third_party/sqlite",
+    ]
+    if (is_mac) {
+      frameworks = [
+        "CoreFoundation.framework",
+        "Security.framework",
+      ]
+    }
+    if (is_win) {
+      libs = [ "crypt32.lib" ]
+    }
+  }
+
+  executable("squishy_host_unittests") {
+    testonly = true
+    sources = [
+      "import_apply_helpers.h",
+      "import_apply_unittest.cc",
+      "import_chromium_unittest.cc",
+      "import_cookies_unittest.cc",
+      "import_other_unittest.cc",
+      "import_sources_unittest.cc",
+      "import_tabs_unittest.cc",
+      "shortcut_sites.h",
+      "shortcut_sites_unittest.cc",
+      "squishy_sidecar_unittest.cc",
+    ]
+    deps = [
+      ":host_runtime",
+      ":import_readers",
+      "//components/history/core/browser",
+      "//crypto",
+      "//net",
+      "//sql",
+      "//testing/gtest",
+      "//testing/gtest:gtest_main",
+      "//third_party/sqlite",
+      "//url",
+    ]
+    if (is_win) {
+      sources += [ "host_win_unittest.cc" ]
+      deps += [
+        "//chrome/browser/executor/malleable_config:win_files",
+        "//chrome/install_static:install_static_util",
+      ]
+    }
+  }
+
+  # The Squishy shell (--malleable-shell=<url>): a web shell over every
+  # normal browser window's real tabs, with the window.__malleableShell
+  # protocol (browser/shell-protocol/src/protocol.ts). macOS (AppKit window
+  # chrome), Linux and Windows (Views/Aura).
+  source_set("squishy_shell") {
+    public = [
+      "squishy_shell_main_extra_parts.h",
+      "shell_assets.h",
+    ]
+
+    sources = [
+      "autocomplete_bridge.cc",
+      "autocomplete_bridge.h",
+      "cdp_bridge.cc",
+      "cdp_bridge.h",
+      "context_menu_dialog_bridge.cc",
+      "context_menu_dialog_bridge.h",
+      "downloads_bridge.cc",
+      "downloads_bridge.h",
+      "extensions_bridge.cc",
+      "extensions_bridge.h",
+      "history_bookmarks_bridge.cc",
+      "history_bookmarks_bridge.h",
+      "import_apply.cc",
+      "import_apply.h",
+      "import_apply_helpers.h",
+      "import_bridge.cc",
+      "import_bridge.h",
+      "import_review.cc",
+      "import_review.h",
+      "inspector_replay_bridge.cc",
+      "inspector_replay_bridge.h",
+      "squishy_shell_host.cc",
+      "squishy_shell_host.h",
+      "squishy_shell_main_extra_parts.cc",
+      "media_bridge.cc",
+      "media_bridge.h",
+      "overlay_hit_test.cc",
+      "overlay_hit_test.h",
+      "page_status_bridge.cc",
+      "page_status_bridge.h",
+      "pane_container.cc",
+      "pane_container.h",
+      "permissions_notifications_bridge.cc",
+      "permissions_notifications_bridge.h",
+      "shell_appearance.cc",
+      "shell_appearance.h",
+      "shell_assets.cc",
+      "shell_bridge.cc",
+      "shell_bridge.h",
+      "shell_host_view.cc",
+      "shell_host_view.h",
+      "shell_storage_bridge.cc",
+      "shell_storage_bridge.h",
+      "shell_types.cc",
+      "shell_types.h",
+      "shell_web_contents.cc",
+      "shell_web_contents.h",
+      "shortcut_sites.h",
+      "site_info_bridge.cc",
+      "site_info_bridge.h",
+      "squishy_host_controller.cc",
+      "squishy_host_controller.h",
+      "tabs_bridge.cc",
+      "tabs_bridge.h",
+      "window_input_bridge.cc",
+      "window_input_bridge.h",
+      "window_input_platform.h",
+    ]
+
+    public_deps = [
+      ":hooks",
+      "//chrome/browser:main_extra_parts",
+    ]
+
+    deps = [
+      ":host_runtime",
+      ":import_readers",
+      "//base",
+      "//cc/paint",
+      "//chrome/app:command_ids",
+      "//chrome/browser:browser_process",
+      "//chrome/browser:shell_integration",
+      "//chrome/browser/autocomplete",
+      "//chrome/browser/autofill",
+      "//chrome/browser/bookmarks",
+      "//chrome/browser/content_settings:content_settings_factory",
+      "//chrome/browser/devtools",
+      "//chrome/browser/executor:agent_registry",
+      "//chrome/browser/executor:api",
+      "//chrome/browser/executor:context_partition",
+      "//chrome/browser/executor/malleable_config",
+      "//chrome/browser/executor/squishy_sync",
+      "//chrome/browser/extensions",
+      "//chrome/browser/favicon",
+      "//chrome/browser/history",
+      "//chrome/browser/lifetime",
+      "//chrome/browser/lifetime:termination_notification",
+      "//chrome/browser/media/webrtc",
+      "//chrome/browser/notifications",
+      "//chrome/browser/permissions",
+      "//chrome/browser/picture_in_picture",
+      "//chrome/browser/printing",
+      "//chrome/browser/profiles:profile",
+      "//chrome/browser/profiles/keep_alive",
+      "//chrome/browser/resource_coordinator",
+      "//chrome/browser/sessions",
+      "//chrome/browser/ssl",
+      "//chrome/browser/ui:browser_commands",
+      "//chrome/browser/ui:browser_live_tab_context",
+      "//chrome/browser/ui:browser_tab_strip",
+      "//chrome/browser/ui/browser_window",
+      "//chrome/browser/ui/browser_window:create_browser_window",
+      "//chrome/browser/ui/exclusive_access",
+      "//chrome/browser/ui/navigator",
+      "//chrome/browser/ui/tabs",
+      "//chrome/browser/ui/tabs:tab_enums",
+      "//chrome/browser/ui/tabs:tab_model",
+      "//chrome/browser/ui/tabs:tab_strip",
+      "//chrome/browser/ui/toolbar",
+      "//chrome/browser/ui/views/executor:shell_helpers",
+      "//chrome/browser/ui/views/extensions:extension_popup",
+      "//chrome/browser/ui/views/frame:browser_view_header",
+      "//chrome/browser/ui/views/frame:contents_web_view",
+      "//chrome/browser/ui/views/frame:multi_contents_view",
+      "//chrome/common",
+      "//components/autofill/core/browser",
+      "//components/blocked_content",
+      "//components/bookmarks/browser",
+      "//components/bookmarks/common",
+      "//components/bookmarks/managed",
+      "//components/constrained_window",
+      "//components/content_settings/core/browser",
+      "//components/content_settings/core/common",
+      "//components/download/content/public",
+      "//components/download/public/common:public",
+      "//components/favicon/content",
+      "//components/favicon/core",
+      "//components/favicon_base",
+      "//components/find_in_page",
+      "//components/history/core/browser",
+      "//components/input",
+      "//components/javascript_dialogs",
+      "//components/keep_alive_registry",
+      "//components/omnibox/browser",
+      "//components/os_crypt/async/browser",
+      "//components/permissions",
+      "//components/prefs",
+      "//components/security_state/core",
+      "//components/sessions",
+      "//components/tabs:public",
+      "//components/url_formatter",
+      "//components/zoom",
+      "//content/public/browser",
+      "//extensions/browser",
+      "//extensions/common",
+      "//mojo/public/cpp/bindings",
+      "//mojo/public/cpp/system",
+      "//net",
+      "//net/traffic_annotation",
+      "//services/media_session/public/cpp",
+      "//services/media_session/public/mojom",
+      "//services/network/public/cpp",
+      "//services/network/public/mojom",
+      "//skia",
+      "//third_party/blink/public/common",
+      "//third_party/metrics_proto",
+      "//ui/base",
+      "//ui/base/accelerators/global_accelerator_listener",
+      "//ui/compositor",
+      "//ui/display",
+      "//ui/events",
+      "//ui/gfx",
+      "//ui/gfx/codec",
+      "//ui/gfx/geometry",
+      "//ui/message_center/public/cpp",
+      "//ui/views",
+      "//ui/views/controls/webview",
+      "//url",
+    ]
+
+    if (is_mac) {
+      sources += [
+        "host_updates_mac.h",
+        "host_updates_mac.mm",
+        "squishy_shell_menu_mac.mm",
+        "shell_mac.h",
+        "shell_mac.mm",
+        "window_input_mac.mm",
+      ]
+      deps += [ "//components/remote_cocoa/app_shim" ]
+      frameworks = [ "AppKit.framework" ]
+    }
+
+    if (is_linux || is_win) {
+      sources += [ "window_input_aura.cc" ]
+      deps += [ "//ui/aura" ]
+    }
+  }
+}

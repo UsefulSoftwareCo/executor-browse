@@ -1,0 +1,283 @@
+diff --git a/content/browser/devtools/protocol/devtools_download_manager_delegate.cc b/content/browser/devtools/protocol/devtools_download_manager_delegate.cc
+--- a/content/browser/devtools/protocol/devtools_download_manager_delegate.cc
++++ b/content/browser/devtools/protocol/devtools_download_manager_delegate.cc
+@@ -8,6 +8,7 @@
+ #include "base/functional/bind.h"
+ #include "base/memory/ptr_util.h"
+ #include "base/task/thread_pool.h"
++#include "components/download/public/common/download_item_rename_handler.h"
+ #include "components/download/public/common/download_target_info.h"
+ #include "content/public/browser/browser_context.h"
+ #include "content/public/browser/browser_task_traits.h"
+@@ -213,5 +214,193 @@ bool DevToolsDownloadManagerDelegate::SupportsHistoryLoading() {
+          original_download_delegate_->SupportsHistoryLoading();
+ }
+ 
++content::DownloadManagerDelegate*
++DevToolsDownloadManagerDelegate::DefaultDelegate() {
++  return download_behavior_ == DownloadBehavior::DEFAULT
++             ? original_download_delegate_.get()
++             : nullptr;
++}
++
++void DevToolsDownloadManagerDelegate::OnDownloadCanceledAtShutdown(
++    download::DownloadItem* download) {
++  if (auto* delegate = DefaultDelegate()) {
++    delegate->OnDownloadCanceledAtShutdown(download);
++  }
++}
++
++bool DevToolsDownloadManagerDelegate::ShouldAutomaticallyOpenFile(
++    const GURL& url,
++    const base::FilePath& path) {
++  auto* delegate = DefaultDelegate();
++  return delegate
++             ? delegate->ShouldAutomaticallyOpenFile(url, path)
++             : DownloadManagerDelegate::ShouldAutomaticallyOpenFile(url, path);
++}
++
++bool DevToolsDownloadManagerDelegate::ShouldAutomaticallyOpenFileByPolicy(
++    const GURL& url,
++    const base::FilePath& path) {
++  auto* delegate = DefaultDelegate();
++  return delegate ? delegate->ShouldAutomaticallyOpenFileByPolicy(url, path)
++                  : DownloadManagerDelegate::ShouldAutomaticallyOpenFileByPolicy(
++                        url, path);
++}
++
++bool DevToolsDownloadManagerDelegate::ShouldCompleteDownload(
++    download::DownloadItem* item,
++    base::OnceClosure complete_callback) {
++  auto* delegate = DefaultDelegate();
++  return delegate ? delegate->ShouldCompleteDownload(
++                        item, std::move(complete_callback))
++                  : DownloadManagerDelegate::ShouldCompleteDownload(
++                        item, std::move(complete_callback));
++}
++
++bool DevToolsDownloadManagerDelegate::ShouldObfuscateDownload(
++    download::DownloadItem* item) {
++  auto* delegate = DefaultDelegate();
++  return delegate ? delegate->ShouldObfuscateDownload(item)
++                  : DownloadManagerDelegate::ShouldObfuscateDownload(item);
++}
++
++bool DevToolsDownloadManagerDelegate::InterceptDownloadIfApplicable(
++    const GURL& url,
++    const std::string& user_agent,
++    const std::string& content_disposition,
++    const std::string& mime_type,
++    const std::string& request_origin,
++    int64_t content_length,
++    bool is_transient,
++    bool is_content_initiated,
++    WebContents* web_contents) {
++  auto* delegate = DefaultDelegate();
++  return delegate
++             ? delegate->InterceptDownloadIfApplicable(
++                   url, user_agent, content_disposition, mime_type,
++                   request_origin, content_length, is_transient,
++                   is_content_initiated, web_contents)
++             : DownloadManagerDelegate::InterceptDownloadIfApplicable(
++                   url, user_agent, content_disposition, mime_type,
++                   request_origin, content_length, is_transient,
++                   is_content_initiated, web_contents);
++}
++
++void DevToolsDownloadManagerDelegate::GetSaveDir(
++    BrowserContext* browser_context,
++    base::FilePath* website_save_dir,
++    base::FilePath* download_save_dir) {
++  if (auto* delegate = DefaultDelegate()) {
++    delegate->GetSaveDir(browser_context, website_save_dir, download_save_dir);
++  }
++}
++
++void DevToolsDownloadManagerDelegate::ChooseSavePath(
++    WebContents* web_contents,
++    const base::FilePath& suggested_path,
++    const base::FilePath::StringType& default_extension,
++    bool can_save_as_complete,
++    SavePackagePathPickedCallback callback) {
++  if (auto* delegate = DefaultDelegate()) {
++    delegate->ChooseSavePath(web_contents, suggested_path, default_extension,
++                             can_save_as_complete, std::move(callback));
++  }
++}
++
++void DevToolsDownloadManagerDelegate::SanitizeSavePackageResourceName(
++    base::FilePath* filename,
++    const GURL& source_url) {
++  if (auto* delegate = DefaultDelegate()) {
++    delegate->SanitizeSavePackageResourceName(filename, source_url);
++  }
++}
++
++void DevToolsDownloadManagerDelegate::SanitizeDownloadParameters(
++    download::DownloadUrlParameters* params) {
++  if (auto* delegate = DefaultDelegate()) {
++    delegate->SanitizeDownloadParameters(params);
++  }
++}
++
++void DevToolsDownloadManagerDelegate::OpenDownload(
++    download::DownloadItem* download) {
++  if (auto* delegate = DefaultDelegate()) {
++    delegate->OpenDownload(download);
++  }
++}
++
++void DevToolsDownloadManagerDelegate::ShowDownloadInShell(
++    download::DownloadItem* download) {
++  if (auto* delegate = DefaultDelegate()) {
++    delegate->ShowDownloadInShell(download);
++  }
++}
++
++std::string
++DevToolsDownloadManagerDelegate::ApplicationClientIdForFileScanning() {
++  auto* delegate = DefaultDelegate();
++  return delegate
++             ? delegate->ApplicationClientIdForFileScanning()
++             : DownloadManagerDelegate::ApplicationClientIdForFileScanning();
++}
++
++void DevToolsDownloadManagerDelegate::CheckDownloadAllowed(
++    const WebContents::Getter& web_contents_getter,
++    const GURL& url,
++    const std::string& request_method,
++    std::optional<url::Origin> request_initiator,
++    bool from_download_cross_origin_redirect,
++    bool content_initiated,
++    const std::string& mime_type,
++    std::optional<ui::PageTransition> page_transition,
++    CheckDownloadAllowedCallback check_download_allowed_cb) {
++  if (auto* delegate = DefaultDelegate()) {
++    delegate->CheckDownloadAllowed(
++        web_contents_getter, url, request_method, std::move(request_initiator),
++        from_download_cross_origin_redirect, content_initiated, mime_type,
++        std::move(page_transition), std::move(check_download_allowed_cb));
++    return;
++  }
++  DownloadManagerDelegate::CheckDownloadAllowed(
++      web_contents_getter, url, request_method, std::move(request_initiator),
++      from_download_cross_origin_redirect, content_initiated, mime_type,
++      std::move(page_transition), std::move(check_download_allowed_cb));
++}
++
++download::QuarantineConnectionCallback
++DevToolsDownloadManagerDelegate::GetQuarantineConnectionCallback() {
++  auto* delegate = DefaultDelegate();
++  return delegate ? delegate->GetQuarantineConnectionCallback()
++                  : DownloadManagerDelegate::GetQuarantineConnectionCallback();
++}
++
++std::unique_ptr<download::DownloadItemRenameHandler>
++DevToolsDownloadManagerDelegate::GetRenameHandlerForDownload(
++    download::DownloadItem* download_item) {
++  auto* delegate = DefaultDelegate();
++  return delegate ? delegate->GetRenameHandlerForDownload(download_item)
++                  : DownloadManagerDelegate::GetRenameHandlerForDownload(
++                        download_item);
++}
++
++void DevToolsDownloadManagerDelegate::CheckSavePackageAllowed(
++    download::DownloadItem* download_item,
++    base::flat_map<base::FilePath, base::FilePath> save_package_files,
++    SavePackageAllowedCallback callback) {
++  if (auto* delegate = DefaultDelegate()) {
++    delegate->CheckSavePackageAllowed(
++        download_item, std::move(save_package_files), std::move(callback));
++    return;
++  }
++  DownloadManagerDelegate::CheckSavePackageAllowed(
++      download_item, std::move(save_package_files), std::move(callback));
++}
++
++void DevToolsDownloadManagerDelegate::AttachExtraInfo(
++    download::DownloadItem* item) {
++  if (auto* delegate = DefaultDelegate()) {
++    delegate->AttachExtraInfo(item);
++  }
++}
++
+ }  // namespace protocol
+ }  // namespace content
+diff --git a/content/browser/devtools/protocol/devtools_download_manager_delegate.h b/content/browser/devtools/protocol/devtools_download_manager_delegate.h
+--- a/content/browser/devtools/protocol/devtools_download_manager_delegate.h
++++ b/content/browser/devtools/protocol/devtools_download_manager_delegate.h
+@@ -86,6 +86,63 @@ class CONTENT_EXPORT DevToolsDownloadManagerDelegate
+   download::DownloadItem* GetDownloadByGuid(const std::string& guid) override;
+   bool SupportsHistoryLoading() override;
+ 
++  // Executor Browser: with DEFAULT behavior this proxy only reports
++  // downloads; everything else is the original delegate's, as if DevTools had
++  // not taken over. Without these, a profile whose download behavior a client
++  // set once lost Save Page As (GetSaveDir/ChooseSavePath were no-ops),
++  // opening and showing downloads, and quarantine.
++  void OnDownloadCanceledAtShutdown(download::DownloadItem* download) override;
++  bool ShouldAutomaticallyOpenFile(const GURL& url,
++                                   const base::FilePath& path) override;
++  bool ShouldAutomaticallyOpenFileByPolicy(const GURL& url,
++                                           const base::FilePath& path) override;
++  bool ShouldCompleteDownload(download::DownloadItem* item,
++                              base::OnceClosure complete_callback) override;
++  bool ShouldObfuscateDownload(download::DownloadItem* item) override;
++  bool InterceptDownloadIfApplicable(const GURL& url,
++                                     const std::string& user_agent,
++                                     const std::string& content_disposition,
++                                     const std::string& mime_type,
++                                     const std::string& request_origin,
++                                     int64_t content_length,
++                                     bool is_transient,
++                                     bool is_content_initiated,
++                                     WebContents* web_contents) override;
++  void GetSaveDir(BrowserContext* browser_context,
++                  base::FilePath* website_save_dir,
++                  base::FilePath* download_save_dir) override;
++  void ChooseSavePath(WebContents* web_contents,
++                      const base::FilePath& suggested_path,
++                      const base::FilePath::StringType& default_extension,
++                      bool can_save_as_complete,
++                      SavePackagePathPickedCallback callback) override;
++  void SanitizeSavePackageResourceName(base::FilePath* filename,
++                                       const GURL& source_url) override;
++  void SanitizeDownloadParameters(
++      download::DownloadUrlParameters* params) override;
++  void OpenDownload(download::DownloadItem* download) override;
++  void ShowDownloadInShell(download::DownloadItem* download) override;
++  std::string ApplicationClientIdForFileScanning() override;
++  void CheckDownloadAllowed(
++      const WebContents::Getter& web_contents_getter,
++      const GURL& url,
++      const std::string& request_method,
++      std::optional<url::Origin> request_initiator,
++      bool from_download_cross_origin_redirect,
++      bool content_initiated,
++      const std::string& mime_type,
++      std::optional<ui::PageTransition> page_transition,
++      CheckDownloadAllowedCallback check_download_allowed_cb) override;
++  download::QuarantineConnectionCallback GetQuarantineConnectionCallback()
++      override;
++  std::unique_ptr<download::DownloadItemRenameHandler>
++  GetRenameHandlerForDownload(download::DownloadItem* download_item) override;
++  void CheckSavePackageAllowed(
++      download::DownloadItem* download_item,
++      base::flat_map<base::FilePath, base::FilePath> save_package_files,
++      SavePackageAllowedCallback callback) override;
++  void AttachExtraInfo(download::DownloadItem* item) override;
++
+  private:
+   friend class base::RefCounted<DevToolsDownloadManagerDelegate>;
+ 
+@@ -107,6 +164,10 @@ class CONTENT_EXPORT DevToolsDownloadManagerDelegate
+ 
+   void ResetDownloadBehavior(uint64_t override_id);
+ 
++  // Executor Browser: the original delegate while the behavior is DEFAULT
++  // (the methods above go to it), else null (they keep the base behavior).
++  content::DownloadManagerDelegate* DefaultDelegate();
++
+   raw_ptr<content::DownloadManager> download_manager_;
+   raw_ptr<content::DownloadManagerDelegate> original_download_delegate_;
+   DownloadBehavior download_behavior_ = DownloadBehavior::DEFAULT;

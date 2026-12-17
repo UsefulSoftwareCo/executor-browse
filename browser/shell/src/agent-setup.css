@@ -1,0 +1,62 @@
+.settings-page .setup-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 12px;
+}
+.setup-status::before,
+.host-state::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  background: currentColor;
+}
+.setup-status.ready::before,
+.host-state.running::before {
+  color: light-dark(#16836b, #78d9b7);
+}
+.setup-group > small {
+  margin-top: -6px;
+}
+.setup-row,
+.setup-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+.setup-row {
+  border-top: 1px solid var(--stroke);
+  padding-top: 13px;
+}
+.settings-row .setup-copy {
+  margin-inline-start: auto;
+}
+.settings-page section .setup-copy {
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  justify-content: center;
+}
+.setup-copy.copied {
+  color: light-dark(#167457, #74dfb6);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .setup-copy.copied > * {
+    animation: setup-confirm 230ms ease-out;
+  }
+  @keyframes setup-confirm {
+    from { transform: scale(.6); opacity: .3; }
+    65% { transform: scale(1.14); }
+  }
+}
+.setup-row .setup-expand {
+  min-width: min(144px, 100%);
+}
+.setup-detail {
+  font-size: 13px;
+  line-height: 1.6;
+  user-select: text;
+}

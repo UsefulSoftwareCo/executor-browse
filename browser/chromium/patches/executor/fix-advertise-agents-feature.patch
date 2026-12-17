@@ -1,0 +1,14 @@
+diff --git a/chrome/browser/ui/views/executor/executor_handler.cc b/chrome/browser/ui/views/executor/executor_handler.cc
+--- a/chrome/browser/ui/views/executor/executor_handler.cc
++++ b/chrome/browser/ui/views/executor/executor_handler.cc
+@@ -50,8 +50,8 @@ using Backend = protocol::Executor::Backend;
+ constexpr char kProtocolVersion[] = "1.3";
+ // Feature groups this build implements; the agent server probes them to
+ // detect partial builds.
+-constexpr const char* kFeatures[] = {"ui",       "tabs",     "profiles",
+-                                     "sessions", "downloads"};
++constexpr const char* kFeatures[] = {"ui",       "tabs",      "profiles",
++                                     "sessions", "downloads", "agents"};
+ 
+ // A menu the agent opened takes no mouse capture and no key monitor, so the
+ // person cannot dismiss it with Escape or a click elsewhere in the window. It

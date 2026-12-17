@@ -1,0 +1,2 @@
+# Patches must stay byte-exact: their trailing whitespace is Chromium source context.
+patches/** -whitespace

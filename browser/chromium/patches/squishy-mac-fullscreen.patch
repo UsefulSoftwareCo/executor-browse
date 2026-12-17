@@ -1,0 +1,186 @@
+--- a/components/remote_cocoa/app_shim/native_widget_ns_window_fullscreen_controller.h
++++ b/components/remote_cocoa/app_shim/native_widget_ns_window_fullscreen_controller.h
+@@ -71,6 +71,18 @@
+   // Called by NativeWidget::SetFullscreen.
+   void EnterFullscreen(int64_t target_display_id);
+   void ExitFullscreen();
++
++  // For a same-display entry still queued on this sequence, return a callback
++  // to start AppKit after the new window contents have been presented. The
++  // transition proceeds after |timeout| even if no frame arrives.
++  base::OnceClosure DeferPendingEnterFullscreen(base::TimeDelta timeout);
++
++  // A tab returning to browser fullscreen does not resize its window. An
++  // interrupted entry may never send a native exit notification.
++  bool ShouldDeferTabRestore(bool will_cause_resize) const {
++    return will_cause_resize && (state_ == State::kFullscreen ||
++                                 state_ == State::kExitFullscreenTransition);
++  }
+ 
+   // Called from NativeWidgetNSWindowBridge:CloseWindow, indicating that the
+   // window has been requested to be closed. If a transition is in progress,
+@@ -166,6 +178,8 @@
+   // current state changes, then those tasks are no longer applicable.
+   void SetStateAndCancelPostedTasks(State new_state);
+ 
++  enum class EnterToggle { kNone, kPosted, kWaitingForPresentation };
++  EnterToggle enter_toggle_ = EnterToggle::kNone;
+   State state_ = State::kWindowed;
+ 
+   // If a call to EnterFullscreen or ExitFullscreen happens during a
+--- a/components/remote_cocoa/app_shim/native_widget_ns_window_fullscreen_controller.mm
++++ b/components/remote_cocoa/app_shim/native_widget_ns_window_fullscreen_controller.mm
+@@ -136,7 +136,29 @@
+   }
+ }
+ 
++base::OnceClosure
++NativeWidgetNSWindowFullscreenController::DeferPendingEnterFullscreen(
++    base::TimeDelta timeout) {
++  if (enter_toggle_ != EnterToggle::kPosted || has_deferred_window_close_) {
++    return {};
++  }
++
++  // Replace only the posted same-display toggle. AppKit-initiated transitions
++  // and moves between displays have their own timing.
++  enter_toggle_ = EnterToggle::kWaitingForPresentation;
++  weak_factory_.InvalidateWeakPtrs();
++  auto resume = base::BindRepeating(
++      &NativeWidgetNSWindowFullscreenController::ToggleFullscreen,
++      weak_factory_.GetWeakPtr());
++  base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
++      FROM_HERE, resume, timeout);
++  return resume;
++}
++
+ void NativeWidgetNSWindowFullscreenController::ToggleFullscreen() {
++  // Cancel the other completion before AppKit can re-enter the run loop.
++  enter_toggle_ = EnterToggle::kNone;
++  weak_factory_.InvalidateWeakPtrs();
+   // Note that OnWindowWillEnterFullscreen or OnWindowWillExitFullscreen will
+   // be called within the below call.
+   client_->FullscreenControllerToggleFullscreen();
+@@ -152,10 +174,18 @@
+ void NativeWidgetNSWindowFullscreenController::SetStateAndCancelPostedTasks(
+     State new_state) {
+   weak_factory_.InvalidateWeakPtrs();
++  enter_toggle_ = EnterToggle::kNone;
+   state_ = new_state;
+ }
+ 
+ void NativeWidgetNSWindowFullscreenController::OnWindowWantsToClose() {
++  if (enter_toggle_ == EnterToggle::kWaitingForPresentation) {
++    // AppKit has not started. Let the bridge close the window normally
++    // without making it visible again when the pending frame arrives.
++    pending_state_.reset();
++    SetStateAndCancelPostedTasks(State::kWindowed);
++    return;
++  }
+   if (state_ == State::kEnterFullscreenTransition ||
+       state_ == State::kExitFullscreenTransition) {
+     has_deferred_window_close_ = true;
+@@ -257,6 +287,7 @@
+         } else {
+           // Handle entering fullscreen on the default display.
+           SetStateAndCancelPostedTasks(State::kEnterFullscreenTransition);
++          enter_toggle_ = EnterToggle::kPosted;
+           base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+               FROM_HERE,
+               base::BindOnce(
+--- a/ui/views/cocoa/fullscreen_controller_unittest.cc
++++ b/ui/views/cocoa/fullscreen_controller_unittest.cc
+@@ -126,6 +126,94 @@
+   task_environment_.RunUntilIdle();
+ }
+ 
++TEST(MacFullscreenPresentationTest, PresentationOrDeadlineTogglesOnlyOnce) {
++  base::test::SingleThreadTaskEnvironment tasks(
++      base::test::TaskEnvironment::TimeSource::MOCK_TIME);
++  constexpr auto timeout = base::Milliseconds(100);
++  for (bool present_first : {true, false}) {
++    testing::StrictMock<MockClient> client;
++    NativeWidgetNSWindowFullscreenController controller(&client);
++    EXPECT_CALL(client, FullscreenControllerGetFrame())
++        .WillOnce(Return(gfx::Rect()));
++    EXPECT_CALL(client, FullscreenControllerTransitionStart(true));
++    controller.EnterFullscreen(display::kInvalidDisplayId);
++    auto resume = controller.DeferPendingEnterFullscreen(timeout);
++    ASSERT_TRUE(resume);
++    EXPECT_FALSE(controller.DeferPendingEnterFullscreen(timeout));
++    tasks.RunUntilIdle();
++    EXPECT_CALL(client, FullscreenControllerToggleFullscreen()).Times(1);
++    if (present_first) {
++      std::move(resume).Run();
++    }
++    tasks.FastForwardBy(timeout);
++    if (!present_first) {
++      std::move(resume).Run();
++    }
++  }
++}
++
++TEST(MacFullscreenPresentationTest, CloseBeforePresentationCancelsEntry) {
++  base::test::SingleThreadTaskEnvironment tasks(
++      base::test::TaskEnvironment::TimeSource::MOCK_TIME);
++  testing::StrictMock<MockClient> client;
++  NativeWidgetNSWindowFullscreenController controller(&client);
++  EXPECT_CALL(client, FullscreenControllerGetFrame())
++      .WillOnce(Return(gfx::Rect()));
++  EXPECT_CALL(client, FullscreenControllerTransitionStart(true));
++  controller.EnterFullscreen(display::kInvalidDisplayId);
++  auto resume = controller.DeferPendingEnterFullscreen(base::Milliseconds(100));
++  ASSERT_TRUE(resume);
++  controller.OnWindowWantsToClose();
++  EXPECT_FALSE(controller.HasDeferredWindowClose());
++  EXPECT_FALSE(controller.IsInFullscreenTransition());
++  EXPECT_FALSE(controller.GetTargetFullscreenState());
++  std::move(resume).Run();
++  tasks.FastForwardUntilNoTasksRemain();
++}
++
++TEST_F(MacFullscreenControllerTest, TabRestoreWaitsOnlyForWindowExit) {
++  EXPECT_CALL(mock_client_, FullscreenControllerGetFrame())
++      .WillOnce(Return(kWindowRect));
++  EXPECT_CALL(mock_client_, FullscreenControllerTransitionStart(true));
++  controller_.EnterFullscreen(display::kInvalidDisplayId);
++  auto resume = controller_.DeferPendingEnterFullscreen(base::Seconds(1));
++  ASSERT_TRUE(resume);
++  EXPECT_FALSE(controller_.ShouldDeferTabRestore(true));
++  EXPECT_CALL(mock_client_, FullscreenControllerToggleFullscreen());
++  std::move(resume).Run();
++  controller_.OnWindowWillEnterFullscreen();
++  EXPECT_FALSE(controller_.ShouldDeferTabRestore(true));
++  EXPECT_CALL(mock_client_, FullscreenControllerTransitionComplete(true));
++  controller_.OnWindowDidEnterFullscreen();
++
++  // Returning to browser fullscreen may target a disconnected display.
++  EXPECT_FALSE(controller_.ShouldDeferTabRestore(false));
++  EXPECT_TRUE(controller_.ShouldDeferTabRestore(true));
++  EXPECT_CALL(mock_client_, FullscreenControllerTransitionStart(false));
++  controller_.OnWindowWillExitFullscreen();
++  EXPECT_TRUE(controller_.ShouldDeferTabRestore(true));
++  EXPECT_CALL(mock_client_, FullscreenControllerTransitionComplete(false));
++  controller_.OnWindowDidExitFullscreen();
++  EXPECT_FALSE(controller_.ShouldDeferTabRestore(true));
++}
++
++TEST_F(MacFullscreenControllerTest, NativeEntryCancelsPendingPresentation) {
++  EXPECT_CALL(mock_client_, FullscreenControllerGetFrame())
++      .WillOnce(Return(kWindowRect));
++  EXPECT_CALL(mock_client_, FullscreenControllerTransitionStart(true));
++  controller_.EnterFullscreen(display::kInvalidDisplayId);
++  auto resume = controller_.DeferPendingEnterFullscreen(base::Seconds(1));
++  ASSERT_TRUE(resume);
++  controller_.OnWindowWillEnterFullscreen();
++  EXPECT_FALSE(controller_.DeferPendingEnterFullscreen(base::Seconds(1)));
++  controller_.OnWindowWantsToClose();
++  EXPECT_TRUE(controller_.HasDeferredWindowClose());
++  std::move(resume).Run();
++  task_environment_.RunUntilIdle();
++  EXPECT_CALL(mock_client_, FullscreenControllerCloseWindow());
++  controller_.OnWindowDidEnterFullscreen();
++}
++
+ // Simple enter-and-exit fullscreen programmatically.
+ TEST_F(MacFullscreenControllerTest, SimpleProgrammatic) {
+   // Enter fullscreen.

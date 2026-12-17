@@ -1,0 +1,359 @@
+.browser-window {
+  --sidebar-w: 220px;
+  --toolbar-h: 40px;
+}
+.topbar {
+  position: absolute;
+  inset: 0 0 auto;
+  height: var(--toolbar-h);
+  display: flex;
+  align-items: center;
+  padding-right: 8px;
+  box-shadow: inset 0 -1px 0 var(--stroke);
+}
+.toolbar-start {
+  flex: 0 10 auto;
+  width: var(--sidebar-w);
+  min-width: max-content;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  padding: 0 8px 0 14px;
+}
+.toolbar-nav {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+}
+/* Spend empty sidebar space and scroll pins before squeezing the address. */
+.browser-window .topbar .omnibox-wrap {
+  container: address / inline-size;
+  flex: 1 1 260px;
+  margin-left: 8px;
+}
+@container address (width < 300px) {
+  .topbar .omnibox {
+    gap: 4px;
+  }
+  .omnibox:has(.capture-badge, .blocked-popups) .zoom-badge {
+    display: none;
+  }
+  .omnibox .blocked-popups {
+    font-size: 0;
+    gap: 0;
+    padding: 0;
+  }
+}
+/* Site controls and More also offer pop-up permissions and page zoom. */
+@container address (width < 210px) {
+  .topbar .omnibox {
+    padding: 0 4px 0 8px;
+  }
+  .omnibox .zoom-badge,
+  .omnibox .blocked-popups {
+    display: none;
+  }
+}
+.traffic-slot {
+  flex: none;
+  width: 60px;
+  gap: 8px;
+  margin-right: 8px;
+}
+.toolbar-start:not(:has(.traffic-slot)) {
+  padding-left: 8px;
+  gap: 4px;
+}
+.topbar.with-window-controls {
+  padding-right: 0;
+}
+.window-controls {
+  display: flex;
+  flex: none;
+  margin-left: 10px;
+}
+.window-controls button.icon {
+  height: var(--toolbar-h);
+  width: 38px;
+  border-radius: 0;
+}
+.window-controls .icon svg {
+  width: 15px;
+  height: 15px;
+  stroke-width: 1.6;
+}
+.window-controls .icon:last-child:hover {
+  background: #d6233d;
+  color: white;
+}
+@media (max-width: 720px) {
+  .topbar .toolbar-start:not(:has(.traffic-slot)) {
+    width: auto;
+    gap: 1px;
+  }
+  .window-controls {
+    margin-left: 4px;
+  }
+  .window-controls button.icon {
+    width: 32px;
+  }
+}
+.collapsed .toolbar-start {
+  width: auto;
+  gap: 2px;
+}
+.collapsed .toolbar-nav {
+  margin-left: 0;
+}
+.native.fullscreen .traffic-slot {
+  display: none;
+}
+.toolbar-start button svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.sidebar {
+  position: absolute;
+  inset: var(--toolbar-h) auto 0 0;
+  width: var(--sidebar-w);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.space-empty {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.space-dot {
+  display: block;
+  flex: none;
+  width: 9px;
+  height: 9px;
+  background: var(--context);
+  border-radius: 50%;
+  pointer-events: none;
+}
+.space-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  scrollbar-width: thin;
+  padding: 2px 6px 4px 8px;
+}
+.space-empty {
+  padding: 8px 9px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.space-scroll .new-tab-row {
+  width: 100%;
+  margin-top: 3px;
+}
+.space-header {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  min-height: 26px;
+  padding: 0 5px;
+  margin-bottom: 4px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+.space-appearance,
+.space-name {
+  border-radius: 6px;
+}
+.space-appearance {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  height: 26px;
+}
+.space-name {
+  min-width: 0;
+  min-height: 26px;
+  padding: 4px 5px;
+  text-align: left;
+}
+button.space-name {
+  cursor: text;
+}
+.space-appearance:enabled:hover,
+button.space-name:enabled:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+input.space-name {
+  flex: 1;
+  outline: 1px solid var(--accent);
+  color: var(--fg);
+  background: var(--panel);
+}
+.space-name span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.space-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  color: var(--context);
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 1;
+  pointer-events: none;
+}
+.space-header .space-icon,
+.space-header svg {
+  width: 16px;
+  height: 16px;
+}
+.space-strip {
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr) 26px;
+  align-items: center;
+  gap: 4px;
+  padding: 0 7px;
+  height: 36px;
+  flex: none;
+  border-top: 1px solid color-mix(in srgb, currentColor 10%, transparent);
+}
+.space-strip .space-empty {
+  grid-column: 1 / -1;
+}
+.space-switcher {
+  grid-column: 2;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: safe center;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.space-action,
+.space-button {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  color: var(--muted);
+}
+.space-action svg {
+  width: 16px;
+  height: 16px;
+}
+.space-action:hover,
+.space-button:hover {
+  color: var(--fg);
+  background: var(--hover);
+}
+.space-button:not([data-active="true"], :hover, :focus-visible, [data-dragging="true"]) .space-icon {
+  color: var(--muted);
+  filter: grayscale(1);
+  opacity: 0.72;
+}
+.space-button[data-active="true"] {
+  position: relative;
+}
+.space-button[data-active="true"]::after {
+  content: "";
+  position: absolute;
+  bottom: -2px;
+  width: 10px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--context);
+}
+.space-button[data-dragging="true"] {
+  background: color-mix(in srgb, var(--context) 25%, transparent);
+  box-shadow: inset 0 0 0 2px var(--context);
+}
+.new-tab-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex: none;
+  height: 32px;
+  padding: 0 9px;
+  border-radius: 8px;
+  color: var(--muted);
+  font-size: 13px;
+  text-align: left;
+}
+.new-tab-row:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+.new-tab-row svg {
+  width: 14px;
+  height: 14px;
+}
+
+.sidebar-handle {
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: 7px;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+  -webkit-app-region: no-drag;
+  border-right: 1px solid var(--stroke);
+}
+.sidebar-handle:is(:hover, :active, :focus-visible) {
+  border-color: var(--accent, #699bf7);
+}
+/* Keep the puzzle button reachable even when the pinned icons outgrow the toolbar. */
+.browser-window .topbar .extensions {
+  flex: 0 10 auto;
+  min-width: 28px;
+  max-width: 30%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+@media (width < 600px) {
+  .browser-window .topbar .extensions,
+  .topbar .downloads-button {
+    display: none;
+  }
+  .topbar .incognito {
+    margin-left: 0;
+    padding: 3px 6px;
+    font-size: 11px;
+  }
+  .topbar .toolbar-start .icon {
+    width: 24px;
+  }
+  .window-controls button.icon {
+    width: 28px;
+  }
+}
+.extension-initial {
+  text-transform: uppercase;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  color: var(--fg);
+  background: light-dark(#d8dee7, #535967);
+  font-size: 11px;
+  font-weight: 600;
+}

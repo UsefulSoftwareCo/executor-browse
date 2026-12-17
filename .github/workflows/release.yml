@@ -1,0 +1,71 @@
+name: Stage native release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            host: aarch64-apple-darwin
+            asset: sq-darwin-arm64
+          - runner: macos-15-intel
+            host: x86_64-apple-darwin
+            asset: sq-darwin-x64
+          - runner: ubuntu-24.04-arm
+            host: aarch64-unknown-linux-gnu
+            asset: sq-linux-arm64
+          - runner: ubuntu-24.04
+            host: x86_64-unknown-linux-gnu
+            asset: sq-linux-x64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check native toolchain
+        run: |
+          rustc -vV | grep -Fx 'host: ${{ matrix.host }}'
+      - run: cargo test --locked --release --bin sq --test install --test p2p_e2e
+      - run: cargo build --locked --release --bin sq
+      - run: python3 tests/pairing.py "$PWD/target/release/sq"
+      - run: cp target/release/sq "${{ matrix.asset }}"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.asset }}
+          path: ${{ matrix.asset }}
+          if-no-files-found: error
+
+  stage:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: python3 tests/release.py
+      - run: python3 tests/publish.py
+      - run: bash tests/bootstrap.sh
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: sq-*
+          merge-multiple: true
+          path: binaries
+      - name: Stage the package version
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+          python3 release/sq/stage.py --input binaries --output dist/sq-release --version "$version"
+          cd "dist/sq-release/$version"
+          sha256sum --check SHA256SUMS
+      - run: python3 tests/release-smoke.py --site dist/sq-release
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-site
+          path: dist/sq-release/
+          if-no-files-found: error

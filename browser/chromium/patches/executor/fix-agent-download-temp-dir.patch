@@ -1,0 +1,170 @@
+diff --git a/chrome/browser/download/chrome_download_manager_delegate.cc b/chrome/browser/download/chrome_download_manager_delegate.cc
+--- a/chrome/browser/download/chrome_download_manager_delegate.cc
++++ b/chrome/browser/download/chrome_download_manager_delegate.cc
+@@ -1369,6 +1369,18 @@ bool ChromeDownloadManagerDelegate::IsPdfAndSupported(
+ }
+ #endif  // BUILDFLAG(IS_ANDROID)
+ 
++base::FilePath ChromeDownloadManagerDelegate::GetTemporaryDownloadDirectory(
++    download::DownloadItem* item) {
++  // Executor Browser: an agent's download (AgentDownloadDir) is created in
++  // the session's download directory, where DetermineDownloadTarget() puts it
++  // afterwards, so it never touches the person's Downloads folder. Until then
++  // it would be a temporary file in the default download directory. If the
++  // session's directory does not exist yet, the file goes to the system
++  // temporary directory instead (BaseFile::Initialize).
++  std::optional<base::FilePath> agent_dir = AgentDownloadDir(item);
++  return agent_dir ? *agent_dir : base::FilePath();
++}
++
+ void ChromeDownloadManagerDelegate::GetSaveDir(
+     content::BrowserContext* browser_context,
+     base::FilePath* website_save_dir,
+diff --git a/chrome/browser/download/chrome_download_manager_delegate.h b/chrome/browser/download/chrome_download_manager_delegate.h
+--- a/chrome/browser/download/chrome_download_manager_delegate.h
++++ b/chrome/browser/download/chrome_download_manager_delegate.h
+@@ -145,6 +145,8 @@ class ChromeDownloadManagerDelegate
+   void GetSaveDir(content::BrowserContext* browser_context,
+                   base::FilePath* website_save_dir,
+                   base::FilePath* download_save_dir) override;
++  base::FilePath GetTemporaryDownloadDirectory(
++      download::DownloadItem* item) override;
+   void ChooseSavePath(content::WebContents* web_contents,
+                       const base::FilePath& suggested_path,
+                       const base::FilePath::StringType& default_extension,
+diff --git a/components/download/internal/common/in_progress_download_manager.cc b/components/download/internal/common/in_progress_download_manager.cc
+--- a/components/download/internal/common/in_progress_download_manager.cc
++++ b/components/download/internal/common/in_progress_download_manager.cc
+@@ -201,6 +201,12 @@ InProgressDownloadManager::Delegate::GetDefaultDownloadDirectory() {
+   return base::FilePath();
+ }
+ 
++base::FilePath
++InProgressDownloadManager::Delegate::GetTemporaryDownloadDirectory(
++    DownloadItem* download) {
++  return GetDefaultDownloadDirectory();
++}
++
+ InProgressDownloadManager::InProgressDownloadManager(
+     Delegate* delegate,
+     const base::FilePath& in_progress_db_dir,
+@@ -575,7 +581,8 @@ void InProgressDownloadManager::StartDownloadWithItem(
+ 
+   base::FilePath default_download_directory;
+   if (delegate_)
+-    default_download_directory = delegate_->GetDefaultDownloadDirectory();
++    default_download_directory =
++        delegate_->GetTemporaryDownloadDirectory(download);
+ 
+   if (info->is_new_download && !should_persist_new_download)
+     non_persistent_download_guids_.insert(download->GetGuid());
+diff --git a/components/download/public/common/in_progress_download_manager.h b/components/download/public/common/in_progress_download_manager.h
+--- a/components/download/public/common/in_progress_download_manager.h
++++ b/components/download/public/common/in_progress_download_manager.h
+@@ -72,6 +72,11 @@ class COMPONENTS_DOWNLOAD_EXPORT InProgressDownloadManager
+     // Gets the default download directory.
+     virtual base::FilePath GetDefaultDownloadDirectory();
+ 
++    // Gets the directory the file of `download` is created in before its
++    // target is determined. Defaults to GetDefaultDownloadDirectory().
++    virtual base::FilePath GetTemporaryDownloadDirectory(
++        DownloadItem* download);
++
+     // Gets the download item for the given |download_create_info|.
+     // TODO(qinmin): remove this method and let InProgressDownloadManager
+     // create the DownloadItem from in-progress cache.
+diff --git a/content/browser/devtools/protocol/devtools_download_manager_delegate.cc b/content/browser/devtools/protocol/devtools_download_manager_delegate.cc
+--- a/content/browser/devtools/protocol/devtools_download_manager_delegate.cc
++++ b/content/browser/devtools/protocol/devtools_download_manager_delegate.cc
+@@ -143,6 +143,15 @@ bool DevToolsDownloadManagerDelegate::ShouldOpenDownload(
+   return true;
+ }
+ 
++base::FilePath DevToolsDownloadManagerDelegate::GetTemporaryDownloadDirectory(
++    download::DownloadItem* item) {
++  if (original_download_delegate_ &&
++      download_behavior_ == DownloadBehavior::DEFAULT) {
++    return original_download_delegate_->GetTemporaryDownloadDirectory(item);
++  }
++  return base::FilePath();
++}
++
+ void DevToolsDownloadManagerDelegate::GetNextId(
+     content::DownloadIdCallback callback) {
+   static uint32_t next_id = download::DownloadItem::kInvalidId + 1;
+diff --git a/content/browser/devtools/protocol/devtools_download_manager_delegate.h b/content/browser/devtools/protocol/devtools_download_manager_delegate.h
+--- a/content/browser/devtools/protocol/devtools_download_manager_delegate.h
++++ b/content/browser/devtools/protocol/devtools_download_manager_delegate.h
+@@ -80,6 +80,8 @@ class CONTENT_EXPORT DevToolsDownloadManagerDelegate
+   bool ShouldOpenDownload(
+       download::DownloadItem* item,
+       content::DownloadOpenDelayedCallback callback) override;
++  base::FilePath GetTemporaryDownloadDirectory(
++      download::DownloadItem* item) override;
+   void GetNextId(content::DownloadIdCallback callback) override;
+   download::DownloadItem* GetDownloadByGuid(const std::string& guid) override;
+   bool SupportsHistoryLoading() override;
+diff --git a/content/browser/download/download_manager_impl.cc b/content/browser/download/download_manager_impl.cc
+--- a/content/browser/download/download_manager_impl.cc
++++ b/content/browser/download/download_manager_impl.cc
+@@ -842,6 +842,18 @@ base::FilePath DownloadManagerImpl::GetDefaultDownloadDirectory() {
+   return default_download_directory;
+ }
+ 
++base::FilePath DownloadManagerImpl::GetTemporaryDownloadDirectory(
++    download::DownloadItem* download) {
++  if (delegate_) {
++    base::FilePath directory =
++        delegate_->GetTemporaryDownloadDirectory(download);
++    if (!directory.empty()) {
++      return directory;
++    }
++  }
++  return GetDefaultDownloadDirectory();
++}
++
+ void DownloadManagerImpl::OnDownloadsInitialized() {
+   in_progress_downloads_ = in_progress_manager_->TakeInProgressDownloads();
+   uint32_t max_id = download::DownloadItem::kInvalidId;
+diff --git a/content/browser/download/download_manager_impl.h b/content/browser/download/download_manager_impl.h
+--- a/content/browser/download/download_manager_impl.h
++++ b/content/browser/download/download_manager_impl.h
+@@ -222,6 +222,8 @@ class CONTENT_EXPORT DownloadManagerImpl
+   void OnDownloadsInitialized() override;
+   bool InterceptDownload(const download::DownloadCreateInfo& info) override;
+   base::FilePath GetDefaultDownloadDirectory() override;
++  base::FilePath GetTemporaryDownloadDirectory(
++      download::DownloadItem* download) override;
+   void StartDownloadItem(
+       std::unique_ptr<download::DownloadCreateInfo> info,
+       download::DownloadUrlParameters::OnStartedCallback on_started,
+diff --git a/content/public/browser/download_manager_delegate.cc b/content/public/browser/download_manager_delegate.cc
+--- a/content/public/browser/download_manager_delegate.cc
++++ b/content/public/browser/download_manager_delegate.cc
+@@ -64,6 +64,11 @@ bool DownloadManagerDelegate::ShouldObfuscateDownload(
+   return false;
+ }
+ 
++base::FilePath DownloadManagerDelegate::GetTemporaryDownloadDirectory(
++    download::DownloadItem* item) {
++  return base::FilePath();
++}
++
+ bool DownloadManagerDelegate::InterceptDownloadIfApplicable(
+     const GURL& url,
+     const std::string& user_agent,
+diff --git a/content/public/browser/download_manager_delegate.h b/content/public/browser/download_manager_delegate.h
+--- a/content/public/browser/download_manager_delegate.h
++++ b/content/public/browser/download_manager_delegate.h
+@@ -162,6 +162,11 @@ class CONTENT_EXPORT DownloadManagerDelegate {
+                           base::FilePath* website_save_dir,
+                           base::FilePath* download_save_dir) {}
+ 
++  // Returns the directory the file of `item` is created in before its target
++  // is determined, or an empty path for the default download directory.
++  virtual base::FilePath GetTemporaryDownloadDirectory(
++      download::DownloadItem* item);
++
+   // Asks the user for the path to save a page. The delegate calls the callback
+   // to give the answer.
+   virtual void ChooseSavePath(

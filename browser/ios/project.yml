@@ -1,0 +1,81 @@
+name: Squishy
+options:
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    LM_SKIP_METADATA_EXTRACTION: YES
+    GENERATE_INFOPLIST_FILE: YES
+    CURRENT_PROJECT_VERSION: "10"
+    MARKETING_VERSION: 0.1.0
+    CODE_SIGN_STYLE: Automatic
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+    SUPPORTS_MACCATALYST: NO
+    ENABLE_DEBUG_DYLIB: NO
+    "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
+targets:
+  Squishy:
+    type: application
+    platform: iOS
+    sources: [App, Core]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.squishy.browser
+        TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_FILE: Info.plist
+        INFOPLIST_KEY_NSCameraUsageDescription: Scan a private Squishy pairing code to link your devices.
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: Connect directly to devices you pair with Squishy.
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+        SWIFT_OBJC_BRIDGING_HEADER: Core/sq_ios.h
+        "SQ_TARGET[sdk=iphonesimulator*]": aarch64-apple-ios-sim
+        "SQ_TARGET[sdk=iphoneos*]": aarch64-apple-ios
+        LIBRARY_SEARCH_PATHS: "$(inherited) $(SRCROOT)/../../target/$(SQ_TARGET)/$(SQ_PROFILE)"
+        OTHER_LDFLAGS: "$(inherited) -lsquishy -lc++ -lz -lresolv -framework Security -framework SystemConfiguration"
+      configs:
+        Debug:
+          SQ_PROFILE: debug
+        Release:
+          SQ_PROFILE: release
+    preBuildScripts:
+      - name: Build embedded sq
+        basedOnDependencyAnalysis: false
+        script: |
+          set -eu
+          export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:$PATH"
+          cd "$SRCROOT/../.."
+          unset SDKROOT
+          export CARGO_TARGET_DIR="$PWD/target"
+          export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-8}"
+          cargo build --locked --lib --target "$SQ_TARGET" $(if [ "$SQ_PROFILE" = release ]; then echo --release; fi)
+  SquishyTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [Tests]
+    dependencies:
+      - target: Squishy
+    settings:
+      TARGETED_DEVICE_FAMILY: "1"
+      PRODUCT_BUNDLE_IDENTIFIER: app.squishy.browser.tests
+  SquishyUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: Squishy
+    settings:
+      TARGETED_DEVICE_FAMILY: "1"
+      PRODUCT_BUNDLE_IDENTIFIER: app.squishy.browser.uitests
+schemes:
+  Squishy:
+    build:
+      targets:
+        Squishy: all
+    test:
+      environmentVariables:
+        SQUISHY_P2P_LOOPBACK: "1"
+      targets: [SquishyTests, SquishyUITests]

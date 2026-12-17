@@ -1,0 +1,169 @@
+# Squishy Unification Contract (v1)
+
+The local protocol connects the Rust companion, Chromium client and Chrome extension. This document describes the v1 design. See the [development guide](development.md) for the current implementation.
+
+## 1. Architecture
+
+**One Rust `sq` daemon, three browser clients, zero private Chromium extension APIs.**
+
+- **Rust `sq` daemon (`squishy`):** Owns encrypted storage, multi-identity vaults, per-site bundle versioning & conflict stashing, item-level bookmarks/history sync, `iroh` P2P transport & selective peer pairing, daemon-side cooperative flush/handoff leases, headless/headed Chromium runner, and unified CLI + MCP (stdio + HTTP).
+- **Client A — Chrome Extension (`squishy/extension`):** Speaks the authenticated local protocol (`/v1/client/ws` + `/v1/*`) to local `sq`. Maps `1 Chrome profile -> 1 vault_id`.
+- **Client B — Squishy Browser Native Client (`browser/chromium/.../malleable_sync` + `SquishyHostController`):** Keeps native Chromium hooks (StoragePartitions/Spaces, native cookies/localStorage/IndexedDB, bidirectional bookmarks/history, 52 Executor silent-agent patches). Spawns/supervises the bundled Rust `sq` sidecar, points `malleable_sync` at `/v1/client/ws`, proxies `browser/shell` `hosting.*` / `agentAccess.*` RPCs to `sq`, and deletes the old embedded Effect-TS hub (`apps/browser` host worker) + LAN/TLS host plumbing (`host_peers`, `peer_tls`, `worker_transport`, `host_database`).
+- **Client C — Squishy for iPhone** embeds the Rust daemon as a static library. Each vault instance gets a persistent WebKit store. See [the iPhone client](../browser/ios/README.md) for its supported collections.
+
+## 2. Multi-Tenant Identity & Isolation Model
+
+- **`vault_id`** is the canonical sync, isolation, and encryption boundary (e.g. `personal`, `work`, or migrated `default`).
+- **Per-vault encryption at rest:**
+  - Local master key stored in `<data_dir>/master.key` (`0600`) or injected via `SQ_MASTER_KEY` / OS Keychain.
+  - Each vault has its own random 256-bit DEK (`AES-256-GCM`), wrapped by the master key in the `vaults` table.
+  - Sensitive SQLite payloads (`sync_ops`, `site_bundles`, `site_conflicts`, `cookies`, `origin_storage`, `origin_opfs`) AND on-disk content blocks (`blocks/<vault_id>/<hash>`) are encrypted with that vault's DEK.
+  - Deleting/forgetting a device or vault scrubs its `sync_ops`, tombstones, conflicts, and block files cleanly.
+- **Selective device/peer scoping:**
+  - `peer_vaults(peer_node_id, vault_id, granted_at, revoked_at)` controls which vaults sync to each paired peer.
+  - Pairing tickets (`sq-pair:...`) carry authorized `vault_ids` (plus encrypted vault DEK transfer over the authenticated `iroh` pairing handshake).
+  - Unselected vaults never leave the originating device.
+- **Browser mappings:**
+  - **Chrome / Arc / Helium:** `1 Chrome profile -> 1 vault_id` (explicit user choice on opt-in).
+  - **Squishy Browser:** Rebindable `contextId (StoragePartition) -> vault_id` mapping table (`context_bindings`), plus versioned `Space -> contextId` metadata (`space_metadata`) synced per profile/vault so Spaces and contexts never drift.
+  - **Squishy Headless:** Isolated profile per vault (`<data_dir>/profiles/<vault_id>`).
+
+## 3. Sync Semantics & Conflict Rules
+
+### A. Per-Site Auth+Storage Bundles (Cookies + localStorage + IndexedDB + OPFS)
+- **Unit of consistency:** `(vault_id, site_key)` where `site_key` is the normalized `eTLD+1` site (e.g. `github.com`). Cookies and origin storage belong to one auth session and **must never be item-merged across divergent devices**.
+- **Versioning:** Monotonic `(epoch: u64, node_id: String)` with `parent_epoch: u64` and `parent_node_id: String`.
+- **Cooperative flush-and-handoff (daemon-owned):**
+  - `sq` tracks the active writer per `(vault_id, site_key)`.
+  - When another connected peer/client activates `(vault_id, site_key)`, `sq` sends `FlushRequest { vaultId, siteKey, requestId }` to the current holder (2s timeout) so it flushes before handoff.
+  - Clients only implement `flush` and `apply-bundle` — never bespoke P2P lease logic.
+- **Offline / partition conflict handling (first-class, never silent hybrid merge):**
+  - Offline devices are **never blocked** from browsing or writing locally; they increment `epoch` locally.
+  - On reconnect, if two devices advanced from the same ancestor (`parent_epoch`, `parent_node_id`) with different `node_id`s:
+    - Deterministic winner: higher `epoch`, tie-broken by lexicographic `node_id`.
+    - The winner is applied whole. If both devices used the same base and their complete normalized bundles match, they adopt the winning stamp without a new conflict. Otherwise the losing bundle is stashed intact in encrypted `site_conflicts` storage and exposed via `/v1/conflicts`, CLI (`sq conflicts`), and UI for one-click restore or dismiss.
+
+### B. Bidirectional Bookmarks & History
+- Scoped per `vault_id`.
+- Item-level HLC + tombstones (`bookmarks_items`, `history_items`, `item_tombstones`) so additions, edits, visits, and deletions merge cleanly offline across Chrome, Squishy Browser, and headless without resurrecting deleted entries.
+- Clients MUST apply echo guards so remote writes are not re-emitted as local mutations.
+
+## 4. Unified Authenticated Local Protocol (`/v1/...`)
+
+- **Transport:** Loopback only (`127.0.0.1` / `::1`, default port `7543`, configurable via `--port` / `SQ_PORT`).
+- **Authentication:** Bearer token required on all `/v1/*` and `/mcp` endpoints (`Authorization: Bearer <token>` or `?token=<token>` on WebSocket upgrade).
+  - Standalone `sq serve` generates `<data_dir>/local.token` (`0600`).
+  - Sidecar mode (`sq serve --sidecar --control-token-file <path>` or `SQ_CONTROL_TOKEN`) uses the token supplied by Squishy Browser.
+  - Extension local pairing: `GET /v1/health` (unauthenticated, returns only `{ ok: true, protocolVersion: 1, authRequired: true }` — zero user data) + user-initiated token copy/paste or native-messaging/file handoff in extension setup.
+
+### Client WebSocket: `GET /v1/client/ws`
+Strictly versioned JSON envelopes with **additive-only** capabilities:
+
+1. **Client → Daemon `Hello`:**
+   ```json
+   {
+     "tag": "Hello",
+     "protocolVersion": 1,
+     "clientId": "native-macbook-1",
+     "clientKind": "native",
+     "deviceName": "Work laptop",
+     "capabilities": ["site-bundles", "flush", "apply-bundle", "bookmarks", "history", "multi-vault", "native-idb", "executor-commands", "space-metadata"],
+     "vaultBindings": [{ "contextId": "default", "vaultId": "personal" }]
+   }
+   ```
+   - **Mandatory core capabilities:** `site-bundles`, `flush`, `apply-bundle`, `bookmarks`, `history`
+   - **Closed additive capabilities:** `multi-vault`, `native-idb`, `opfs`, `opfs-ranges`, `tabs-sync`, `executor-commands`, `tab-commands`, `space-metadata`, `cookie-snapshots`, `session-cookie-preservation`
+
+2. **Daemon → Client `Welcome`:**
+   ```json
+   {
+     "tag": "Welcome",
+     "protocolVersion": 1,
+     "nodeId": "...",
+     "deviceName": "...",
+     "vaults": [{ "vaultId": "personal", "name": "Personal", "color": "#4f46e5", "instanceId": "..." }],
+     "acceptedCapabilities": ["..."]
+   }
+   ```
+
+   An optional `instanceId` in a Hello binding pins it to that local Identity. The value in Welcome and the vault listing stays stable across pairing and changes on deletion and recreation. A stale binding receives `vault_replaced`. Deleting a live binding sends `vault_deleted` and removes just that binding. A client with no remaining bindings disconnects.
+
+3. **Core Sync & Command Messages (tagged JSON):**
+   - `SiteBundlePush` (C→D): `{ tag, vaultId, siteKey, baseEpoch, baseNodeId, cookies, origins, opfsManifests }`
+   - Upload changed files with consecutive binary `PUT /v1/opfs/chunk` requests. Include `vaultId`, `origin`, `path`, `offset`, `total`, `lastModified` and a unique per-upload `device` in the query. Offset zero starts or replaces an upload. A continuation with different metadata or an unexpected offset returns 409. Only a complete receipt supplies the `rootHash` for the bundle's file reference. Send one empty PUT for a zero-byte file.
+   - An origin with streamed files carries a positive `opfsFileCount`, an empty `opfs` array and no `opfsComplete` flag. Require exactly that many distinct paths in `opfsManifests` for that origin. This keeps older readers from treating an empty inline list as an instruction to delete local files. An intentionally empty snapshot still uses `opfsComplete: true`.
+   - With `opfs-ranges`, `GET /v1/opfs/file` accepts `vaultId`, `rootHash`, `offset` and `length` (1 to 1,048,576 bytes per request). Require 206, an exact `Content-Range` and the requested byte count. A range beyond EOF returns 416. The extension streams these ranges to an exclusive writer and keeps encrypted local chunks for rollback until the restore commits.
+   - A client that negotiated `cookie-snapshots` may set `preserveOrigins: true` on `SiteBundlePush` when it cannot read the site's storage. Both `origins` and `opfsManifests` must be empty. The daemon replaces the cookie jar while retaining the current origins and files in the same transaction. Normal version and conflict rules apply.
+   - A client that negotiated `session-cookie-preservation` may send `preserveSessionCookies` on `SiteBundlePush`. This optional array lists only session scopes missing after browser restart, excluding observed removals. Each entry is lowercase hex SHA-256 of the UTF-8 JSON string produced by `JSON.stringify([bareLowercaseDomain, path, name, partition, String(hostOnly)].join("\n"))`. The partition is empty for an unpartitioned cookie or `topLevelSite + ":" + String(Boolean(hasCrossSiteAncestor))`. The daemon carries matching session cookies forward only when the site's current stamp equals `(baseEpoch, baseNodeId)`. Pushed cookies take precedence. The field works with `preserveOrigins`. Omission or an empty list replaces the jar as before. Divergent versions follow normal conflict rules without borrowing session cookies. Clients defer partial snapshots if the daemon lacks this capability.
+   - `SiteBundleApplied` (D→C): `{ tag, vaultId, siteKey, epoch, nodeId, conflictId? }`
+   - `SiteBundleUpdate` (D→C): `{ tag, vaultId, siteKey, epoch, nodeId, cookies, origins, opfsManifests }`
+   - `SiteConflictDetected` (D→C): `{ tag, conflictId, vaultId, siteKey, winnerEpoch, loserEpoch }`
+   - `FlushRequest` (D→C) / `FlushAck` (C→D): `{ tag, requestId, vaultId, siteKey, flushed }`
+   - `BookmarksDelta` (C→D) / `BookmarksSync` (D→C)
+   - `HistoryDelta` (C→D) / `HistorySync` (D→C)
+   - `SpaceMetadataUpdate` (C→D) / `SpaceMetadataSync` (D→C): `{ tag, version, spaces: [{ spaceId, contextId, vaultId, name, icon, color, updatedAt }] }`
+   - `TabsSnapshot` (C→D): `{ tag, vaultId, tabs: [...] }`
+     Each snapshot replaces the previous one for that browser and Identity. Keep the client ID across unlink, restart and relink. `GET /v1/tabs` and `sq tabs --synced` include the browser's connection status with each saved tab.
+     - `live` means a tab-sync client with that ID is attached locally to this Identity.
+     - `offline` means that local client paused, unlinked, closed or switched Identity.
+     - `remote` identifies a snapshot forwarded by a paired computer. The browser on that computer might have closed since then.
+
+     For offline and remote rows, `lastSeenAt` records the last tab snapshot for that Identity. `active` describes the tab at that point. Use `browser_list_tabs` to check current tabs.
+   - `CommandRequest` (D→C) / `CommandResponse` (C→D): `{ tag, requestId, vaultId, contextId?, method, params }` / `{ tag, requestId, ok, result?, error? }`
+
+### Shell & Host Control HTTP API (`/v1/hosting/*`, `/v1/agent-access/*`, `/v1/vaults/*`, `/v1/conflicts/*`)
+Must match `browser/shell-protocol/src/protocol.ts` shapes so `browser/shell` keeps working cleanly:
+- `GET /v1/hosting/status` → `HostingStatus` (`enabled`, `running`, `deviceId`, `localBackendRunning`, `mcpPort`, `crashes`, `transportReady`, `cookieEncryptionAvailable`, `pairingActive`, `pairingCodeId`, `pairingRevision`, `pairedDevices`, `connectedDevices`, plus `nodeId` & `irohOnline`)
+- `POST /v1/hosting/enabled` (`{ enabled }`)
+- `POST /v1/hosting/stop`
+- `POST /v1/hosting/pair` (`{ vaultIds? }`) → `{ host: "iroh", code: "sq-pair:...", pairingCodeId }`
+- `POST /v1/hosting/connect` (`{ host?, code }`) — accepts `sq-pair:...` iroh ticket
+- `POST /v1/hosting/disconnect` (`{ pairingRevision }`)
+- `POST /v1/hosting/restore` (`{ pairingRevision }`)
+- `POST /v1/hosting/revoke` (`{ deviceId, pairingRevision }`)
+- `GET /v1/agent-access/clients?offset=&activeOnly=` → `AgentAccess` (`clients`, `pending`, `total`, `offset`, `hasMore`)
+- `POST /v1/agent-access/requests/:id/approve` / `deny`
+- `POST /v1/agent-access/tokens` (`{ name, vaultIds? }`) → `{ clientId, name, token, createdAt, vaultIds }`
+- `POST /v1/agent-access/clients/:id/revoke`
+- `GET / POST / PATCH / DELETE /v1/vaults` (create/list/rename/bind/delete vaults + `context_bindings`)
+- `GET /v1/conflicts`, `POST /v1/conflicts/:id/restore`, `POST /v1/conflicts/:id/dismiss`
+
+Omitting `vaultIds` when pairing shares all current Identities. An empty list is invalid. A fresh pairing replaces both peers’ prior grants. Connected peers exchange updates and commands only for the Identities both still share. While disconnected, the local grant list remains visible.
+
+Restore and dismiss accept an optional `vaultId` in the query string or JSON body. It must match the conflict’s Identity. Conflicting selectors fail with HTTP 400. A second decision on the same conflict fails with HTTP 409.
+
+## 5. Unified `sq` CLI & MCP Surface
+
+### Scoped Agent Access
+Every agent token in `agent_clients` stores `vault_ids` (default `["*"]` or explicit subset like `["work"]`). All CLI/MCP operations enforce `vault_id` authorization.
+
+Rebinding a context requires access to its current and new Identities. Each MCP tool call checks the active grant, including calls later in the same batch. Deleting an Identity cancels outstanding requests and invitations that name it. Exchanged tokens keep their remaining explicit Identities. A wildcard grant covers future Identities too.
+
+### Canonical MCP Tools (stdio `sq mcp` + Streamable HTTP `/mcp`)
+1. `browser_status` — daemon, P2P, connected clients, vaults
+2. `browser_contexts` (alias `browser_vaults`) — list/manage identities & Space bindings
+3. `browser_devices` (alias `browser_peers`) — list paired/connected devices
+4. `browser_open_tab` — `{ url, vault?, target? }` (`target`: `"auto" | "native" | "extension" | "headless" | <deviceId>`)
+5. `browser_list_tabs` — `{ vault?, target? }`
+6. `browser_close_tab` — `{ tabId, vault?, target? }`
+7. `browser_snapshot` — `{ tabId?, vault?, target? }`
+8. `browser_screenshot` — `{ tabId?, vault?, target? }`
+9. `browser_eval` — `{ expression, tabId?, vault?, target? }`
+10. `browser_action` — `{ action: "click"|"type"|"press"|"navigate"|"scroll", selector?, x?, y?, text?, key?, url?, tabId?, vault?, target? }`
+11. `browser_fetch` — `{ url, method?, headers?, body?, vault?, target? }`
+12. `browser_origins` — `{ vault?, query? }`
+13. `browser_conflicts` — `{ vault?, action?: "list"|"restore"|"dismiss", conflictId? }`
+
+Target `"auto"` routing order: attached live `native` Squishy Browser → attached `extension` (if `tab-commands` supported) → vault's headless Chromium (`<data_dir>/profiles/<vault_id>`).
+
+When a paired device targets a packaged Squishy Browser, tab commands require its native client for the requested Identity. While it reconnects, the caller receives an unavailable error and can retry. Standalone companions keep automatic routing. `browser_fetch` can use the synced cookie jar without opening a tab.
+
+Paired commands return `target: "peer"` and `deviceId`. The `peerTarget` field identifies the route chosen by that device (`native`, `extension` or `headless`). Closing Chrome or pausing the extension can leave a standalone companion connected with only its headless browser available. Tab IDs belong to the browser that issued them. List tabs again when the route changes, or reconnect the original browser to use its tabs.
+
+## 6. Chrome Extension Requirements (Full Sync + Store Readiness)
+
+- **Zero traffic before consent:** Fresh install starts `consented: false`, `paused: true`. Zero HTTP/WS calls, zero cookie/bookmark/history reads until user explicitly opts in, binds a `vault_id` (Identity), and links local `sq`.
+- **Atomic non-destructive restore:** Snapshot existing local `localStorage`/IDB/OPFS before replacing; on any error/quota/lock/cancellation, restore the original snapshot, report failure in popup, never emit false success.
+- **Real pause:** Closes WS immediately, cancels all pending/staged hydrations, disarms all DNR rules, blocks both directions across browser restarts.
+- **Bidirectional bookmarks & history** with echo guards.
+- **Store metadata:** Manifest description `<= 132` chars, bundled 128×128 icon, no hardcoded developer hostnames.

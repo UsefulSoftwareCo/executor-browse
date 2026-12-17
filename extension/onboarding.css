@@ -1,0 +1,495 @@
+body {
+  min-height: 100vh;
+  padding: clamp(20px, 4vh, 72px) 24px 24px;
+  background: radial-gradient(ellipse 56% 440px at 50% 0, #9674fe20, transparent), var(--page);
+  font-size: 14px;
+}
+main {
+  max-width: 604px;
+  margin: auto;
+}
+h1,
+nav,
+nav a,
+.next,
+.heading {
+  display: flex;
+  align-items: center;
+}
+h1 {
+  justify-content: center;
+  gap: 8px;
+  font-size: 26px;
+  letter-spacing: -0.85px;
+}
+.mochi {
+  width: 82px;
+  margin-left: -12px;
+}
+a {
+  color: var(--act);
+  text-decoration: none;
+  font-weight: 550;
+  font-size: 13px;
+}
+.guide a:hover {
+  text-decoration: underline;
+}
+nav {
+  margin: 20px 0 28px;
+  gap: 12px;
+}
+nav a {
+  gap: 8px;
+  color: var(--dim);
+  white-space: nowrap;
+}
+nav a:not(:last-child) {
+  flex: 1;
+}
+nav a:not(:last-child)::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--line);
+  margin-left: 4px;
+}
+nav span {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  background: var(--chip);
+  border-radius: 50%;
+  font-size: 12px;
+  font-weight: 650;
+}
+nav :is(a:hover, [aria-current]) {
+  color: var(--fg);
+}
+nav [aria-current] span {
+  color: var(--btnink);
+  background: var(--act);
+  box-shadow: 0 0 0 4px #9e79fd24;
+}
+/* Completed steps swap their number for a green check. */
+nav .done span {
+  font-size: 0;
+  color: var(--btnink);
+  background: var(--green);
+  box-shadow: none;
+}
+nav .done span::before {
+  content: "✓";
+  font-size: 13px;
+  font-weight: 700;
+}
+nav .done[aria-current] span {
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--green) 22%, transparent);
+}
+.guide {
+  padding: 28px;
+  border: 1px solid var(--line);
+  background: var(--base);
+  border-radius: 20px;
+  box-shadow: 0 12px 36px #100d1910;
+}
+h2 {
+  font-size: 20px;
+  font-weight: 650;
+  letter-spacing: -0.55px;
+}
+p {
+  margin-top: 6px;
+  color: var(--sub);
+  line-height: 1.52;
+  overflow-wrap: anywhere;
+}
+code {
+  color: var(--act);
+}
+.methods {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  background: var(--page);
+  padding: 4px;
+  border-radius: 12px;
+  margin-bottom: 22px;
+}
+.methods button {
+  color: var(--sub);
+  min-height: 38px;
+  font-weight: 580;
+  font-size: 13px;
+  border-radius: 9px;
+}
+.methods button:hover {
+  color: var(--fg);
+}
+.methods [aria-pressed="true"] {
+  background: var(--base);
+  color: var(--act);
+  box-shadow: 0 1px 5px #0002, inset 0 0 0 1px var(--line);
+}
+/* Overlap alternatives so text changes keep their intrinsic height at any width. */
+.variants {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+.variants > * {
+  grid-area: 1 / 1;
+}
+.variants > [aria-hidden="true"] {
+  visibility: hidden;
+}
+pre,
+textarea {
+  font:
+    13px/1.53 ui-monospace,
+    "SFMono-Regular",
+    Consolas,
+    monospace;
+  background: var(--page);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 14px;
+  color: var(--fg);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+pre {
+  border: 0;
+  padding: 0;
+}
+#prompt {
+  font: inherit;
+}
+#step1 .copyRow {
+  border: 1px solid var(--line);
+}
+#step1 .copyRow .variants {
+  align-items: center;
+}
+#terminalSetup p {
+  font-size: 13px;
+}
+.next {
+  margin-top: 24px;
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+  flex-wrap: wrap;
+  gap: 14px;
+  justify-content: space-between;
+}
+#checkInstall {
+  min-width: 164px;
+}
+#checkInstall.connected,
+#checkInstall.connected:hover {
+  color: var(--btnink);
+  background: var(--green);
+  opacity: 1;
+}
+#setupForm {
+  margin-top: 24px;
+  gap: 14px;
+}
+#choices label {
+  min-height: 34px;
+  padding-inline: 15px;
+  font-size: 13px;
+}
+#tokenField summary,
+#checkCompanion {
+  font-size: 13px;
+}
+.consentActions {
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+}
+#privacy {
+  margin-top: 16px;
+}
+#overview {
+  display: grid;
+  gap: 14px;
+  grid-template-columns: minmax(0, 1fr);
+}
+#consent[hidden] ~ .setupFeedback {
+  display: none;
+}
+#declineText {
+  margin-top: 10px;
+}
+#step3 .guide {
+  padding: 22px 24px;
+}
+#step3 p {
+  font-size: 13px;
+}
+.heading {
+  justify-content: space-between;
+  gap: 10px;
+}
+#add {
+  background: var(--base);
+  min-height: 54px;
+  border-radius: 14px;
+  color: var(--act);
+}
+#add:hover:not(:disabled) {
+  background: var(--picked);
+}
+#add img {
+  width: 92px;
+}
+#back {
+  margin-bottom: 12px;
+  color: var(--act);
+  font-size: 13px;
+  font-weight: 550;
+}
+#addTitle {
+  margin-bottom: 10px;
+}
+#activeIdentity {
+  color: var(--picked-ink);
+  background: var(--picked);
+  border: 1px solid var(--picked-line);
+  padding: 3px 12px;
+  border-radius: 99px;
+  font-size: 12px;
+  font-weight: 600;
+  max-width: 60%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+#connectionStatus.online {
+  color: var(--green);
+}
+#linkBrowser,
+#linked a {
+  display: inline-block;
+  margin-top: 14px;
+}
+.task {
+  background: linear-gradient(115deg, #9266ff14, transparent), var(--base);
+}
+#deviceList {
+  list-style: none;
+  margin: 14px 0 -8px;
+  padding: 0;
+  border-top: 1px solid var(--line);
+  max-height: 252px;
+  overflow: auto;
+}
+#deviceList li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 56px;
+  padding: 9px 0;
+}
+#deviceList li + li {
+  border-top: 1px solid var(--line);
+}
+#deviceList .empty {
+  color: var(--sub);
+}
+.device {
+  flex: 1;
+  min-width: 0;
+}
+.device strong,
+.device small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.device strong {
+  font-weight: 580;
+}
+.device small {
+  color: var(--sub);
+  font-size: 12.5px;
+}
+.presence {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  font-size: 12px;
+  font-weight: 580;
+  color: var(--green);
+}
+.presence::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.presence.offline {
+  color: var(--sub);
+}
+#deviceList .remove {
+  flex: none;
+  width: auto;
+  min-width: 70px;
+  margin: 0;
+  padding: 6px;
+  border-radius: 7px;
+  font-size: 12.5px;
+  font-weight: 520;
+  color: var(--sub);
+  background: none;
+}
+#deviceList .remove:hover:not(:disabled),
+#deviceList .remove.confirm {
+  color: var(--danger);
+  background: #ff6b5c14;
+}
+.pairActions {
+  grid-template-columns: 1fr 1fr;
+}
+.join {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  margin-top: 14px;
+  color: var(--sub);
+}
+.joinRow {
+  display: flex;
+  gap: 8px;
+}
+#connect {
+  min-width: 88px;
+}
+#notice,
+#pairStatus,
+#setupStatus,
+#installStatus {
+  margin-top: 10px;
+  color: var(--green);
+}
+:is(#setupStatus, #installStatus, #pairStatus).error {
+  color: var(--danger);
+  scroll-margin-block: 12px;
+}
+textarea {
+  display: block;
+  width: 100%;
+  resize: vertical;
+  margin-top: 8px;
+}
+#step3 textarea {
+  height: 40px;
+  padding: 8px;
+  white-space: pre;
+}
+@media (max-width: 560px) {
+  body {
+    padding: 16px 12px;
+    font-size: 13px;
+  }
+  h1 {
+    font-size: 22px;
+  }
+  .guide,
+  #step3 .guide {
+    padding: 16px;
+  }
+  nav {
+    gap: 4px;
+    justify-content: space-around;
+  }
+  nav a {
+    flex-direction: column;
+    font-size: 11px;
+  }
+  nav a:not(:last-child) {
+    flex: none;
+  }
+  nav a:not(:last-child)::after,
+  .methods .icon {
+    display: none;
+  }
+  .methods button {
+    font-size: 12px;
+  }
+  pre {
+    font-size: 11.5px;
+  }
+  #deviceList li {
+    gap: 5px;
+  }
+  .pairActions {
+    grid-template-columns: 1fr;
+  }
+}
+/* A docked sidebar can leave less than 300px for the setup tab. */
+@media (max-width: 300px) {
+  body {
+    padding-inline: 8px;
+  }
+  .guide,
+  #step3 .guide {
+    padding: 10px;
+  }
+  h1 {
+    font-size: 18px;
+  }
+  .mochi {
+    width: 48px;
+    margin-left: 0;
+  }
+  nav {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    align-items: start;
+  }
+  nav a {
+    white-space: normal;
+    text-align: center;
+  }
+  .joinRow {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .copyRow {
+    flex-wrap: wrap;
+    padding: 8px;
+  }
+  .copy {
+    margin-left: auto;
+  }
+  #checkInstall {
+    width: 100%;
+    min-width: 0;
+  }
+  #checkCompanion {
+    position: static;
+    margin-bottom: 6px;
+  }
+  #command,
+  #checkDetail {
+    overflow-wrap: anywhere;
+  }
+  .consentActions {
+    grid-template-columns: 1fr;
+  }
+  .heading,
+  #deviceList li {
+    flex-wrap: wrap;
+    justify-content: space-between;
+  }
+  .device {
+    flex-basis: 100%;
+  }
+  #activeIdentity {
+    max-width: 100%;
+  }
+}

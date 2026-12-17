@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""Build the portable Squishy Browser Windows x64 archive."""
+
+import argparse
+import re
+import struct
+import tempfile
+from pathlib import Path
+from zipfile import ZIP_DEFLATED, ZipFile
+
+from runtime_assets import checked, runtime_files
+
+ROOT = Path(__file__).resolve().parents[3]
+REQUIRED = (
+    "chrome.exe",
+    "chrome.dll",
+    "chrome_elf.dll",
+    "icudtl.dat",
+    "resources.pak",
+    "chrome_100_percent.pak",
+    "chrome_200_percent.pak",
+    "libEGL.dll",
+    "libGLESv2.dll",
+    "locales/en-US.pak",
+    "vk_swiftshader.dll",
+    "vk_swiftshader_icd.json",
+    "vulkan-1.dll",
+    "d3dcompiler_47.dll",
+)
+OPTIONAL = (
+    "chrome_wer.dll",
+    "chrome_child.dll",
+    "chrome_renderer.dll",
+    "eventlog_provider.dll",
+    "dxcompiler.dll",
+    "dxil.dll",
+    "notification_helper.exe",
+    "chrome_proxy.exe",
+    "chrome_pwa_launcher.exe",
+    "chrome.exe.manifest",
+    "chrome.dll.manifest",
+    "chrome.VisualElementsManifest.xml",
+    "Logo.png",
+    "SmallLogo.png",
+    "libLiteRtWebGpuAccelerator.dll",
+    "optimization_guide_internal.dll",
+    "msvcp140_atomic_wait.dll",
+    "vcruntime140.dll",
+    "vcruntime140_1.dll",
+    "msvcp140.dll",
+)
+
+
+def check_machine(path):
+    with path.open("rb") as f:
+        if f.read(2) == b"MZ":
+            f.seek(60)
+            offset = f.read(4)
+            if len(offset) == 4:
+                f.seek(struct.unpack("<I", offset)[0])
+                if f.read(6) == b"PE\0\0\x64\x86":
+                    return
+    raise ValueError(f"Expected x64 Windows image at {path}")
+
+
+def package(build, output, root=ROOT):
+    checked(build, True)
+    source = build.parents[1]
+    args = checked(build / "args.gn").read_text(encoding="utf-8")
+    for setting, expected in (
+        ("target_os", '"win"'),
+        ("target_cpu", '"x64"'),
+        ("is_component_build", "false"),
+        ("is_debug", "false"),
+    ):
+        values = re.findall(rf"^\s*{setting}\s*=\s*([^#\s]+)", args, re.MULTILINE)
+        if values != [expected]:
+            raise ValueError(f"Expected {setting} = {expected} in args.gn")
+    chromium = root / "browser/chromium"
+    series = checked(chromium / "series").read_text().splitlines()
+    if checked(source / ".malleable.stamp").read_text().splitlines() != series:
+        raise ValueError("Chromium patch series does not match this checkout")
+    locales = checked(build / "locales", True)
+    images = {path.name.lower(): path for path in build.iterdir()}
+    flags = checked(build / "gen/tools/v8_context_snapshot/buildflags.h").read_text()
+    snapshot = re.search(
+        r"^#define BUILDFLAG_INTERNAL_USE_V8_CONTEXT_SNAPSHOT\(\) \(([01])\)$",
+        flags,
+        re.MULTILINE,
+    )
+    if not snapshot:
+        raise ValueError("Cannot determine the V8 startup snapshot")
+    name = "v8_context_snapshot.bin" if snapshot[1] == "1" else "snapshot_blob.bin"
+    # chrome.exe declares this side-by-side assembly to locate chrome_elf.dll.
+    version = checked(chromium / "chromium_version.txt").read_text().strip()
+    if not re.fullmatch(r"[0-9]+(?:\.[0-9]+){3}", version):
+        raise ValueError("Invalid Chromium version")
+    manifest = f"{version}.manifest"
+    files = {name: checked(build / name), manifest: checked(build / manifest)}
+    for name in REQUIRED + OPTIONAL:
+        path = images.get(name.lower(), build / name)
+        if name in REQUIRED or path.exists():
+            files[name] = checked(path)
+    for name, path in files.items():
+        if path.suffix.lower() in (".exe", ".dll"):
+            check_machine(path)
+    for path in locales.iterdir():
+        if re.fullmatch(
+            r"[a-z]{2,3}(?:-[A-Z]{2}|-419)?(?:_(?:FEMININE|MASCULINE|NEUTER))?\.pak",
+            path.name,
+        ):
+            files[f"locales/{path.name}"] = checked(path)
+    for asset, path in runtime_files(root).items():
+        files[f"resources/{asset}"] = path
+    credits = checked(build / "gen/components/resources/about_credits.html")
+    if b'<div class="license">' not in credits.read_bytes():
+        raise ValueError("Build Chromium with generate_about_credits=true")
+    files.update(
+        {
+            "THIRD_PARTY_NOTICES.html": credits,
+            "START-HERE.txt": checked(chromium / "windows-start.txt"),
+            "LICENSE.chromium": checked(source / "LICENSE"),
+            "LICENSE": checked(chromium / "LICENSE"),
+            "NOTICE": checked(root / "release/browser/licenses/NOTICE"),
+            "LICENSE.ungoogled-chromium": checked(
+                root / "release/browser/licenses/LICENSE.ungoogled-chromium"
+            ),
+        }
+    )
+    if len({name.casefold() for name in files}) != len(files):
+        raise ValueError("Case-insensitive filename collision")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output.parent) as temp:
+        archive = Path(temp) / "squishy.zip"
+        with ZipFile(archive, "w", compression=ZIP_DEFLATED) as bundle:
+            for name, path in sorted(files.items()):
+                bundle.write(path, f"Squishy Browser/{name}")
+        archive.replace(output)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("build", type=Path)
+    parser.add_argument("output", type=Path)
+    options = parser.parse_args()
+    package(options.build.absolute(), options.output.absolute())

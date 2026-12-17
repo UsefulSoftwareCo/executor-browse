@@ -1,0 +1,242 @@
+# Copyright 2026 The Malleable Authors
+# Use of this source code is governed by the MIT license in the LICENSE file.
+
+import tempfile
+import unittest
+from pathlib import Path
+from zipfile import ZipFile
+
+from package_windows import REQUIRED, package
+from runtime_assets import stage
+
+
+class WindowsPackageTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.build = self.root / "src/out/Win"
+        self.archive = self.root / "Squishy Browser.zip"
+        self.flags = self.build / "gen/tools/v8_context_snapshot/buildflags.h"
+        self.write(
+            self.flags, b"#define BUILDFLAG_INTERNAL_USE_V8_CONTEXT_SNAPSHOT() (1)\n"
+        )
+        self.write(self.build / "v8_context_snapshot.bin")
+        self.write(self.root / "browser/chromium/chromium_version.txt", b"156.0.1.2\n")
+        self.write(self.build / "156.0.1.2.manifest")
+        for name in REQUIRED:
+            content = b"fixture"
+            if name.endswith((".dll", ".exe")):
+                content = b"MZ" + bytes(58) + b"\x40\0\0\0PE\0\0\x64\x86"
+            self.write(self.build / name, content)
+        self.write(
+            self.build / "args.gn",
+            b'target_cpu="x64"\ntarget_os="win"\nis_component_build=false\nis_debug=false\n',
+        )
+        self.write(
+            self.build / "gen/components/resources/about_credits.html",
+            b'<div class="license">',
+        )
+        for path in (
+            "src/.malleable.stamp",
+            "src/LICENSE",
+            "browser/chromium/series",
+            "browser/chromium/windows-start.txt",
+            "browser/chromium/LICENSE",
+            "release/browser/licenses/NOTICE",
+            "release/browser/licenses/LICENSE.ungoogled-chromium",
+            "browser/shell/dist/assets/ui.css",
+            "browser/shell/dist/assets/reload-worker-hash.js",
+            "browser/shell/dist/mark.svg",
+            "browser/shell/dist/licenses.md",
+        ):
+            self.write(self.root / path)
+        self.shell = self.root / "browser/shell/dist"
+        self.write(
+            self.shell / "index.html",
+            b'<link rel="icon" href="./mark.svg"><script type="module" src="./assets/ui.js"></script>'
+            b'<link rel="stylesheet" href="./assets/ui.css">',
+        )
+        self.write(
+            self.shell / "assets/ui.js",
+            b'new URL("reload-worker-hash.js", import.meta.url)',
+        )
+
+    def write(self, path, content=b"fixture"):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+
+    def test_only_runtime_files(self):
+        for name in (
+            "node.exe",
+            "squishy_host_unittests.exe",
+            "control.sock",
+            "device.json",
+            "locales/test.key",
+        ):
+            self.write(self.build / name)
+        self.write(self.shell / "device.json")
+        self.write(self.shell / "assets/stale.js")
+        self.write(self.shell / "assets/ui.js.map")
+        package(self.build, self.archive, self.root)
+        with ZipFile(self.archive) as archive:
+            names = set(archive.namelist())
+            self.assertIsNone(archive.testzip())
+        self.assertEqual(
+            names,
+            {
+                "Squishy Browser/" + name
+                for name in (
+                    *REQUIRED,
+                    "156.0.1.2.manifest",
+                    "v8_context_snapshot.bin",
+                    "resources/shell/index.html",
+                    "resources/shell/assets/ui.js",
+                    "resources/shell/assets/reload-worker-hash.js",
+                    "resources/shell/assets/ui.css",
+                    "resources/shell/mark.svg",
+                    "resources/shell/licenses.md",
+                    "LICENSE",
+                    "LICENSE.chromium",
+                    "LICENSE.ungoogled-chromium",
+                    "NOTICE",
+                    "START-HERE.txt",
+                    "THIRD_PARTY_NOTICES.html",
+                )
+            },
+        )
+
+    def test_posix_staging_matches_windows_and_keeps_unrelated_files_out(self):
+        vendor = self.shell / "assets/vendor-split.js"
+        entry = self.shell / "assets/ui.js"
+        self.write(vendor, entry.read_bytes())
+        self.write(entry, b'import "./vendor-split.js";')
+        index = self.shell / "index.html"
+        self.write(
+            index,
+            index.read_bytes()
+            + b'<link rel="modulepreload" crossorigin href="./assets/vendor-split.js">',
+        )
+        self.write(self.shell / "assets/previous.js")
+        resources = self.root / "Squishy Browser.app/Contents/Resources"
+        stage(self.root, resources)
+        staged = {
+            path.relative_to(resources).as_posix(): path.read_bytes()
+            for path in resources.rglob("*")
+            if path.is_file()
+        }
+        self.assertNotIn("shell/assets/previous.js", staged)
+        self.assertEqual(staged["shell/assets/vendor-split.js"], vendor.read_bytes())
+        self.assertIn("shell/assets/reload-worker-hash.js", staged)
+        package(self.build, self.archive, self.root)
+        prefix = "Squishy Browser/resources/"
+        with ZipFile(self.archive) as archive:
+            self.assertEqual(
+                staged,
+                {
+                    name[len(prefix):]: archive.read(name)
+                    for name in archive.namelist()
+                    if name.startswith(prefix + "shell/")
+                },
+            )
+        with self.assertRaisesRegex(ValueError, "already contains"):
+            stage(self.root, resources)
+
+    def test_requires_a_local_preload_and_a_separate_module_entry(self):
+        resources = self.root / "stage"
+        index = self.shell / "index.html"
+        original = index.read_bytes()
+        preload = b'<link rel="modulepreload" href="./assets/missing.js">'
+        for html, error in (
+            (original + preload, FileNotFoundError),
+            (original + b'<link rel="modulepreload">', ValueError),
+            (original + preload.replace(b"./assets", b".."), ValueError),
+            (original + preload.replace(b"./assets", b"https://example.org"), ValueError),
+            (preload + b'<link rel="stylesheet" href="./assets/ui.css">', ValueError),
+        ):
+            with self.subTest(html=html):
+                self.write(index, html)
+                with self.assertRaises(error):
+                    package(self.build, self.archive, self.root)
+                with self.assertRaises(error):
+                    stage(self.root, resources)
+                self.assertFalse(resources.exists())
+                self.assertFalse(self.archive.exists())
+
+    def test_requires_versioned_assembly_manifest(self):
+        (self.build / "156.0.1.2.manifest").rename(self.build / "155.0.1.2.manifest")
+        with self.assertRaises(FileNotFoundError):
+            package(self.build, self.archive, self.root)
+        self.assertFalse(self.archive.exists())
+
+    def test_cross_build_selects_only_the_compiled_snapshot(self):
+        self.write(
+            self.flags, b"#define BUILDFLAG_INTERNAL_USE_V8_CONTEXT_SNAPSHOT() (0)\n"
+        )
+        with self.assertRaises(FileNotFoundError):
+            package(self.build, self.archive, self.root)
+        self.write(self.build / "snapshot_blob.bin")
+        package(self.build, self.archive, self.root)
+        with ZipFile(self.archive) as archive:
+            self.assertIn("Squishy Browser/snapshot_blob.bin", archive.namelist())
+            self.assertNotIn(
+                "Squishy Browser/v8_context_snapshot.bin", archive.namelist()
+            )
+
+    def test_rejects_wrong_cpu_and_incomplete_bundle(self):
+        image = self.build / "chrome.exe"
+        valid = image.read_bytes()
+        image.write_bytes(valid[:-2] + b"\x64\xaa")
+        with self.assertRaisesRegex(ValueError, "x64"):
+            package(self.build, self.archive, self.root)
+        image.write_bytes(valid)
+        (self.shell / "licenses.md").unlink()
+        with self.assertRaises(FileNotFoundError):
+            package(self.build, self.archive, self.root)
+        self.assertFalse(self.archive.exists())
+
+    def test_rejects_linked_assets(self):
+        (self.root / "browser/shell/dist/linked").symlink_to(self.root / "src/LICENSE")
+        with self.assertRaisesRegex(ValueError, "link"):
+            package(self.build, self.archive, self.root)
+
+    def test_requires_all_referenced_assets(self):
+        resources = self.root / "stage"
+        for name in (
+            "assets/ui.js",
+            "assets/ui.css",
+            "assets/reload-worker-hash.js",
+            "mark.svg",
+        ):
+            with self.subTest(name=name):
+                path = self.shell / name
+                data = path.read_bytes()
+                path.unlink()
+                with self.assertRaises(FileNotFoundError):
+                    package(self.build, self.archive, self.root)
+                with self.assertRaises(FileNotFoundError):
+                    stage(self.root, resources)
+                self.assertFalse(resources.exists())
+                self.assertFalse(self.archive.exists())
+                self.write(path, b"")
+                with self.assertRaisesRegex(ValueError, "Empty"):
+                    stage(self.root, resources)
+                self.write(path, data)
+
+    def test_rejects_wrong_entry_point(self):
+        index = self.shell / "index.html"
+        original = index.read_bytes()
+        for html in (
+            b"<html></html>",
+            original.replace(b"./assets/ui.js", b"../private.js"),
+            original.replace(b"./assets/ui.js", b"https://example.com/ui.js"),
+        ):
+            with self.subTest(html=html):
+                self.write(index, html)
+                with self.assertRaises(ValueError):
+                    package(self.build, self.archive, self.root)
+                self.assertFalse(self.archive.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

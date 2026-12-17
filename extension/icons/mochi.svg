@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 165 125">
+  <defs>
+    <radialGradient id="pip-gel" cx=".25" cy=".09" r=".91">
+      <stop stop-color="#f0e4ff" />
+      <stop offset=".27" stop-color="#d3baff" />
+      <stop offset=".56" stop-color="#b58bff" />
+      <stop offset=".76" stop-color="#a377fa" />
+      <stop offset="1" stop-color="#8559d0" />
+    </radialGradient>
+    <radialGradient id="pip-rim" cx=".5" cy=".49" r=".61" gradientTransform="translate(.06 0) scale(.88 1.185)">
+      <stop offset=".71" stop-color="#fff4ff" stop-opacity="0" />
+      <stop offset=".8" stop-color="#ffeaff" stop-opacity=".19" />
+      <stop offset=".88" stop-color="#f8dfff" stop-opacity=".39" />
+      <stop offset="1" stop-color="#ffe5ff" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="pip-paw" cx=".5" cy=".5" r=".5">
+      <stop stop-color="#dfcaff" />
+      <stop offset=".48" stop-color="#c099ff" stop-opacity=".69" />
+      <stop offset=".82" stop-color="#a174fa" stop-opacity=".3" />
+      <stop offset="1" stop-color="#8350c8" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="pip-toe">
+      <stop stop-color="#ffaddf" stop-opacity=".94" />
+      <stop offset="1" stop-color="#ffceeb" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="pip-bounce" x2="0" y2="1">
+      <stop offset=".79" stop-color="#703fc2" stop-opacity="0" />
+      <stop offset=".89" stop-color="#672eaf" stop-opacity=".13" />
+      <stop offset=".955" stop-color="#ff9dd1" stop-opacity=".44" />
+      <stop offset="1" stop-color="#ffd3ff" stop-opacity=".8" />
+    </linearGradient>
+    <radialGradient id="pip-light">
+      <stop stop-color="#fffbff" stop-opacity=".85" />
+      <stop offset="1" stop-color="#f3e3ff" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="pip-blush">
+      <stop stop-color="#ff758e" />
+      <stop offset=".43" stop-color="#ff7a95" stop-opacity=".7" />
+      <stop offset="1" stop-color="#fc89bb" stop-opacity="0" />
+    </radialGradient>
+    <path id="pip-outline" d="M24 6.6C13.1 6.6 4.35 14.25 4.35 23.65C4.35 29.2 1 29.8 1 33.8C1 37.75 5.25 40.3 10.9 39.45C14.8 45.1 21.25 40.85 24 40.85S33.2 45.1 37.1 39.45C42.75 40.3 47 37.75 47 33.8C47 29.8 43.65 29.2 43.65 23.65C43.65 14.25 34.9 6.6 24 6.6Z" />
+    <clipPath id="pip-clip">
+      <use href="#pip-outline" />
+    </clipPath>
+    <g id="face" transform="translate(17.7 -2.3) scale(2.7)" fill="#291519" stroke="none">
+      <g style="display: var(--sleep, none)">
+        <path d="M14.8 26q1.8 2 3.6 0m11.2 0q1.8 2 3.6 0" fill="none" stroke="#291519" stroke-width="1.3" stroke-linecap="round" />
+        <ellipse cx="24" cy="29.5" rx="1.35" ry="1.15" />
+      </g>
+      <g id="pip-face" fill="#291519" stroke="none" style="display: var(--awake, inline)">
+        <ellipse cx="16.6" cy="26.2" rx="1.8" ry="2.35" transform="rotate(-6 16.6 26)" />
+        <ellipse cx="31.4" cy="26.2" rx="1.8" ry="2.35" transform="rotate(6 31.4 26)" />
+        <circle cx="16.15" cy="25.3" r=".45" fill="white" />
+        <circle cx="31.85" cy="25.3" r=".45" fill="white" />
+        <g id="pip-smile" style="display: var(--smile, inline)">
+          <path d="M21.2 28.1H26.8A2.8 2.87 0 0 1 21.2 28.1Z" />
+          <path d="M22.27 30.36Q24 29.04 25.73 30.36A2.8 2.87 0 0 1 22.27 30.36Z" fill="#ff6f78" />
+        </g>
+        <path style="display: var(--frown, none)" d="M21.9 30.3Q24 27.2 26.1 30.3" fill="none" stroke="#291519" stroke-width="1.3" stroke-linecap="round" />
+      </g>
+    </g>
+  </defs>
+  <g stroke="none" transform="translate(17.7 -2.3) scale(2.7)">
+    <use href="#pip-outline" fill="url(#pip-gel)" stroke="#a476ee" stroke-opacity=".58" stroke-width=".3" />
+    <g clip-path="url(#pip-clip)">
+      <use href="#pip-outline" fill="url(#pip-rim)" />
+      <g fill="url(#pip-paw)">
+        <ellipse cx="3" cy="31.7" rx="7.7" ry="7.7" opacity=".78" />
+        <ellipse cx="46" cy="30.5" rx="7.7" ry="7.7" opacity=".72" />
+        <ellipse cx="14.2" cy="34.5" rx="10.5" ry="7.2" />
+        <ellipse cx="30.7" cy="35" rx="10.5" ry="7.2" opacity=".76" />
+      </g>
+      <g fill="url(#pip-toe)" opacity=".86">
+        <ellipse cx="7" cy="40.3" rx="7.5" ry="4.7" />
+        <ellipse cx="41" cy="40.3" rx="7.5" ry="4.7" />
+      </g>
+      <use href="#pip-outline" fill="url(#pip-bounce)" />
+      <g fill="url(#pip-light)">
+        <ellipse cx="10.4" cy="37.2" rx="1.3" ry="4" transform="rotate(-12 10.4 37.2)" opacity=".48" />
+        <ellipse cx="37.6" cy="37.2" rx="1.3" ry="4" transform="rotate(12 37.6 37.2)" opacity=".48" />
+        <ellipse cx="13" cy="14" rx="6.5" ry="3.8" transform="rotate(-34 13 14)" />
+        <ellipse cx="41" cy="18" rx="2.8" ry="6" transform="rotate(-19 41 18)" />
+      </g>
+      <g fill="#fffaff">
+        <ellipse cx="13" cy="14.1" rx="2.85" ry=".83" transform="rotate(-33 13 14.1)" />
+        <ellipse cx="10" cy="16.6" rx=".78" ry=".48" transform="rotate(-27 10 16.6)" opacity=".85" />
+        <ellipse cx="42.25" cy="20.7" rx=".34" ry="2.1" opacity=".66" />
+        <path d="M29.5 10.2q0 1 .8 1.1-.8.15-.8 1.1-.1-1-.8-1.1.7-.1.8-1.1M14.1 34.6q.1 1.1 1 1.2-.9.1-1 1.2-.1-1.1-1-1.2.9-.1 1-1.2M35 34.6q.1 1 .9 1.1-.8.1-.9 1.1-.1-1-.9-1.1.8-.1.9-1.1" opacity=".87" />
+        <path d="M3.8 32.5h.01M6 35.7h.01M8.4 30.4h.01M9.5 25h.01M5.5 24h.01M12 23h.01M23 10h.01M33 39h.01M39 28h.01M37.8 17.5h.01M43.5 32h.01M7 22h.01M9 27h.01M15.4 15.5h.01M19 11h.01M32 12.8h.01M38.6 20.7h.01M40 24.7h.01M39.7 31.2h.01M42 35h.01M16.2 39.6h.01M27.8 39.6h.01M21 37.7h.01" stroke="#fffaff" stroke-width=".52" stroke-linecap="round" opacity=".63" />
+      </g>
+    </g>
+    <g fill="url(#pip-blush)">
+      <ellipse cx="13.55" cy="29" rx="4.4" ry="2.5" transform="rotate(9 13.55 29)" />
+      <ellipse cx="34.45" cy="29" rx="4.4" ry="2.5" transform="rotate(-9 34.45 29)" />
+    </g>
+  </g>
+</svg>

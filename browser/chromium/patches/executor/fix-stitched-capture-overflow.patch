@@ -1,0 +1,57 @@
+diff --git a/chrome/browser/ui/views/executor/widget_capture.cc b/chrome/browser/ui/views/executor/widget_capture.cc
+--- a/chrome/browser/ui/views/executor/widget_capture.cc
++++ b/chrome/browser/ui/views/executor/widget_capture.cc
+@@ -189,8 +189,17 @@ void Compose(CaptureTarget target,
+   const double scale =
+       static_cast<double>(base_bitmap.width()) / base.bounds.width();
+ 
++  // The canvas holds every member: menus and bubbles can extend past the
++  // window (for example a long menu below its bottom edge).
++  gfx::Rect canvas_bounds = base.bounds;
++  for (const CaptureTarget::Member& member : target.members) {
++    canvas_bounds.Union(member.bounds);
++  }
++
+   SkBitmap stitched;
+-  stitched.allocN32Pixels(base_bitmap.width(), base_bitmap.height());
++  stitched.allocN32Pixels(
++      static_cast<int>(std::lround(canvas_bounds.width() * scale)),
++      static_cast<int>(std::lround(canvas_bounds.height() * scale)));
+   stitched.eraseColor(SK_ColorTRANSPARENT);
+   {
+     SkCanvas canvas(stitched);
+@@ -204,16 +213,18 @@ void Compose(CaptureTarget target,
+       // Back to front, source-over with premultiplied alpha.
+       canvas.drawImage(
+           bitmap.asImage(),
+-          static_cast<SkScalar>((member.bounds.x() - base.bounds.x()) * scale),
+-          static_cast<SkScalar>((member.bounds.y() - base.bounds.y()) * scale));
++          static_cast<SkScalar>((member.bounds.x() - canvas_bounds.x()) *
++                                scale),
++          static_cast<SkScalar>((member.bounds.y() - canvas_bounds.y()) *
++                                scale));
+       result.composed.push_back(member.ref);
+     }
+   }
+ 
+   // Crop to the requested area (a view) and resample to DIP if asked.
+   gfx::Rect area = target.bounds;
+-  area.Offset(-base.bounds.x(), -base.bounds.y());
+-  area.Intersect(gfx::Rect(base.bounds.size()));
++  area.Offset(-canvas_bounds.x(), -canvas_bounds.y());
++  area.Intersect(gfx::Rect(canvas_bounds.size()));
+   if (area.IsEmpty()) {
+     result.error = "The requested area is outside its widget";
+     std::move(done).Run(std::move(result));
+@@ -286,7 +297,11 @@ base::expected<CaptureTarget, std::string> TargetForWindow(
+     }
+     AddMember(target, widget);
+   }
++  // The window and whatever of its menus and bubbles extends past it.
+   target.bounds = group->root->GetWindowBoundsInScreen();
++  for (const CaptureTarget::Member& member : target.members) {
++    target.bounds.Union(member.bounds);
++  }
+ 
+   for (const NativeMenu& menu : GetOpenNativeMenus()) {
+     // A virtual context menu is not on screen, so the pixels miss nothing.

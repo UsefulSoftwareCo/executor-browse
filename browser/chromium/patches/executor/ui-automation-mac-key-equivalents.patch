@@ -1,0 +1,111 @@
+diff --git a/chrome/browser/ui/views/executor/BUILD.gn b/chrome/browser/ui/views/executor/BUILD.gn
+--- a/chrome/browser/ui/views/executor/BUILD.gn
++++ b/chrome/browser/ui/views/executor/BUILD.gn
+@@ -63,6 +63,7 @@ source_set("executor") {
+     "//base",
+     "//chrome/app:command_ids",
+     "//chrome/browser:browser_process",
++    "//chrome/browser:global_keyboard_shortcuts_mac",
+ 
+     # The generated protocol/executor.h (Executor::Backend, Frontend,
+     # Dispatcher and types). Its visibility must include this directory.
+diff --git a/chrome/browser/ui/views/executor/ui_input_injector.mm b/chrome/browser/ui/views/executor/ui_input_injector.mm
+--- a/chrome/browser/ui/views/executor/ui_input_injector.mm
++++ b/chrome/browser/ui/views/executor/ui_input_injector.mm
+@@ -4,6 +4,8 @@
+ 
+ #include "chrome/browser/ui/views/executor/ui_input_injector.h"
+ 
++#import <AppKit/AppKit.h>
++
+ #include <algorithm>
+ #include <cmath>
+ #include <tuple>
+@@ -17,8 +19,10 @@
+ #include "base/strings/string_number_conversions.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "base/time/time.h"
++#include "chrome/browser/global_keyboard_shortcuts_mac.h"
+ #include "chrome/browser/ui/browser_commands.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/views/executor/command_names.h"
+ #include "chrome/browser/ui/views/executor/key_parser.h"
+ #include "chrome/browser/ui/views/executor/native_menu_tracker_mac.h"
+ #include "chrome/browser/ui/views/executor/view_tree.h"
+@@ -29,6 +33,7 @@
+ #include "ui/base/mojom/ui_base_types.mojom-shared.h"
+ #include "ui/events/event.h"
+ #include "ui/events/event_constants.h"
++#include "ui/events/keycodes/keyboard_code_conversion_mac.h"
+ #include "ui/events/types/event_type.h"
+ #include "ui/gfx/geometry/point.h"
+ #include "ui/gfx/geometry/point_f.h"
+@@ -335,6 +340,54 @@ bool IsWebViewFocused(views::Widget* widget) {
+   return focused && TargetIdForViewOrAncestor(focused).has_value();
+ }
+ 
++// Browser shortcuts on macOS are main-menu key equivalents, plus a few that
++// are not in the menu (such as Ctrl+Tab). AppKit resolves them in
++// performKeyEquivalent: before keyDown: reaches views, so resolve an injected
++// chord the same way: build the NSEvent AppKit would deliver (it is never
++// posted) and look its command up as CommandDispatcher does.
++int MainMenuCommandForChord(const KeyChord& chord) {
++  if (!(chord.flags & (ui::EF_COMMAND_DOWN | ui::EF_CONTROL_DOWN))) {
++    return NO_COMMAND;
++  }
++  NSEventModifierFlags modifiers = 0;
++  if (chord.flags & ui::EF_COMMAND_DOWN) {
++    modifiers |= NSEventModifierFlagCommand;
++  }
++  if (chord.flags & ui::EF_SHIFT_DOWN) {
++    modifiers |= NSEventModifierFlagShift;
++  }
++  if (chord.flags & ui::EF_ALT_DOWN) {
++    modifiers |= NSEventModifierFlagOption;
++  }
++  if (chord.flags & ui::EF_CONTROL_DOWN) {
++    modifiers |= NSEventModifierFlagControl;
++  }
++  unichar shifted = 0;
++  unichar unshifted = 0;
++  const int mac_key_code = ui::MacKeyCodeForWindowsKeyCode(
++      chord.key_code, modifiers, &shifted, &unshifted);
++  if (mac_key_code < 0) {
++    return NO_COMMAND;
++  }
++  const unichar character =
++      (chord.flags & ui::EF_SHIFT_DOWN) ? shifted : unshifted;
++  NSString* characters =
++      character ? [NSString stringWithCharacters:&character length:1] : @"";
++  NSEvent* event =
++      [NSEvent keyEventWithType:NSEventTypeKeyDown
++                       location:NSZeroPoint
++                  modifierFlags:modifiers
++                      timestamp:0
++                   windowNumber:0
++                        context:nil
++                     characters:characters
++    charactersIgnoringModifiers:characters
++                      isARepeat:NO
++                        keyCode:static_cast<unsigned short>(mac_key_code)];
++  CommandForKeyEventResult result = CommandForKeyEvent(event);
++  return result.found() ? result.chrome_command : NO_COMMAND;
++}
++
+ KeyOutcome PressChord(const WidgetGroup& group, const std::string& key) {
+   KeyOutcome outcome;
+   outcome.key = key;
+@@ -374,6 +427,13 @@ KeyOutcome PressChord(const WidgetGroup& group, const std::string& key) {
+              menu && menu->OnWillDispatchKeyEvent(&press) ==
+                          ui::POST_DISPATCH_NONE) {
+     outcome.handled_by = "menu";
++  } else if (const int command = MainMenuCommandForChord(*chord);
++             command != NO_COMMAND &&
++             ExecuteWidgetCommand(group.root, command)) {
++    outcome.handled_by = "keyEquivalent";
++    const std::optional<std::string_view> name = CommandNameForId(command);
++    outcome.hint = base::StrCat(
++        {"ran ", name ? std::string(*name) : base::NumberToString(command)});
+   } else if (ui::InputMethod* input_method =
+                  weak ? weak->GetInputMethod() : nullptr) {
+     std::ignore = input_method->DispatchKeyEvent(&press);

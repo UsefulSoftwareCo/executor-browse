@@ -1,0 +1,96 @@
+diff --git a/chrome/browser/download/BUILD.gn b/chrome/browser/download/BUILD.gn
+--- a/chrome/browser/download/BUILD.gn
++++ b/chrome/browser/download/BUILD.gn
+@@ -188,6 +188,7 @@ source_set("impl") {
+   deps = [
+     ":status_text_builder_utils",
+     "//chrome/browser:browser_process",
++    "//chrome/browser/executor:agent_registry",
+     "//chrome/browser:primitives",
+     "//chrome/browser/actor",
+     "//chrome/browser/content_settings",
+diff --git a/chrome/browser/download/chrome_download_manager_delegate.cc b/chrome/browser/download/chrome_download_manager_delegate.cc
+--- a/chrome/browser/download/chrome_download_manager_delegate.cc
++++ b/chrome/browser/download/chrome_download_manager_delegate.cc
+@@ -34,6 +34,7 @@
+ #include "build/build_config.h"
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/download/download_core_service.h"
++#include "chrome/browser/executor/agent_registry.h"
+ #include "chrome/browser/download/download_core_service_factory.h"
+ #include "chrome/browser/download/download_crx_util.h"
+ #include "chrome/browser/download/download_dialog_types.h"
+@@ -851,6 +852,35 @@ void ChromeDownloadManagerDelegate::ReturnNextId(
+ bool ChromeDownloadManagerDelegate::DetermineDownloadTarget(
+     DownloadItem* download,
+     download::DownloadTargetCallback* callback) {
++  // Executor Browser: a download started by an agent session's tab goes to
++  // the session's download directory as <dir>/<guid>, with no prompt even
++  // when "ask where to save" is on. This is what DevTools ALLOW_AND_NAME does
++  // (content/browser/devtools/protocol/devtools_download_manager_delegate.cc)
++  // and the path Playwright's download.path() expects, but per tab instead of
++  // per profile, so the person's own downloads are never redirected.
++  if (std::optional<base::FilePath> agent_dir =
++          executor::AgentRegistry::Get().DownloadDirFor(
++              content::DownloadItemUtils::GetWebContents(download))) {
++    const base::FilePath target = agent_dir->AppendASCII(download->GetGuid());
++    download::DownloadTargetInfo target_info;
++    target_info.target_path = target;
++    target_info.intermediate_path =
++        target.AddExtension(FILE_PATH_LITERAL(".crdownload"));
++    target_info.display_name = target.BaseName();
++    target_info.danger_type =
++        download::DOWNLOAD_DANGER_TYPE_MAYBE_DANGEROUS_CONTENT;
++    executor::AgentRegistry::Get().NoteAgentDownload(download->GetGuid());
++    // The agent server normally creates the directory; make sure it exists
++    // before the download file is created in it.
++    base::ThreadPool::PostTaskAndReply(
++        FROM_HERE,
++        {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
++         base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN},
++        base::BindOnce(base::IgnoreResult(&base::CreateDirectory), *agent_dir),
++        base::BindOnce(std::move(*callback), std::move(target_info)));
++    return true;
++  }
++
+   if (download->GetTargetFilePath().empty() &&
+       download->GetMimeType() == pdf::kPDFMimeType &&
+       !download->HasUserGesture()) {
+diff --git a/chrome/browser/download/download_item_model.cc b/chrome/browser/download/download_item_model.cc
+--- a/chrome/browser/download/download_item_model.cc
++++ b/chrome/browser/download/download_item_model.cc
+@@ -26,6 +26,7 @@
+ #include "chrome/browser/download/download_commands.h"
+ #include "chrome/browser/download/download_core_service.h"
+ #include "chrome/browser/download/download_core_service_factory.h"
++#include "chrome/browser/executor/agent_registry.h"
+ #include "chrome/browser/download/download_crx_util.h"
+ #include "chrome/browser/download/download_history.h"
+ #include "chrome/browser/download/download_item_warning_data.h"
+@@ -1005,6 +1006,13 @@ void DownloadItemModel::SetShouldShowInUi(bool should_show) {
+ }
+ 
+ bool DownloadItemModel::ShouldShowInBubble() const {
++  // Executor Browser: agent sessions' downloads go to their own directories
++  // and must not pop the download bubble in the person's window. They are
++  // still listed on chrome://downloads.
++  if (executor::AgentRegistry::Get().IsAgentDownload(download_->GetGuid())) {
++    return false;
++  }
++
+   // Downloads blocked by local policies should be notified, otherwise users
+   // won't get any feedback that the download has failed.
+   bool should_notify =
+diff --git a/chrome/browser/ui/views/executor/executor_handler.cc b/chrome/browser/ui/views/executor/executor_handler.cc
+--- a/chrome/browser/ui/views/executor/executor_handler.cc
++++ b/chrome/browser/ui/views/executor/executor_handler.cc
+@@ -49,7 +49,8 @@ using Backend = protocol::Executor::Backend;
+ constexpr char kProtocolVersion[] = "1.3";
+ // Feature groups this build implements; the agent server probes them to
+ // detect partial builds.
+-constexpr const char* kFeatures[] = {"ui", "tabs", "profiles", "sessions"};
++constexpr const char* kFeatures[] = {"ui",       "tabs",     "profiles",
++                                     "sessions", "downloads"};
+ 
+ // A menu the agent opened takes no mouse capture and no key monitor, so the
+ // person cannot dismiss it with Escape or a click elsewhere in the window. It

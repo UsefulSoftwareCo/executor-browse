@@ -1,0 +1,45 @@
+diff --git a/chrome/browser/ui/views/executor/ui_input_injector.mm b/chrome/browser/ui/views/executor/ui_input_injector.mm
+--- a/chrome/browser/ui/views/executor/ui_input_injector.mm
++++ b/chrome/browser/ui/views/executor/ui_input_injector.mm
+@@ -388,13 +388,6 @@ views::MenuController* MenuControllerFor(const WidgetGroup& group) {
+   return nullptr;
+ }
+ 
+-bool IsWebViewFocused(views::Widget* widget) {
+-  views::FocusManager* focus_manager = widget->GetFocusManager();
+-  views::View* focused =
+-      focus_manager ? focus_manager->GetFocusedView() : nullptr;
+-  return focused && TargetIdForViewOrAncestor(focused).has_value();
+-}
+-
+ // The browser command of the first item in `menu` (or its submenus) whose key
+ // equivalent `event` fires, whether or not the item is currently enabled.
+ // Mirrors MenuCommandForKeyEvent in global_keyboard_shortcuts_mac.mm.
+@@ -617,10 +610,23 @@ KeyOutcome PressChord(const WidgetGroup& group, const std::string& key) {
+   }
+ 
+   if (outcome.handled_by == "none" && weak) {
+-    outcome.hint = IsWebViewFocused(weak.get())
+-                       ? "The page has focus; use page.keyboard for page keys"
+-                       : "No browser shortcut or focused view handled the "
+-                         "key; try runCommand";
++    views::FocusManager* weak_focus_manager = weak->GetFocusManager();
++    views::View* focused =
++        weak_focus_manager ? weak_focus_manager->GetFocusedView() : nullptr;
++    const std::optional<std::string> focused_target =
++        focused ? TargetIdForViewOrAncestor(focused) : std::nullopt;
++    if (focused_target && weak.get() != group.root.get()) {
++      // A page inside browser UI (print preview, an extension popup):
++      // injected keys do not reach web content, page keys do.
++      outcome.hint = base::StrCat(
++          {"A page inside this browser UI has focus; attachBrowserTab('",
++           *focused_target, "') and use page.keyboard on it"});
++    } else {
++      outcome.hint = focused_target
++                         ? "The page has focus; use page.keyboard for page keys"
++                         : "No browser shortcut or focused view handled the "
++                           "key; try runCommand";
++    }
+   }
+ 
+   if (weak && weak->GetInputMethod() && outcome.handled_by != "menu") {

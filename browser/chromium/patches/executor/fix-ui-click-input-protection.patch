@@ -1,0 +1,258 @@
+diff --git a/chrome/browser/devtools/executor_protocol.pdl b/chrome/browser/devtools/executor_protocol.pdl
+--- a/chrome/browser/devtools/executor_protocol.pdl
++++ b/chrome/browser/devtools/executor_protocol.pdl
+@@ -66,6 +66,13 @@ experimental domain Executor
+       # (ids as in agentMenuClosed).
+       optional integer openedMenu
+       optional integer closedMenu
++      # A dialog's or bubble's button dropped the click as too soon after the
++      # dialog appeared or after the previous click: Chromium's input
++      # protection, the system double-click interval.
++      optional boolean ignoredAsTooSoon
++      # click only: its first click was ignored as too soon, and this is the
++      # same click made again this many milliseconds later.
++      optional integer retriedAfterMs
+ 
+   # ======================= M1: windows and UI tree =======================
+   type Window extends object
+diff --git a/chrome/browser/ui/views/executor/executor_handler.cc b/chrome/browser/ui/views/executor/executor_handler.cc
+--- a/chrome/browser/ui/views/executor/executor_handler.cc
++++ b/chrome/browser/ui/views/executor/executor_handler.cc
+@@ -16,6 +16,8 @@
+ #include "base/strings/strcat.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "base/task/sequenced_task_runner.h"
++#include "base/task/single_thread_task_runner.h"
++#include "base/time/time.h"
+ #include "base/types/expected.h"
+ #include "chrome/app/chrome_command_ids.h"
+ #include "chrome/browser/executor/agent_server_info.h"
+@@ -46,6 +48,7 @@
+ #include "ui/base/accelerators/accelerator.h"
+ #include "ui/views/agent_input_scope.h"
+ #include "ui/views/controls/menu/menu_controller.h"
++#include "ui/views/metrics.h"
+ #include "ui/views/widget/widget.h"
+ 
+ namespace executor {
+@@ -161,6 +164,12 @@ std::unique_ptr<protocol::Executor::HitResult> ToProtocol(
+   if (hit.nested_loop) {
+     result->SetNestedLoop(true);
+   }
++  if (hit.ignored_as_too_soon) {
++    result->SetIgnoredAsTooSoon(true);
++  }
++  if (hit.retried_after_ms) {
++    result->SetRetriedAfterMs(*hit.retried_after_ms);
++  }
+   if (menus.opened) {
+     result->SetOpenedMenu(*menus.opened);
+   }
+@@ -184,6 +193,51 @@ void SendHit(std::unique_ptr<Callback> callback,
+   callback->sendSuccess(ToProtocol(hit->result, hit->menus));
+ }
+ 
++// Runs an agent's click. One that a dialog's input protection ignored as too
++// soon (HitResult::ignored_as_too_soon) is made once more when the protection
++// is over: the double-click interval after the ignored click, which restarted
++// it. A person who clicked too soon would click again; the agent asked for
++// the click and saw the dialog it clicks in. `earlier` is what the first
++// attempt did to agent menus (its outside-click closes run before the button
++// sees the click).
++void RunClick(ClickRequest request,
++              std::optional<AgentMenuChange> earlier,
++              std::unique_ptr<Backend::ClickCallback> callback) {
++  const bool retry = !earlier.has_value();
++  RunAgentUiActionWithReply<WithAgentMenuChange<HitResult>>(
++      TrackingAgentMenus(base::BindOnce(&InjectClick, request)),
++      base::BindOnce(
++          [](ClickRequest request, std::optional<AgentMenuChange> earlier,
++             bool retry, std::unique_ptr<Backend::ClickCallback> callback,
++             std::optional<WithAgentMenuChange<HitResult>> hit) {
++            if (retry && hit && hit->result.ignored_as_too_soon) {
++              const base::TimeDelta wait =
++                  views::GetDoubleClickInterval() + base::Milliseconds(100);
++              base::SingleThreadTaskRunner::GetCurrentDefault()
++                  ->PostDelayedTask(
++                      FROM_HERE,
++                      base::BindOnce(&RunClick, std::move(request),
++                                     std::make_optional(hit->menus),
++                                     std::move(callback)),
++                      wait);
++              return;
++            }
++            if (hit && earlier) {
++              hit->result.retried_after_ms = static_cast<int>(
++                  (views::GetDoubleClickInterval() + base::Milliseconds(100))
++                      .InMilliseconds());
++              if (!hit->menus.opened) {
++                hit->menus.opened = earlier->opened;
++              }
++              if (!hit->menus.closed) {
++                hit->menus.closed = earlier->closed;
++              }
++            }
++            SendHit(std::move(callback), std::move(hit));
++          },
++          request, std::move(earlier), retry, std::move(callback)));
++}
++
+ void SendKeys(
+     std::unique_ptr<Backend::PressKeysCallback> callback,
+     std::optional<WithAgentMenuChange<
+@@ -537,9 +591,7 @@ void ExecutorHandler::Click(std::optional<std::string> ref,
+     callback->sendFailure(Response::InvalidParams(request.error()));
+     return;
+   }
+-  RunAgentUiActionWithReply<WithAgentMenuChange<HitResult>>(
+-      TrackingAgentMenus(base::BindOnce(&InjectClick, std::move(*request))),
+-      base::BindOnce(&SendHit<ClickCallback>, std::move(callback)));
++  RunClick(std::move(*request), /*earlier=*/std::nullopt, std::move(callback));
+ }
+ 
+ void ExecutorHandler::PressKeys(
+diff --git a/chrome/browser/ui/views/executor/ui_input_injector.h b/chrome/browser/ui/views/executor/ui_input_injector.h
+--- a/chrome/browser/ui/views/executor/ui_input_injector.h
++++ b/chrome/browser/ui/views/executor/ui_input_injector.h
+@@ -59,6 +59,13 @@ struct HitResult {
+   std::optional<std::string> message;
+   // The action had not returned when the reply was sent.
+   bool nested_loop = false;
++  // A dialog's or bubble's button dropped the click as too soon after the
++  // dialog showed or after the previous click
++  // (views::InputEventActivationProtector).
++  bool ignored_as_too_soon = false;
++  // Click: the first click was ignored as too soon, and this is the result of
++  // the same click made again this many milliseconds later.
++  std::optional<int> retried_after_ms;
+ };
+ 
+ enum class MouseButton { kNone, kLeft, kMiddle, kRight };
+diff --git a/chrome/browser/ui/views/executor/ui_input_injector.mm b/chrome/browser/ui/views/executor/ui_input_injector.mm
+--- a/chrome/browser/ui/views/executor/ui_input_injector.mm
++++ b/chrome/browser/ui/views/executor/ui_input_injector.mm
+@@ -54,6 +54,7 @@
+ #include "ui/views/controls/native/native_view_host.h"
+ #include "ui/views/controls/webview/webview.h"
+ #include "ui/views/focus/focus_manager.h"
++#include "ui/views/input_event_activation_protector.h"
+ #include "ui/views/view.h"
+ #include "ui/views/view_utils.h"
+ #include "ui/views/widget/widget.h"
+@@ -397,6 +398,23 @@ HitResult ClickAt(const Target& target, const ClickRequest& request) {
+   const int button = ButtonFlag(request.button);
+   const int flags = button | request.flags;
+ 
++  // A dialog's or bubble's buttons drop a click that comes within the system
++  // double-click interval of the dialog showing or of the previous click
++  // (views::InputEventActivationProtector), as a person's too-quick click
++  // would be. Say so rather than report a click that did nothing.
++  views::InputEventActivationProtector::TakeRejectedAgentEvent();
++  auto sent = [&ref] {
++    HitResult hit = Hit(HitKind::kView, true, ref);
++    if (views::InputEventActivationProtector::TakeRejectedAgentEvent()) {
++      hit.ignored_as_too_soon = true;
++      hit.message =
++          "The button ignored the click as too soon after its dialog "
++          "appeared or after the previous click (Chromium's input "
++          "protection, the system double-click interval)";
++    }
++    return hit;
++  };
++
+   if (request.hover) {
+     // A move must carry no button bits, or it becomes a drag
+     // (ui/events/event.cc).
+@@ -404,7 +422,7 @@ HitResult ClickAt(const Target& target, const ClickRequest& request) {
+                         NextEventTime(), request.flags, 0);
+     weak->OnMouseEvent(&move);
+     if (!weak) {
+-      return Hit(HitKind::kView, true, ref);
++      return sent();
+     }
+   }
+   for (int n = 1; n <= request.click_count; ++n) {
+@@ -415,17 +433,17 @@ HitResult ClickAt(const Target& target, const ClickRequest& request) {
+     press.SetClickCount(n);
+     weak->OnMouseEvent(&press);
+     if (!weak) {
+-      return Hit(HitKind::kView, true, ref);
++      return sent();
+     }
+     ui::MouseEvent release(ui::EventType::kMouseReleased, point, point,
+                            NextEventTime(), flags, button);
+     release.SetClickCount(n);
+     weak->OnMouseEvent(&release);
+     if (!weak) {
+-      return Hit(HitKind::kView, true, ref);
++      return sent();
+     }
+   }
+-  return Hit(HitKind::kView, true, ref);
++  return sent();
+ }
+ 
+ // The widget keyboard input goes to: the frontmost member with a focused
+diff --git a/ui/views/input_event_activation_protector.cc b/ui/views/input_event_activation_protector.cc
+--- a/ui/views/input_event_activation_protector.cc
++++ b/ui/views/input_event_activation_protector.cc
+@@ -10,6 +10,7 @@
+ #include "base/functional/bind.h"
+ #include "base/types/pass_key.h"
+ #include "ui/events/event.h"
++#include "ui/views/agent_input_scope.h"
+ #include "ui/views/input_protection/default_input_protection_policy.h"
+ #include "ui/views/input_protection/input_protection_policy.h"
+ #include "ui/views/input_protection/widget_stationarity_monitor.h"
+@@ -18,6 +19,13 @@
+ 
+ namespace views {
+ 
++namespace {
++
++// See TakeRejectedAgentEvent().
++bool g_rejected_agent_event = false;
++
++}  // namespace
++
+ InputEventActivationProtector::InputEventActivationProtector()
+     : cooldown_interval_(GetDoubleClickInterval()),
+       // `base::Unretained` is safe because `this` owns the subscription.
+@@ -89,6 +97,9 @@ bool InputEventActivationProtector::IsPossiblyUnintendedInteraction(
+   // Forward to policies to run their actual blocking checks.
+   for (const auto& policy : policies_) {
+     if (policy->IsPossiblyUnintendedInteraction(event, target_view, *this)) {
++      if (ScopedAgentInput::IsActive()) {
++        g_rejected_agent_event = true;
++      }
+       return true;
+     }
+   }
+@@ -96,6 +107,11 @@ bool InputEventActivationProtector::IsPossiblyUnintendedInteraction(
+   return false;
+ }
+ 
++// static
++bool InputEventActivationProtector::TakeRejectedAgentEvent() {
++  return std::exchange(g_rejected_agent_event, false);
++}
++
+ void InputEventActivationProtector::AddPolicy(
+     std::unique_ptr<InputProtectionPolicy> policy) {
+   policies_.push_back(std::move(policy));
+diff --git a/ui/views/input_event_activation_protector.h b/ui/views/input_event_activation_protector.h
+--- a/ui/views/input_event_activation_protector.h
++++ b/ui/views/input_event_activation_protector.h
+@@ -82,6 +82,12 @@ class VIEWS_EXPORT InputEventActivationProtector {
+   // Resets the state for click tracking.
+   void ResetForTesting();
+ 
++  // Executor Browser: whether a protector rejected an event while
++  // views::ScopedAgentInput was active since the last call; the call resets
++  // it. Agent input reports such a click (a dialog's button clicked too soon
++  // after the dialog showed) instead of claiming it worked. UI thread only.
++  static bool TakeRejectedAgentEvent();
++
+   // Returns the cooldown interval used to prevent unintended interactions.
+   // This serves as a baseline value so individual policies do not need to
+   // define their own.

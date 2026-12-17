@@ -1,0 +1,703 @@
+diff --git a/chrome/browser/executor/BUILD.gn b/chrome/browser/executor/BUILD.gn
+--- a/chrome/browser/executor/BUILD.gn
++++ b/chrome/browser/executor/BUILD.gn
+@@ -35,3 +35,14 @@ source_set("agent_registry") {
+   ]
+   deps = [ "//content/public/browser" ]
+ }
++
++# Web-page context menus kept open with nothing drawn while their page is off
++# screen (native-surfaces.patch). Registered by //chrome/browser/ui/cocoa and
++# read by //chrome/browser/ui/views/executor. Leaf: //base only.
++source_set("virtual_menus") {
++  sources = [
++    "virtual_context_menu.cc",
++    "virtual_context_menu.h",
++  ]
++  deps = [ "//base" ]
++}
+diff --git a/chrome/browser/executor/virtual_context_menu.cc b/chrome/browser/executor/virtual_context_menu.cc
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/executor/virtual_context_menu.cc
+@@ -0,0 +1,68 @@
++// Copyright 2026 The Executor Browser Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/executor/virtual_context_menu.h"
++
++#include <map>
++
++#include "base/check.h"
++#include "base/check_op.h"
++#include "base/no_destructor.h"
++
++namespace executor {
++
++namespace {
++
++int g_next_serial = 1;
++
++std::map<int, raw_ptr<VirtualContextMenu>>& Menus() {
++  static base::NoDestructor<std::map<int, raw_ptr<VirtualContextMenu>>> menus;
++  return *menus;
++}
++
++}  // namespace
++
++int AllocateNativeMenuSerial() {
++  return g_next_serial++;
++}
++
++int RegisterVirtualContextMenu(VirtualContextMenu* menu) {
++  CHECK(menu);
++  for (const auto& [serial, open] : Menus()) {
++    CHECK_NE(open.get(), menu);
++  }
++  const int serial = AllocateNativeMenuSerial();
++  Menus().emplace(serial, menu);
++  return serial;
++}
++
++void UnregisterVirtualContextMenu(VirtualContextMenu* menu) {
++  std::erase_if(Menus(),
++                [menu](const auto& pair) { return pair.second.get() == menu; });
++}
++
++std::vector<VirtualContextMenuEntry> GetVirtualContextMenus() {
++  std::vector<VirtualContextMenuEntry> result;
++  for (const auto& [serial, menu] : Menus()) {
++    result.push_back({serial, menu});
++  }
++  return result;
++}
++
++VirtualContextMenu* FindVirtualContextMenu(int serial) {
++  auto it = Menus().find(serial);
++  return it == Menus().end() ? nullptr : it->second.get();
++}
++
++void CloseVirtualContextMenus() {
++  // Copy first: Close() unregisters, and closing one menu can run code that
++  // opens or closes another.
++  for (const VirtualContextMenuEntry& entry : GetVirtualContextMenus()) {
++    if (VirtualContextMenu* menu = FindVirtualContextMenu(entry.serial)) {
++      menu->Close();
++    }
++  }
++}
++
++}  // namespace executor
+diff --git a/chrome/browser/executor/virtual_context_menu.h b/chrome/browser/executor/virtual_context_menu.h
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/executor/virtual_context_menu.h
+@@ -0,0 +1,84 @@
++// Copyright 2026 The Executor Browser Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_EXECUTOR_VIRTUAL_CONTEXT_MENU_H_
++#define CHROME_BROWSER_EXECUTOR_VIRTUAL_CONTEXT_MENU_H_
++
++#include <stddef.h>
++
++#include <vector>
++
++#include "base/memory/raw_ptr.h"
++
++namespace content {
++class WebContents;
++}
++
++namespace ui {
++class MenuModel;
++}
++
++// Virtual context menus: a web-page context menu requested while its page is
++// not on screen (a background tab, or the active tab of a minimized or hidden
++// window). On Mac such a menu used to be dropped. It now stays open with
++// nothing drawn, so an automation agent can read and run it through the
++// `Executor` domain (getViewTree's nativeSurfaces, click on an "m<serial>.<i>"
++// ref, cancelMenus) while the person sees nothing.
++//
++// The menu code in //chrome/browser/ui/cocoa registers them here, and the
++// engine in //chrome/browser/ui/views/executor reads them; this leaf keeps the
++// two apart. UI thread only.
++namespace executor {
++
++class VirtualContextMenu {
++ public:
++  // The root model. Valid while the menu is registered.
++  virtual ui::MenuModel* GetModel() = 0;
++
++  // The page the menu was opened for.
++  virtual content::WebContents* GetWebContents() = 0;
++
++  // Runs the item at `index` of `model`, which is GetModel() or a submenu
++  // reached from it through GetSubmenuModelAt(), then closes the menu the way
++  // a selection in an NSMenu does. The caller has checked that the item is
++  // visible, enabled and not a separator. Running the item may destroy this
++  // menu.
++  virtual void ActivateItem(ui::MenuModel* model, size_t index) = 0;
++
++  // Closes the menu without running an item. Unregisters it.
++  virtual void Close() = 0;
++
++ protected:
++  virtual ~VirtualContextMenu() = default;
++};
++
++struct VirtualContextMenuEntry {
++  // Serial in the "m<serial>" ref space shared with open NSMenus.
++  int serial = 0;
++  raw_ptr<VirtualContextMenu> menu = nullptr;
++};
++
++// Allocates the next "m<serial>" serial. Open NSMenus and virtual menus share
++// one counter, so a serial never names two menus in one browser lifetime.
++int AllocateNativeMenuSerial();
++
++// Registers an open virtual menu and returns its serial. `menu` must call
++// UnregisterVirtualContextMenu() before it is destroyed.
++int RegisterVirtualContextMenu(VirtualContextMenu* menu);
++
++// Idempotent.
++void UnregisterVirtualContextMenu(VirtualContextMenu* menu);
++
++// Open virtual menus, oldest first.
++std::vector<VirtualContextMenuEntry> GetVirtualContextMenus();
++
++// The open virtual menu with `serial`, or nullptr.
++VirtualContextMenu* FindVirtualContextMenu(int serial);
++
++// Closes every open virtual menu.
++void CloseVirtualContextMenus();
++
++}  // namespace executor
++
++#endif  // CHROME_BROWSER_EXECUTOR_VIRTUAL_CONTEXT_MENU_H_
+diff --git a/chrome/browser/ui/cocoa/BUILD.gn b/chrome/browser/ui/cocoa/BUILD.gn
+--- a/chrome/browser/ui/cocoa/BUILD.gn
++++ b/chrome/browser/ui/cocoa/BUILD.gn
+@@ -135,6 +135,7 @@ source_set("cocoa") {
+     "//chrome/browser/apps/platform_apps",
+     "//chrome/browser/bookmarks",
+     "//chrome/browser/devtools",
++    "//chrome/browser/executor:virtual_menus",
+     "//chrome/browser/favicon",
+     "//chrome/browser/feedback:feedback_impl",
+     "//chrome/browser/headless",
+diff --git a/chrome/browser/ui/cocoa/renderer_context_menu/render_view_context_menu_mac_cocoa.h b/chrome/browser/ui/cocoa/renderer_context_menu/render_view_context_menu_mac_cocoa.h
+--- a/chrome/browser/ui/cocoa/renderer_context_menu/render_view_context_menu_mac_cocoa.h
++++ b/chrome/browser/ui/cocoa/renderer_context_menu/render_view_context_menu_mac_cocoa.h
+@@ -7,6 +7,8 @@
+ 
+ #import <Cocoa/Cocoa.h>
+ 
++#include <memory>
++
+ #include "chrome/browser/ui/cocoa/renderer_context_menu/render_view_context_menu_mac.h"
+ 
+ @class MenuControllerCocoa;
+@@ -33,6 +35,10 @@ class RenderViewContextMenuMacCocoa : public RenderViewContextMenuMac {
+   void Show() override;
+ 
+  private:
++  // Executor: the menu kept open with nothing drawn while the page is off
++  // screen. Defined in the .mm.
++  class VirtualMenu;
++
+   // RenderViewContextMenuViewsMac:
+   void CancelToolkitMenu() override;
+   void UpdateToolkitMenuItem(int command_id,
+@@ -46,6 +52,10 @@ class RenderViewContextMenuMacCocoa : public RenderViewContextMenuMac {
+ 
+   // The Cocoa parent view.
+   NSView* __weak parent_view_;
++
++  // Created when Show() opens the menu as a virtual menu instead of an
++  // NSMenu.
++  std::unique_ptr<VirtualMenu> virtual_menu_;
+ };
+ 
+ #endif  // CHROME_BROWSER_UI_COCOA_RENDERER_CONTEXT_MENU_RENDER_VIEW_CONTEXT_MENU_MAC_COCOA_H_
+diff --git a/chrome/browser/ui/cocoa/renderer_context_menu/render_view_context_menu_mac_cocoa.mm b/chrome/browser/ui/cocoa/renderer_context_menu/render_view_context_menu_mac_cocoa.mm
+--- a/chrome/browser/ui/cocoa/renderer_context_menu/render_view_context_menu_mac_cocoa.mm
++++ b/chrome/browser/ui/cocoa/renderer_context_menu/render_view_context_menu_mac_cocoa.mm
+@@ -4,20 +4,27 @@
+ 
+ #include "chrome/browser/ui/cocoa/renderer_context_menu/render_view_context_menu_mac_cocoa.h"
+ 
++#include <memory>
+ #include <utility>
+ 
++#include "base/check.h"
+ #include "base/compiler_specific.h"
+ #include "base/mac/mac_util.h"
+ #import "base/mac/scoped_sending_event.h"
+ #include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
+ #import "base/message_loop/message_pump_apple.h"
+ #include "base/strings/sys_string_conversions.h"
+ #include "base/task/current_thread.h"
++#include "chrome/browser/executor/virtual_context_menu.h"
+ #include "chrome/browser/headless/headless_mode_util.h"
+ #import "components/remote_cocoa/app_shim/menu_controller_cocoa_delegate_impl.h"
++#include "content/public/browser/visibility.h"
+ #include "content/public/browser/web_contents.h"
++#include "content/public/browser/web_contents_observer.h"
+ #include "ui/base/cocoa/menu_utils.h"
+ #include "ui/base/interaction/element_tracker_mac.h"
++#include "ui/base/models/menu_model.h"
+ #include "ui/color/color_provider.h"
+ #import "ui/menus/cocoa/menu_controller.h"
+ #include "ui/views/controls/menu/menu_controller_cocoa_delegate_params.h"
+@@ -54,6 +61,92 @@ NSMenuItem* GetMenuItemByID(ui::MenuModel* model,
+ 
+ }  // namespace
+ 
++// Executor: a context menu for a page that is not on screen: a background tab,
++// or the active tab of a minimized or hidden window. Stock Chrome drops such a
++// menu, because there is no window to show an NSMenu in, and the request can
++// only come from synthetic input (CDP Input.* on a hidden page), never from
++// the person. Instead the menu stays open with nothing drawn: the page counts
++// as showing a context menu, and the Executor domain lists the menu in
++// getViewTree and runs or cancels it (chrome/browser/executor/
++// virtual_context_menu.h). Nothing is shown and no nested run loop runs.
++//
++// The menu closes on its own once the page comes on screen. WebContentsImpl
++// ignores every context-menu request while one is showing, so a menu left
++// open would otherwise swallow the person's next right-click on that page.
++class RenderViewContextMenuMacCocoa::VirtualMenu
++    : public executor::VirtualContextMenu,
++      public content::WebContentsObserver {
++ public:
++  explicit VirtualMenu(RenderViewContextMenuMacCocoa* owner)
++      : content::WebContentsObserver(owner->source_web_contents_),
++        owner_(owner) {}
++  VirtualMenu(const VirtualMenu&) = delete;
++  VirtualMenu& operator=(const VirtualMenu&) = delete;
++  ~VirtualMenu() override { executor::UnregisterVirtualContextMenu(this); }
++
++  // Mirrors -[MenuControllerCocoa menuWillOpen:]: the model reports the menu
++  // shown, which marks the page as showing a context menu.
++  void Open() {
++    CHECK(!is_open_);
++    is_open_ = true;
++    executor::RegisterVirtualContextMenu(this);
++    owner_->menu_model_.MenuWillShow();
++  }
++
++  // executor::VirtualContextMenu:
++  ui::MenuModel* GetModel() override { return &owner_->menu_model_; }
++
++  content::WebContents* GetWebContents() override {
++    return owner_->source_web_contents_;
++  }
++
++  void ActivateItem(ui::MenuModel* model, size_t index) override {
++    // Same order as an NSMenu selection: the item runs, then the menu reports
++    // closed. Running the item can destroy the menu.
++    base::WeakPtr<VirtualMenu> weak = weak_factory_.GetWeakPtr();
++    model->ActivatedAt(index, /*event_flags=*/0);
++    if (weak) {
++      Close();
++    }
++  }
++
++  void Close() override {
++    if (!is_open_) {
++      return;
++    }
++    is_open_ = false;
++    executor::UnregisterVirtualContextMenu(this);
++    Observe(nullptr);
++    if (owner_->source_web_contents_->IsBeingDestroyed()) {
++      return;
++    }
++    // -[MenuControllerCocoa menuDidClose:] calls MenuWillClose(), which posts
++    // MenuClosed(). Run it now instead: the page must stop counting as
++    // showing a menu before the next right-click can arrive, and a posted
++    // call would be lost if the menu were destroyed first.
++    owner_->MenuClosed(&owner_->menu_model_);
++  }
++
++  // content::WebContentsObserver:
++  void OnVisibilityChanged(content::Visibility visibility) override {
++    if (visibility == content::Visibility::VISIBLE) {
++      Close();
++    }
++  }
++
++  void WebContentsDestroyed() override {
++    // The page is going away; nothing to report it to.
++    is_open_ = false;
++    executor::UnregisterVirtualContextMenu(this);
++    Observe(nullptr);
++  }
++
++ private:
++  const raw_ptr<RenderViewContextMenuMacCocoa> owner_;
++  bool is_open_ = false;
++  base::WeakPtrFactory<VirtualMenu> weak_factory_{this};
++};
++
+ // Obj-C bridge class that is the target of all items in the context menu.
+ // Relies on the tag being set to the command id.
+ RenderViewContextMenuMacCocoa::RenderViewContextMenuMacCocoa(
+@@ -69,16 +162,30 @@ RenderViewContextMenuMacCocoa::RenderViewContextMenuMacCocoa(
+       parent_view_(parent_view) {}
+ 
+ RenderViewContextMenuMacCocoa::~RenderViewContextMenuMacCocoa() {
++  // Close while every part of this menu is still alive.
++  if (virtual_menu_) {
++    virtual_menu_->Close();
++  }
+   if (menu_controller_) {
+     [menu_controller_ cancel];
+   }
+ }
+ 
+ void RenderViewContextMenuMacCocoa::Show() {
++  if (headless::IsHeadlessMode()) {
++    return;
++  }
++
+   views::Widget* widget = views::Widget::GetTopLevelWidgetForNativeView(
+       source_web_contents_->GetNativeView());
+ 
+-  if (!widget || headless::IsHeadlessMode()) {
++  // Executor: a page with no visible window (a background tab, a minimized
++  // window) gets a virtual menu rather than nothing. See VirtualMenu.
++  if (!widget || !widget->IsVisible()) {
++    if (!virtual_menu_) {
++      virtual_menu_ = std::make_unique<VirtualMenu>(this);
++      virtual_menu_->Open();
++    }
+     return;
+   }
+ 
+@@ -101,6 +208,9 @@ void RenderViewContextMenuMacCocoa::Show() {
+ }
+ 
+ void RenderViewContextMenuMacCocoa::CancelToolkitMenu() {
++  if (virtual_menu_) {
++    virtual_menu_->Close();
++  }
+   [menu_controller_ cancel];
+ }
+ 
+@@ -109,6 +219,11 @@ void RenderViewContextMenuMacCocoa::UpdateToolkitMenuItem(
+     bool enabled,
+     bool hidden,
+     const std::u16string& title) {
++  // A virtual menu reads the model, which RenderViewContextMenuBase has
++  // already updated.
++  if (!menu_controller_) {
++    return;
++  }
+   NSMenuItem* item =
+       GetMenuItemByID(&menu_model_, [menu_controller_ menu], command_id);
+   if (!item) {
+diff --git a/chrome/browser/ui/ui_features.cc b/chrome/browser/ui/ui_features.cc
+--- a/chrome/browser/ui/ui_features.cc
++++ b/chrome/browser/ui/ui_features.cc
+@@ -334,7 +334,10 @@ BASE_FEATURE(kMigrateManagementPageToWebUIOnMobile,
+ 
+ 
+ #if BUILDFLAG(IS_MAC)
+-BASE_FEATURE(kViewsJSAppModalDialog, base::FEATURE_DISABLED_BY_DEFAULT);
++// Executor: app-modal JavaScript dialogs (beforeunload, and dialogs from pages
++// outside a tab) are views widgets, as on Windows, Linux and ChromeOS, rather
++// than NSAlerts, so automation can see, capture and click them.
++BASE_FEATURE(kViewsJSAppModalDialog, base::FEATURE_ENABLED_BY_DEFAULT);
+ #endif
+ 
+ BASE_FEATURE(kPageSpecificDataDialogRelatedInstalledAppsSection,
+diff --git a/chrome/browser/ui/views/executor/BUILD.gn b/chrome/browser/ui/views/executor/BUILD.gn
+--- a/chrome/browser/ui/views/executor/BUILD.gn
++++ b/chrome/browser/ui/views/executor/BUILD.gn
+@@ -69,6 +69,7 @@ source_set("executor") {
+     "//chrome/browser/devtools:protocol_generated_sources",
+     "//chrome/browser/executor:agent_registry",
+     "//chrome/browser/executor:api",
++    "//chrome/browser/executor:virtual_menus",
+     "//chrome/browser/profiles:profile",
+     "//chrome/browser/profiles:profile_manager",
+     "//chrome/browser/profiles:profile_util",
+diff --git a/chrome/browser/ui/views/executor/executor_handler.cc b/chrome/browser/ui/views/executor/executor_handler.cc
+--- a/chrome/browser/ui/views/executor/executor_handler.cc
++++ b/chrome/browser/ui/views/executor/executor_handler.cc
+@@ -18,6 +18,7 @@
+ #include "base/task/sequenced_task_runner.h"
+ #include "base/types/expected.h"
+ #include "chrome/browser/executor/agent_server_info.h"
++#include "chrome/browser/executor/virtual_context_menu.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/ui/browser_commands.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+@@ -55,13 +56,16 @@ constexpr const char* kFeatures[] = {"ui",       "tabs",     "profiles",
+ // A menu the agent opened takes no mouse capture and no key monitor, so the
+ // person cannot dismiss it with Escape or a click elsewhere in the window. It
+ // must not outlive the session that opened it (for example when the agent
+-// server dies). Menus the person opened are left alone.
++// server dies). Menus the person opened are left alone. Virtual context
++// menus only ever come from synthetic input on off-screen pages, and while one
++// is open its page ignores further right-clicks, so they all close too.
+ void CancelAgentOpenedMenus() {
+   views::MenuController* controller =
+       views::MenuController::GetActiveInstance();
+   if (controller && controller->opened_by_agent()) {
+     views::MenuController::CancelAllActive(/*disable_animation=*/true);
+   }
++  CloseVirtualContextMenus();
+ }
+ 
+ constexpr char kNestedLoopMessage[] =
+diff --git a/chrome/browser/ui/views/executor/native_menu_tracker_mac.h b/chrome/browser/ui/views/executor/native_menu_tracker_mac.h
+--- a/chrome/browser/ui/views/executor/native_menu_tracker_mac.h
++++ b/chrome/browser/ui/views/executor/native_menu_tracker_mac.h
+@@ -14,7 +14,10 @@
+ 
+ // Native NSMenus are outside the views tree: web-page context menus, <select>
+ // popups, views context menus a human opened, and the main menu bar. These
+-// functions read, activate and close them in-process. UI thread only.
++// functions read, activate and close them in-process. They also cover virtual
++// context menus (chrome/browser/executor/virtual_context_menu.h): web-page
++// context menus for pages that are not on screen, which are open but drawn
++// nowhere. UI thread only.
+ namespace executor {
+ 
+ struct NativeMenuItem {
+@@ -49,6 +52,8 @@ struct NativeMenu {
+   std::string kind;
+   // The browser window whose context opened the menu, if known.
+   std::optional<int> window_id;
++  // False for a virtual context menu: open, but nothing is on screen.
++  bool drawn = true;
+   std::vector<NativeMenuItem> items;
+ };
+ 
+@@ -56,7 +61,8 @@ struct NativeMenu {
+ // before this call are still found through ui::ElementTrackerMac.
+ void StartNativeMenuTracking();
+ 
+-// Every open root NSMenu that is not the main menu bar.
++// Every open root NSMenu that is not the main menu bar, then every open
++// virtual context menu.
+ std::vector<NativeMenu> GetOpenNativeMenus();
+ 
+ // Activates the item at `ref` ("m..." open menu, "mm..." main menu bar), then
+@@ -64,7 +70,7 @@ std::vector<NativeMenu> GetOpenNativeMenus();
+ // menu must be activated before its tracking loop exits.
+ base::expected<void, std::string> ActivateNativeMenuItem(std::string_view ref);
+ 
+-// Closes every open NSMenu.
++// Closes every open NSMenu and virtual context menu.
+ void CancelNativeMenus();
+ 
+ // Every main-menu item that dispatches a browser command (commandDispatch:,
+diff --git a/chrome/browser/ui/views/executor/native_menu_tracker_mac.mm b/chrome/browser/ui/views/executor/native_menu_tracker_mac.mm
+--- a/chrome/browser/ui/views/executor/native_menu_tracker_mac.mm
++++ b/chrome/browser/ui/views/executor/native_menu_tracker_mac.mm
+@@ -15,8 +15,16 @@
+ #include "base/strings/string_number_conversions.h"
+ #include "base/strings/string_split.h"
+ #include "base/strings/sys_string_conversions.h"
++#include "chrome/browser/executor/virtual_context_menu.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/views/executor/key_parser.h"
+ #include "chrome/browser/ui/views/executor/widget_enumerator.h"
++#include "components/sessions/core/session_id.h"
++#include "components/tabs/public/tab_interface.h"
++#include "content/public/browser/web_contents.h"
++#include "ui/base/accelerators/accelerator.h"
+ #include "ui/base/interaction/element_tracker_mac.h"
++#include "ui/base/l10n/l10n_util_mac.h"
+ #include "ui/base/models/menu_model.h"
+ #import "ui/menus/cocoa/menu_controller.h"
+ #include "ui/views/interaction/element_tracker_views.h"
+@@ -118,7 +126,8 @@ class OpenMenus {
+         return;
+       }
+     }
+-    entries_.emplace(next_serial_++, Entry{menu, window_id});
++    // Virtual context menus draw serials from the same counter.
++    entries_.emplace(AllocateNativeMenuSerial(), Entry{menu, window_id});
+   }
+ 
+   void Remove(NSMenu* menu) {
+@@ -132,7 +141,6 @@ class OpenMenus {
+ 
+   id __strong begin_observer_ = nil;
+   id __strong end_observer_ = nil;
+-  int next_serial_ = 1;
+   std::map<int, Entry> entries_;
+ };
+ 
+@@ -275,6 +283,94 @@ void CloseMenu(NSMenu* menu) {
+   }
+ }
+ 
++// The browser window holding the tab `contents` belongs to, if any.
++std::optional<int> WindowIdForContents(content::WebContents* contents) {
++  tabs::TabInterface* tab =
++      contents ? tabs::TabInterface::MaybeGetFromContents(contents) : nullptr;
++  BrowserWindowInterface* browser =
++      tab ? tab->GetBrowserWindowInterface() : nullptr;
++  if (!browser) {
++    return std::nullopt;
++  }
++  return browser->GetSessionID().id();
++}
++
++// Describes a virtual menu's model the way DescribeMenu() describes the
++// NSMenu that MenuControllerCocoa would build from it (ui/menus/cocoa/
++// menu_controller.mm): refs use model indices, hidden items are skipped,
++// only TYPE_SUBMENU items have children, and accelerators are shown only
++// where the model forces them.
++void DescribeModel(ui::MenuModel* model,
++                   const std::string& ref,
++                   std::vector<NativeMenuItem>& out) {
++  for (size_t i = 0; i < model->GetItemCount(); ++i) {
++    if (!model->IsVisibleAt(i)) {
++      continue;
++    }
++    NativeMenuItem item;
++    item.ref = base::StrCat({ref, ".", base::NumberToString(i)});
++    const ui::MenuModel::ItemType type = model->GetTypeAt(i);
++    if (type == ui::MenuModel::TYPE_SEPARATOR) {
++      item.separator = true;
++      out.push_back(std::move(item));
++      continue;
++    }
++    const std::u16string label = model->GetLabelAt(i);
++    item.label = base::SysNSStringToUTF8(
++        model->MayHaveMnemonicsAt(i) ? l10n_util::FixUpWindowsStyleLabel(label)
++                                     : base::SysUTF16ToNSString(label));
++    item.enabled = model->IsEnabledAt(i);
++    item.checked = model->IsItemCheckedAt(i);
++    item.command_id = model->GetCommandIdAt(i);
++    ui::Accelerator accelerator;
++    if (model->GetForceShowAcceleratorForItemAt(i) &&
++        model->GetAcceleratorAt(i, &accelerator)) {
++      item.accelerator = AcceleratorToKeyString(accelerator);
++    }
++    if (type == ui::MenuModel::TYPE_SUBMENU) {
++      if (ui::MenuModel* submenu = model->GetSubmenuModelAt(i)) {
++        DescribeModel(submenu, item.ref, item.children);
++      }
++    }
++    out.push_back(std::move(item));
++  }
++}
++
++// Runs the item at `indices` (model indices, see DescribeModel()) of a
++// virtual menu, which then closes.
++base::expected<void, std::string> ActivateVirtualMenuItem(
++    VirtualContextMenu& menu,
++    std::string_view ref,
++    const std::vector<NSInteger>& indices) {
++  ui::MenuModel* model = menu.GetModel();
++  for (size_t i = 0; i < indices.size(); ++i) {
++    const size_t index = static_cast<size_t>(indices[i]);
++    if (!model || index >= model->GetItemCount() ||
++        !model->IsVisibleAt(index)) {
++      return base::unexpected(base::StrCat({"No item at ", ref}));
++    }
++    const ui::MenuModel::ItemType type = model->GetTypeAt(index);
++    if (type == ui::MenuModel::TYPE_SEPARATOR || !model->IsEnabledAt(index)) {
++      return base::unexpected(
++          base::StrCat({"Menu item ", ref, " is disabled"}));
++    }
++    if (i + 1 < indices.size()) {
++      if (type != ui::MenuModel::TYPE_SUBMENU) {
++        return base::unexpected(base::StrCat({"No submenu at ", ref}));
++      }
++      model = model->GetSubmenuModelAt(index);
++      continue;
++    }
++    if (type == ui::MenuModel::TYPE_SUBMENU) {
++      return base::unexpected(base::StrCat(
++          {"Menu item ", ref, " opens a submenu; pick one of its items"}));
++    }
++    menu.ActivateItem(model, index);
++    return base::ok();
++  }
++  return base::unexpected(base::StrCat({"Ref ", ref, " names no item"}));
++}
++
+ // Parses "<index>.<index>..." into indices.
+ std::optional<std::vector<NSInteger>> ParsePath(std::string_view path) {
+   std::vector<NSInteger> indices;
+@@ -322,6 +418,15 @@ std::vector<NativeMenu> GetOpenNativeMenus() {
+                  menu.items);
+     result.push_back(std::move(menu));
+   }
++  for (const VirtualContextMenuEntry& entry : GetVirtualContextMenus()) {
++    NativeMenu menu;
++    menu.ref = kMenuRefPrefix + base::NumberToString(entry.serial);
++    menu.kind = "contextMenu";
++    menu.window_id = WindowIdForContents(entry.menu->GetWebContents());
++    menu.drawn = false;
++    DescribeModel(entry.menu->GetModel(), menu.ref, menu.items);
++    result.push_back(std::move(menu));
++  }
+   return result;
+ }
+ 
+@@ -331,6 +436,7 @@ base::expected<void, std::string> ActivateNativeMenuItem(std::string_view ref) {
+   }
+   const bool is_main_menu = ref[1] == kMenuRefPrefix;
+   NSMenu* root = nil;
++  VirtualContextMenu* virtual_menu = nullptr;
+   std::string_view path;
+   if (is_main_menu) {
+     root = NSApp.mainMenu;
+@@ -346,9 +452,12 @@ base::expected<void, std::string> ActivateNativeMenuItem(std::string_view ref) {
+     }
+     OpenMenus::Get().SyncWithElementTracker();
+     root = OpenMenus::Get().Find(serial);
++    if (!root) {
++      virtual_menu = FindVirtualContextMenu(serial);
++    }
+     path = dot == std::string_view::npos ? std::string_view() : ref.substr(dot);
+   }
+-  if (!root) {
++  if (!root && !virtual_menu) {
+     return base::unexpected(
+         base::StrCat({"Menu ", ref, " is not open (refs from an earlier "
+                                     "getViewTree go stale when it closes)"}));
+@@ -360,6 +469,9 @@ base::expected<void, std::string> ActivateNativeMenuItem(std::string_view ref) {
+   if (!indices || indices->empty()) {
+     return base::unexpected(base::StrCat({"Ref ", ref, " names no item"}));
+   }
++  if (virtual_menu) {
++    return ActivateVirtualMenuItem(*virtual_menu, ref, *indices);
++  }
+ 
+   NSMenu* menu = root;
+   for (size_t i = 0; i < indices->size(); ++i) {
+@@ -407,6 +519,7 @@ void CancelNativeMenus() {
+   for (NSMenu* menu : menus) {
+     CloseMenu(menu);
+   }
++  CloseVirtualContextMenus();
+ }
+ 
+ std::vector<NativeMenuItem> GetMainMenuCommands() {
+diff --git a/chrome/browser/ui/views/executor/widget_capture.cc b/chrome/browser/ui/views/executor/widget_capture.cc
+--- a/chrome/browser/ui/views/executor/widget_capture.cc
++++ b/chrome/browser/ui/views/executor/widget_capture.cc
+@@ -262,7 +262,8 @@ base::expected<CaptureTarget, std::string> TargetForWindow(
+   target.bounds = group->root->GetWindowBoundsInScreen();
+ 
+   for (const NativeMenu& menu : GetOpenNativeMenus()) {
+-    if (IsSurfaceInGroup(menu.window_id, *group)) {
++    // A virtual context menu is not on screen, so the pixels miss nothing.
++    if (menu.drawn && IsSurfaceInGroup(menu.window_id, *group)) {
+       target.uncaptured.push_back(menu.ref);
+     }
+   }

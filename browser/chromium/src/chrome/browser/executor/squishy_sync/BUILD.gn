@@ -1,0 +1,174 @@
+# Copyright 2026 The Malleable Authors
+# Use of this source code is governed by the MIT license that can be
+# found in the LICENSE file.
+
+# A context's origin-scoped localStorage, read and replaced from the browser
+# process (Executor.getContextStorage / setContextStorage and the sync
+# client's site bundles). A leaf: //chrome/browser/ui/views/executor depends
+# on it.
+source_set("context_storage") {
+  sources = [
+    "context_storage.cc",
+    "context_storage.h",
+    "squishy_sync_switches.h",
+  ]
+  public_deps = [
+    "//base",
+    "//content/public/browser",
+    "//url",
+  ]
+  deps = [
+    "//chrome/browser/executor:context_partition",
+    "//components/services/storage/public/mojom",
+    "//mojo/public/cpp/bindings",
+    "//third_party/blink/public/common:headers",
+  ]
+}
+
+if (is_mac || is_linux || is_win) {
+  # The Squishy v1 wire format (protocol.h) and the cookie conversions and
+  # apply plan it builds on: pure functions, unit tested without a browser.
+  source_set("protocol") {
+    sources = [
+      "sync_cookies.cc",
+      "sync_cookies.h",
+      "protocol.cc",
+      "protocol.h",
+    ]
+    public_deps = [
+      ":context_storage",
+      "//base",
+      "//net",
+      "//url",
+    ]
+    deps = [ "//crypto" ]
+  }
+
+  # Bookmarks as items (sync_bookmarks.h): the BookmarkModel side of the
+  # BookmarksDelta / BookmarksSync wire format.
+  source_set("bookmark_items") {
+    sources = [
+      "sync_bookmarks.cc",
+      "sync_bookmarks.h",
+    ]
+    public_deps = [
+      ":protocol",
+      "//base",
+    ]
+    deps = [
+      "//components/bookmarks/browser",
+      "//components/bookmarks/common",
+      "//url",
+    ]
+  }
+
+  executable("squishy_sync_unittests") {
+    testonly = true
+    sources = [
+      "protocol_unittest.cc",
+      "sync_bookmarks_unittest.cc",
+      "sync_cookies_unittest.cc",
+    ]
+    deps = [
+      ":bookmark_items",
+      ":protocol",
+      "//base",
+      "//base:i18n",
+      "//components/bookmarks/browser",
+      "//components/bookmarks/common",
+      "//components/strings",
+      "//net",
+      "//testing/gtest",
+      "//testing/gtest:gtest_main",
+      "//ui/base",
+      "//ui/gfx",
+      "//url",
+    ]
+  }
+
+  # The Squishy Browser native sync client (--malleable-sync-url, set by
+  # SquishyHostController to its `sq` sidecar): one outbound WebSocket per
+  # regular profile to the daemon's /v1/client/ws that keeps each context's
+  # cookies, localStorage and IndexedDB (its files as blobs over /v1/blobs)
+  # in per-site bundles of the context's vault, mirrors history and
+  # bookmarks, and answers the daemon's tab and fetch commands with no
+  # --remote-debugging-port. It uses only the Executor domain's
+  # cross-platform context helpers, not the domain itself.
+  source_set("squishy_sync") {
+    public = [
+      "context_metadata.h",
+      "squishy_sync_main_extra_parts.h",
+      "oauth_flow.h",
+    ]
+
+    sources = [
+      "indexeddb_sync.cc",
+      "indexeddb_sync.h",
+      "squishy_sync_main_extra_parts.cc",
+      "squishy_sync_service.cc",
+      "squishy_sync_service.h",
+      "squishy_sync_service_factory.cc",
+      "squishy_sync_service_factory.h",
+      "oauth_flow.cc",
+      "oauth_flow.h",
+      "page_eval.cc",
+      "page_eval.h",
+      "sync_commands.cc",
+      "sync_commands.h",
+      "sync_socket.cc",
+      "sync_socket.h",
+      "sync_state_file.cc",
+      "sync_state_file.h",
+    ]
+
+    public_deps = [
+      ":bookmark_items",
+      ":context_storage",
+      ":protocol",
+      "//chrome/browser:main_extra_parts",
+    ]
+
+    deps = [
+      "//base",
+      "//chrome/browser:after_startup_task_utils",
+      "//chrome/browser/bookmarks",
+      "//chrome/browser/executor:context_partition",
+      "//chrome/browser/executor/malleable_config",
+      "//chrome/browser/history",
+      "//chrome/browser/lifetime",
+      "//chrome/browser/profiles:profile",
+      "//chrome/browser/ui:browser_tab_strip",
+      "//chrome/browser/ui:browser_tab_strip_tracker",
+      "//chrome/browser/ui/browser_window",
+      "//chrome/browser/ui/navigator",
+      "//chrome/browser/ui/tabs:tab_strip",
+      "//chrome/browser/ui/views/executor:context_helpers",
+      "//chrome/common",
+      "//chrome/common:constants",
+      "//components/bookmarks/browser",
+      "//components/history/core/browser",
+      "//components/keyed_service/content",
+      "//components/services/storage/privileged/mojom",
+      "//components/services/storage/public/cpp",
+      "//components/services/storage/public/mojom",
+      "//components/tabs:public",
+      "//content/public/browser",
+      "//crypto",
+      "//mojo/public/cpp/bindings",
+      "//mojo/public/cpp/system",
+      "//net",
+      "//net/traffic_annotation",
+      "//services/network/public/cpp",
+      "//services/network/public/mojom",
+      "//third_party/blink/public/common:headers",
+      "//third_party/zlib",
+      "//ui/base",
+      "//ui/events:dom_keycode_converter",
+      "//ui/events:events_base",
+      "//url",
+    ]
+    if (is_win) {
+      deps += [ "//chrome/browser/executor/malleable_config:win_files" ]
+    }
+  }
+}

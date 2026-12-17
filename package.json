@@ -1,0 +1,27 @@
+{
+  "private": true,
+  "name": "squishy",
+  "type": "module",
+  "workspaces": [
+    "browser/shell",
+    "browser/shell-protocol",
+    "browser/shell-sdk"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit && bun run --filter @squishy/shell-app typecheck",
+    "test:shell": "bun run build:shell && vitest run browser/shell-protocol/ browser/shell-sdk/ browser/shell/",
+    "build:shell": "bun run --filter @squishy/shell-app build"
+  },
+  "devDependencies": {
+    "@effect/vitest": "4.2.1",
+    "@types/node": "26.6.1",
+    "effect": "4.2.1",
+    "happy-dom": "20.8.3",
+    "playwright": "1.66.0",
+    "typescript": "7.0.2",
+    "vitest": "5.0.1"
+  },
+  "overrides": {
+    "effect": "4.2.1"
+  }
+}

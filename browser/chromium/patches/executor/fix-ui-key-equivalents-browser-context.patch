@@ -1,0 +1,61 @@
+diff --git a/chrome/browser/ui/views/executor/ui_input_injector.mm b/chrome/browser/ui/views/executor/ui_input_injector.mm
+--- a/chrome/browser/ui/views/executor/ui_input_injector.mm
++++ b/chrome/browser/ui/views/executor/ui_input_injector.mm
+@@ -401,10 +401,27 @@ int MainMenuItemCommandIgnoringValidation(NSMenu* menu, NSEvent* event) {
+ // performKeyEquivalent: before keyDown: reaches views, so resolve an injected
+ // chord the same way: build the NSEvent AppKit would deliver (it is never
+ // posted) and look its command up as CommandDispatcher does.
+-int MainMenuCommandForChord(const KeyChord& chord) {
++int MainMenuCommandForChord(const KeyChord& chord, bool for_browser) {
+   if (!(chord.flags & (ui::EF_COMMAND_DOWN | ui::EF_CONTROL_DOWN))) {
+     return NO_COMMAND;
+   }
++  // Close Tab and Close Window trade key equivalents in the main menu: while
++  // no browser window is key (the person is in another app), Cmd+W is Close
++  // Window (AppController). Resolve them for a browser window as when it is
++  // key, from the same table the menu is built from.
++  if (for_browser) {
++    const ui::Accelerator accelerator(
++        chord.key_code,
++        chord.flags & (ui::EF_COMMAND_DOWN | ui::EF_SHIFT_DOWN |
++                       ui::EF_ALT_DOWN | ui::EF_CONTROL_DOWN));
++    for (const int command : {IDC_CLOSE_TAB, IDC_CLOSE_WINDOW}) {
++      ui::Accelerator close;
++      if (GetDefaultMacAcceleratorForCommandId(command, &close) &&
++          close == accelerator) {
++        return command;
++      }
++    }
++  }
+   NSEventModifierFlags modifiers = 0;
+   if (chord.flags & ui::EF_COMMAND_DOWN) {
+     modifiers |= NSEventModifierFlagCommand;
+@@ -451,7 +468,17 @@ int MainMenuCommandForChord(const KeyChord& chord) {
+     return command;
+   }
+   CommandForKeyEventResult result = CommandForKeyEvent(event);
+-  return result.found() ? result.chrome_command : NO_COMMAND;
++  if (result.found()) {
++    return result.chrome_command;
++  }
++  // Zoom In's key equivalent is "+" (Cmd+Shift+=), and AppKit also fires it
++  // for Cmd+= on a US keyboard, as a person types it. Do the same.
++  if (chord.key_code == ui::VKEY_OEM_PLUS && !(chord.flags & ui::EF_SHIFT_DOWN)) {
++    KeyChord shifted_chord = chord;
++    shifted_chord.flags |= ui::EF_SHIFT_DOWN;
++    return MainMenuCommandForChord(shifted_chord, for_browser);
++  }
++  return NO_COMMAND;
+ }
+ 
+ KeyOutcome PressChord(const WidgetGroup& group, const std::string& key) {
+@@ -514,7 +541,8 @@ KeyOutcome PressChord(const WidgetGroup& group, const std::string& key) {
+              menu && menu->OnWillDispatchKeyEvent(&press) ==
+                          ui::POST_DISPATCH_NONE) {
+     outcome.handled_by = "menu";
+-  } else if (const int command = MainMenuCommandForChord(*chord);
++  } else if (const int command =
++                 MainMenuCommandForChord(*chord, group.browser != nullptr);
+              command != NO_COMMAND &&
+              (!group.browser ||
+               chrome::IsCommandEnabled(group.browser, command)) &&

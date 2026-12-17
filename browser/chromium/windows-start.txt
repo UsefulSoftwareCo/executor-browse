@@ -1,0 +1,84 @@
+Squishy Browser for Windows
+
+This is an experimental portable x64 build. Extract the entire ZIP to a
+folder owned by your Windows account. Keep the files together. Double-click
+chrome.exe from a signed-in desktop as a standard user. The first tab has
+shortcuts for connecting an agent and syncing devices.
+
+Check the browser
+
+Open PowerShell in the folder that contains chrome.exe. Pipe the output so
+PowerShell waits for the browser's response.
+
+    .\chrome.exe --help | Out-Host
+    $status = .\chrome.exe host status | ConvertFrom-Json
+    $status | Select-Object transportReady, mcpPort, deviceId, cookieEncryptionAvailable
+
+Wait for transportReady to be true. The running field tracks remote hosting
+and stays false for a local browser. If cookieEncryptionAvailable is false,
+sign-ins may disappear on restart. Key-only SSH logins can lack access to
+Windows Data Protection. Quit Squishy and start it from the signed-in desktop.
+
+For headless use, close the desktop browser first. Run the first command
+below in a desktop PowerShell window. Use the second in another window.
+
+    .\chrome.exe run --headless | Out-Host
+    $status = .\chrome.exe host status --headless | ConvertFrom-Json
+
+Connect an agent
+
+Choose Connect an agent in a new profile or open Settings > Agent Access.
+Copy the MCP URL and add it as a Streamable HTTP server in the agent. The
+default is http://127.0.0.1:7520/mcp. Keep it on loopback. Review the client
+and callback address before approving a connection you initiated. Access
+includes signed-in accounts and connected devices.
+
+For an unattended agent, get the owner's approval first. This command
+creates a full-access bearer token for a running headless browser.
+
+    $issued = .\chrome.exe mcp token create --headless --name terminal | ConvertFrom-Json
+
+Send $issued.token directly to the client's secret manager. It is shown only
+once. Keep it out of command arguments, logs and chat. Save $issued.clientId
+to revoke access. For a desktop browser omit --headless on all commands.
+
+After initialization, call browser_devices. To identify this browser, find
+the entry whose endpointId equals "device:" + $status.deviceId. Check its
+role. Pass the full endpointId to browser_list_tabs and browser_open_tab.
+Use the returned endpointId and targetId for browser_snapshot, browser_action
+and browser_close_tab. Close only tabs you created. Inspect the current state
+before retrying an interrupted action. This build supports MCP directly.
+The optional sq terminal client runs on macOS and Linux.
+
+To retire the temporary client in the same PowerShell session, run
+
+    .\chrome.exe mcp token revoke $issued.clientId --headless | Out-Host
+    Remove-Variable issued
+
+Sync devices
+
+Local agents work without pairing. Pair only trusted profiles with the
+owner's permission. Pairing shares browser control, signed-in sessions,
+site data, bookmarks and history. It can replace local site data.
+
+Use a trusted LAN or private VPN and the same MCP port on both devices.
+Squishy encrypts sync with TLS. In Settings > Hosting & Sync on one device,
+enable hosting and create a pairing code. On the other device leave hosting
+off, choose Connect to a host and paste the private link or QR screenshot.
+You can also enter the host's private IPv4 address and code. Verify the
+address and choose Connect and sync within five minutes. Check both
+devices in browser_devices.
+
+Squishy reconnects automatically after an outage. To remove a pairing,
+revoke the device on the host and disconnect on the client. Each keeps
+its local data. Restoring hosting on a disconnected client can overwrite
+current site data and let previously paired devices reconnect. Back up the
+profile and review saved devices before confirming a restore.
+
+Updates and removal
+
+This portable build has no automatic updater. Quit Squishy before switching
+versions. Verify the source and checksum of the new ZIP and extract it into
+a fresh folder. The default profile and host data live separately under
+%LOCALAPPDATA%\squishy-browser\desktop. Removing the extracted folder keeps
+that data. Back it up before an upgrade.

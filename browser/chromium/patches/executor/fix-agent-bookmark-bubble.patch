@@ -1,0 +1,39 @@
+diff --git a/chrome/browser/ui/BUILD.gn b/chrome/browser/ui/BUILD.gn
+--- a/chrome/browser/ui/BUILD.gn
++++ b/chrome/browser/ui/BUILD.gn
+@@ -954,6 +954,7 @@ if (!is_android) {
+       "//ui/events",
+       "//ui/gfx",
+       "//ui/gfx/geometry",
++      "//ui/views",
+     ]
+   }
+ }
+diff --git a/chrome/browser/ui/browser_commands.cc b/chrome/browser/ui/browser_commands.cc
+--- a/chrome/browser/ui/browser_commands.cc
++++ b/chrome/browser/ui/browser_commands.cc
+@@ -215,6 +215,7 @@
+ #include "ui/base/page_transition_types.h"
+ #include "ui/base/window_open_disposition.h"
+ #include "ui/events/keycodes/keyboard_codes.h"
++#include "ui/views/agent_input_scope.h"
+ #include "url/gurl.h"
+ #include "url/url_constants.h"
+ 
+@@ -2081,7 +2082,15 @@ void BookmarkCurrentTab(BrowserWindowInterface* browser) {
+   bool is_bookmarked_by_user = bookmarks::IsBookmarkedByUser(model, url);
+   // Make sure the model actually added a bookmark before showing the star. A
+   // bookmark isn't created if the url is invalid.
+-  if (browser->GetWindow()->IsActive() && is_bookmarked_by_user) {
++  //
++  // Executor Browser: an agent's Cmd+D or star click runs in a window that is
++  // usually not active, since agent input never activates windows
++  // (ui/views/agent_input_scope.h). Its bubble is shown inactive, nothing
++  // deactivates it, and the agent operates it like other bubbles, so show it
++  // for agent input too. A person's command still needs an active window.
++  if ((browser->GetWindow()->IsActive() ||
++       views::ScopedAgentInput::IsActive()) &&
++      is_bookmarked_by_user) {
+     // Only show the bubble if the window is active, otherwise we may get into
+     // weird situations where the bubble is deleted as soon as it is shown.
+     BrowserWindow::FromBrowser(browser)->ShowBookmarkBubble(

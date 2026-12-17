@@ -1,0 +1,107 @@
+diff --git a/ui/views/agent_input_scope.cc b/ui/views/agent_input_scope.cc
+--- a/ui/views/agent_input_scope.cc
++++ b/ui/views/agent_input_scope.cc
+@@ -5,6 +5,7 @@
+ #include "ui/views/agent_input_scope.h"
+ 
+ #include "base/check_op.h"
++#include "base/time/time.h"
+ 
+ namespace views {
+ 
+@@ -13,6 +14,12 @@ namespace {
+ // Number of live ScopedAgentInput instances. UI thread only.
+ int g_agent_input_depth = 0;
+ 
++// When the last ScopedAgentInput ended.
++base::TimeTicks g_last_agent_input_end;
++
++// How long after agent input a window activation is still attributed to it.
++constexpr base::TimeDelta kActivationGrace = base::Seconds(2);
++
+ }  // namespace
+ 
+ ScopedAgentInput::ScopedAgentInput() {
+@@ -22,6 +29,9 @@ ScopedAgentInput::ScopedAgentInput() {
+ ScopedAgentInput::~ScopedAgentInput() {
+   DCHECK_GT(g_agent_input_depth, 0);
+   --g_agent_input_depth;
++  if (g_agent_input_depth == 0) {
++    g_last_agent_input_end = base::TimeTicks::Now();
++  }
+ }
+ 
+ // static
+@@ -29,4 +39,11 @@ bool ScopedAgentInput::IsActive() {
+   return g_agent_input_depth > 0;
+ }
+ 
++// static
++bool ScopedAgentInput::IsActiveOrRecent() {
++  return IsActive() || (!g_last_agent_input_end.is_null() &&
++                        base::TimeTicks::Now() - g_last_agent_input_end <
++                            kActivationGrace);
++}
++
+ }  // namespace views
+diff --git a/ui/views/agent_input_scope.h b/ui/views/agent_input_scope.h
+--- a/ui/views/agent_input_scope.h
++++ b/ui/views/agent_input_scope.h
+@@ -34,6 +34,13 @@ class VIEWS_EXPORT ScopedAgentInput {
+ 
+   // Returns true while at least one ScopedAgentInput is alive.
+   static bool IsActive();
++
++  // Returns true while a ScopedAgentInput is alive or for a short grace
++  // period after the last one ended. Work an agent's input starts often
++  // finishes in a posted task (a menu's closing animation, an extension popup
++  // shown once its page loads, a bubble shown after a model update), after the
++  // scope is gone; window activation in that period is still the agent's.
++  static bool IsActiveOrRecent();
+ };
+ 
+ }  // namespace views
+diff --git a/ui/views/cocoa/native_widget_mac_ns_window_host.mm b/ui/views/cocoa/native_widget_mac_ns_window_host.mm
+--- a/ui/views/cocoa/native_widget_mac_ns_window_host.mm
++++ b/ui/views/cocoa/native_widget_mac_ns_window_host.mm
+@@ -895,8 +895,14 @@ void NativeWidgetMacNSWindowHost::SetVisibilityState(
+   // window, make it key or activate the app over whatever the person is
+   // doing. A visible window stays where it is. A hidden one is shown inactive,
+   // as session restore does.
++  //
++  // Activation shortly after agent input, while the app is in the background,
++  // also comes from the agent: its input often finishes in a posted task
++  // (ScopedAgentInput::IsActiveOrRecent). The person cannot have asked for it
++  // from inside an app they are not using.
+   if (new_state == WindowVisibilityState::kShowAndActivateWindow &&
+-      ScopedAgentInput::IsActive()) {
++      (ScopedAgentInput::IsActive() ||
++       (ScopedAgentInput::IsActiveOrRecent() && ![NSApp isActive]))) {
+     if (is_visible_) {
+       return;
+     }
+diff --git a/ui/views/controls/menu/menu_controller.cc b/ui/views/controls/menu/menu_controller.cc
+--- a/ui/views/controls/menu/menu_controller.cc
++++ b/ui/views/controls/menu/menu_controller.cc
+@@ -5,6 +5,7 @@
+ #include "ui/views/controls/menu/menu_controller.h"
+ 
+ #include <algorithm>
++#include <optional>
+ #include <set>
+ #include <utility>
+ 
+@@ -2435,6 +2436,13 @@ void MenuController::Accept(MenuItemView* item, int event_flags) {
+ 
+ void MenuController::ReallyAccept() {
+   DCHECK(!for_drop_);
++  // On Mac this runs after the closing animation, outside the input that
++  // chose the item. A command from an agent's menu is still the agent's: it
++  // must not activate the app (ui/views/agent_input_scope.h).
++  std::optional<ScopedAgentInput> agent_input;
++  if (opened_by_agent_) {
++    agent_input.emplace();
++  }
+ #if BUILDFLAG(IS_MAC)
+   // Reset the closure animation since it's now finished - this also unblocks
+   // input events for the menu.

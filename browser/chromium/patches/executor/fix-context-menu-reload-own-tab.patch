@@ -1,0 +1,27 @@
+diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/chrome/browser/renderer_context_menu/render_view_context_menu.cc
+--- a/chrome/browser/renderer_context_menu/render_view_context_menu.cc
++++ b/chrome/browser/renderer_context_menu/render_view_context_menu.cc
+@@ -4106,9 +4106,21 @@ void RenderViewContextMenu::ExecuteCommand(int id, int event_flags) {
+       break;
+     }
+ 
+-    case IDC_RELOAD:
+-      chrome::Reload(GetBrowser(), WindowOpenDisposition::CURRENT_TAB);
++    case IDC_RELOAD: {
++      // Executor Browser: reload this menu's page. chrome::Reload() reloads
++      // the window's active tab, which is another tab when the menu belongs
++      // to a background tab (an automation agent's virtual context menu).
++      BrowserWindowInterface* browser = GetBrowser();
++      if (browser && browser->GetActiveTabInterface() &&
++          browser->GetActiveTabInterface()->GetContents() ==
++              source_web_contents_) {
++        chrome::Reload(browser, WindowOpenDisposition::CURRENT_TAB);
++      } else {
++        source_web_contents_->GetController().Reload(
++            content::ReloadType::NORMAL, /*check_for_repost=*/true);
++      }
+       break;
++    }
+ 
+     case IDC_LIVE_CAPTION:
+       ExecLiveCaption();

@@ -1,0 +1,1417 @@
+diff --git a/chrome/browser/devtools/executor_protocol.pdl b/chrome/browser/devtools/executor_protocol.pdl
+--- a/chrome/browser/devtools/executor_protocol.pdl
++++ b/chrome/browser/devtools/executor_protocol.pdl
+@@ -20,7 +20,9 @@ experimental domain Executor
+   # Same number as Browser.getWindowForTarget's windowId (SessionID).
+   type WindowId extends integer
+   # b<windowId> browser window | w<widgetId> widget | v<axUniqueId> view |
+-  # m<serial>[.i]* open native menu (item path) | mm[.i]* main menu bar.
++  # m<serial>[.i]* open native menu (item path) | mm[.i]* main menu bar |
++  # n<windowNumber>[.i]*[~check] AppKit window that is not a widget (control
++  # path, then a hash of the control's role and label).
+   type Ref extends string
+ 
+   # Screen coordinates in DIP.
+@@ -40,16 +42,19 @@ experimental domain Executor
+ 
+   type HitResult extends object
+     properties
++      # nativeControl ("nativeSurfaces" feature): a native window's control
++      # ("n" ref).
+       enum kind
+         view
+         webContent
+         nativeMenuItem
++        nativeControl
+         caption
+         blockedByModal
+         obscured
+         noTarget
+         refused
+-      # False when kind != view/nativeMenuItem: nothing was sent.
++      # False when kind != view/nativeMenuItem/nativeControl: nothing was sent.
+       boolean dispatched
+       optional Ref ref
+       # kind == webContent: the page target to drive with Input.* / Playwright.
+@@ -141,8 +146,17 @@ experimental domain Executor
+       optional integer commandId
+       optional string accelerator
+       optional array of MenuItem children
++      # "nativeSurfaces" feature: a control of a native window (an alert's
++      # button, the print panel's pop-up and its items, a text field). Its
++      # AppKit accessibility role in Chromium's spelling ("button", "checkBox",
++      # "popUpButton", "textField", "staticText", "group", "menuItem") and
++      # value. Static text is in label. Absent for menu items.
++      optional string role
++      optional string value
+ 
+-  # AppKit surfaces outside the views tree.
++  # AppKit surfaces outside the views tree. A window's (alert, panel,
++  # popover) items are its controls, nested as in its accessibility tree;
++  # click one by ref, set a text field with setNativeControlValue.
+   type NativeSurface extends object
+     properties
+       Ref ref
+@@ -169,12 +183,15 @@ experimental domain Executor
+   type KeyResult extends object
+     properties
+       string key
++      # nativeSurface ("nativeSurfaces" feature): Escape closed a native
++      # window (a popover, or an alert's or panel's Cancel).
+       enum handledBy
+         priorityAccelerator
+         menu
+         focusedView
+         accelerator
+         keyEquivalent
++        nativeSurface
+         none
+       optional string hint
+ 
+@@ -311,7 +328,9 @@ experimental domain Executor
+       array of WindowTree trees
+ 
+   # M1. Async. windowId: the stitched window. ref: one widget, or a view
+-  # cropped from its widget.
++  # cropped from its widget, or ("nativeSurfaces") a native window "n<number>"
++  # drawn by AppKit in-process, always at its backing scale (scale does not
++  # apply; the returned scale says so).
+   command screenshot
+     parameters
+       optional WindowId windowId
+@@ -397,6 +416,14 @@ experimental domain Executor
+     returns
+       array of Command commands
+ 
++  # "nativeSurfaces" feature. Async. Replaces the text of a native window's
++  # text field (ref from NativeSurface.items) as typing does, then ends
++  # editing.
++  command setNativeControlValue
++    parameters
++      Ref ref
++      string value
++
+   # M1. Close every open native and views menu.
+   command cancelMenus
+ 
+diff --git a/chrome/browser/devtools/inspector_protocol_config.json b/chrome/browser/devtools/inspector_protocol_config.json
+--- a/chrome/browser/devtools/inspector_protocol_config.json
++++ b/chrome/browser/devtools/inspector_protocol_config.json
+@@ -72,7 +72,7 @@
+             },
+             {
+                 "domain": "Executor",
+-                "async": [ "screenshot", "click", "dispatchMouseEvent", "pressKeys", "insertText", "runCommand", "loadProfile", "createTab" ]
++                "async": [ "screenshot", "click", "dispatchMouseEvent", "pressKeys", "insertText", "runCommand", "loadProfile", "createTab", "setNativeControlValue" ]
+             }
+         ]
+     },
+diff --git a/chrome/browser/ui/views/executor/BUILD.gn b/chrome/browser/ui/views/executor/BUILD.gn
+--- a/chrome/browser/ui/views/executor/BUILD.gn
++++ b/chrome/browser/ui/views/executor/BUILD.gn
+@@ -41,6 +41,8 @@ source_set("executor") {
+     "key_parser.h",
+     "native_menu_tracker_mac.h",
+     "native_menu_tracker_mac.mm",
++    "native_window_controls_mac.h",
++    "native_window_controls_mac.mm",
+     "profiles.cc",
+     "profiles.h",
+     "tab_model.cc",
+diff --git a/chrome/browser/ui/views/executor/executor_handler.cc b/chrome/browser/ui/views/executor/executor_handler.cc
+--- a/chrome/browser/ui/views/executor/executor_handler.cc
++++ b/chrome/browser/ui/views/executor/executor_handler.cc
+@@ -30,6 +30,7 @@
+ #include "chrome/browser/ui/views/executor/command_names.h"
+ #include "chrome/browser/ui/views/executor/key_parser.h"
+ #include "chrome/browser/ui/views/executor/native_menu_tracker_mac.h"
++#include "chrome/browser/ui/views/executor/native_window_controls_mac.h"
+ #include "chrome/browser/ui/views/executor/profiles.h"
+ #include "chrome/browser/ui/views/executor/tab_model.h"
+ #include "chrome/browser/ui/views/executor/ui_input_injector.h"
+@@ -54,9 +55,9 @@ using Backend = protocol::Executor::Backend;
+ constexpr char kProtocolVersion[] = "1.3";
+ // Feature groups this build implements; the agent server probes them to
+ // detect partial builds.
+-constexpr const char* kFeatures[] = {"ui",        "tabs",     "profiles",
+-                                     "sessions",  "downloads", "agents",
+-                                     "permissions"};
++constexpr const char* kFeatures[] = {"ui",          "tabs",      "profiles",
++                                     "sessions",    "downloads", "agents",
++                                     "permissions", "nativeSurfaces"};
+ 
+ // A menu the agent opened takes no mouse capture and no key monitor, so the
+ // person cannot dismiss it with Escape or a click elsewhere in the window. It
+@@ -191,6 +192,17 @@ void SendCommand(
+   callback->sendSuccess((*outcome)->executed, std::nullopt);
+ }
+ 
++void SendNativeValue(
++    std::unique_ptr<Backend::SetNativeControlValueCallback> callback,
++    std::optional<base::expected<void, std::string>> outcome) {
++  // Still inside a nested loop the edit started: it was made.
++  if (outcome && !outcome->has_value()) {
++    callback->sendFailure(Response::ServerError(outcome->error()));
++    return;
++  }
++  callback->sendSuccess();
++}
++
+ void SendScreenshot(std::unique_ptr<Backend::ScreenshotCallback> callback,
+                     CaptureResult result) {
+   if (!result.error.empty()) {
+@@ -279,6 +291,7 @@ ExecutorHandler::ExecutorHandler(protocol::UberDispatcher* dispatcher,
+   frontend_ =
+       std::make_unique<protocol::Executor::Frontend>(dispatcher->channel());
+   StartNativeMenuTracking();
++  StartNativeWindowTracking();
+   registry_observation_.Observe(&AgentRegistry::Get());
+   regeneration_subscription_ =
+       AgentServerInfo::Get().RegisterRegenerationRequested(base::BindRepeating(
+@@ -368,6 +381,26 @@ void ExecutorHandler::Screenshot(std::optional<int> window_id,
+         Response::InvalidParams("scale must be 'device' or 'dip'"));
+     return;
+   }
++  // An AppKit window outside the compositor (an alert, the print panel, a
++  // popover) is drawn by AppKit in-process, always at its backing scale:
++  // `scale` does not apply, and the reply's scale says how many pixels make a
++  // DIP.
++  if (ref && !ref->empty() && (*ref)[0] == kNativeWindowRefPrefix) {
++    base::expected<NativeWindowCapture, std::string> capture =
++        CaptureNativeWindow(*ref);
++    if (!capture.has_value()) {
++      callback->sendFailure(Response::InvalidParams(capture.error()));
++      return;
++    }
++    const double capture_scale = capture->scale;
++    callback->sendSuccess(
++        protocol::Binary::fromVector(std::move(capture->png)),
++        ToProtocolRect(capture->bounds), capture_scale,
++        std::make_unique<protocol::Array<std::string>>(
++            std::vector<std::string>{*ref}),
++        std::make_unique<protocol::Array<std::string>>());
++    return;
++  }
+   base::expected<CaptureTarget, std::string> target =
+       ResolveCaptureTarget(window_id, ref);
+   if (!target.has_value()) {
+@@ -561,6 +594,21 @@ Response ExecutorHandler::ListCommands(
+   return Response::Success();
+ }
+ 
++void ExecutorHandler::SetNativeControlValue(
++    const std::string& ref,
++    const std::string& value,
++    std::unique_ptr<SetNativeControlValueCallback> callback) {
++  if (ref.empty() || ref[0] != kNativeWindowRefPrefix) {
++    callback->sendFailure(Response::InvalidParams(base::StrCat(
++        {"'", ref, "' is not a native window control (n...); views text "
++                   "fields take insertText"})));
++    return;
++  }
++  RunAgentUiActionWithReply<base::expected<void, std::string>>(
++      base::BindOnce(&SetNativeWindowControlValue, ref, value),
++      base::BindOnce(&SendNativeValue, std::move(callback)));
++}
++
+ Response ExecutorHandler::CancelMenus() {
+   CancelNativeMenus();
+   views::MenuController::CancelAllActive();
+diff --git a/chrome/browser/ui/views/executor/executor_handler.h b/chrome/browser/ui/views/executor/executor_handler.h
+--- a/chrome/browser/ui/views/executor/executor_handler.h
++++ b/chrome/browser/ui/views/executor/executor_handler.h
+@@ -104,6 +104,10 @@ class ExecutorHandler : public DomainHandler,
+       std::optional<int> window_id,
+       std::unique_ptr<protocol::Array<protocol::Executor::Command>>*
+           out_commands) override;
++  void SetNativeControlValue(
++      const std::string& ref,
++      const std::string& value,
++      std::unique_ptr<SetNativeControlValueCallback> callback) override;
+   protocol::Response CancelMenus() override;
+   protocol::Response GetTabModel(
+       std::optional<int> window_id,
+diff --git a/chrome/browser/ui/views/executor/native_menu_tracker_mac.h b/chrome/browser/ui/views/executor/native_menu_tracker_mac.h
+--- a/chrome/browser/ui/views/executor/native_menu_tracker_mac.h
++++ b/chrome/browser/ui/views/executor/native_menu_tracker_mac.h
+@@ -36,6 +36,11 @@ struct NativeMenuItem {
+   std::optional<int> command_id;
+   // Playwright key syntax, for example "Meta+Shift+T". Empty if none.
+   std::string accelerator;
++  // A native window's control (native_window_controls_mac.h): its
++  // accessibility role ("button", "staticText", ...) and value. Menu items
++  // leave both empty.
++  std::string role;
++  std::optional<std::string> value;
+   std::vector<NativeMenuItem> children;
+ };
+ 
+diff --git a/chrome/browser/ui/views/executor/native_window_controls_mac.h b/chrome/browser/ui/views/executor/native_window_controls_mac.h
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/ui/views/executor/native_window_controls_mac.h
+@@ -0,0 +1,104 @@
++// Copyright 2026 The Executor Browser Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_UI_VIEWS_EXECUTOR_NATIVE_WINDOW_CONTROLS_MAC_H_
++#define CHROME_BROWSER_UI_VIEWS_EXECUTOR_NATIVE_WINDOW_CONTROLS_MAC_H_
++
++#include <stdint.h>
++
++#include <optional>
++#include <string>
++#include <vector>
++
++#include "base/types/expected.h"
++#include "chrome/browser/ui/views/executor/native_menu_tracker_mac.h"
++#include "ui/gfx/geometry/rect.h"
++
++// The controls of AppKit windows that are not views widgets ("n" refs): an
++// NSAlert (quit with downloads in progress, message boxes), the system print
++// panel and the sheets it opens, NSPopovers (Helium's translation popover),
++// the "Hold ⌘Q to Quit" panel. Each control is read and operated through its
++// own NSAccessibility implementation, the objects VoiceOver reads, but with
++// plain Objective-C calls inside the browser process: no Accessibility or
++// Screen Recording grant is involved, and nothing is posted to the window
++// server. Content that another process draws (a share extension's remote
++// view) has no in-process controls and stays out of reach.
++//
++// Refs are "n<windowNumber>" for the window and
++// "n<windowNumber>.<i>[.<j>]*~<check>" for a control: the path of child
++// indices from the window's content view, and a hash of the role and label
++// the control was listed with. An NSPopUpButton's children are its menu
++// items. A ref whose path leads to another control once the window changed
++// fails instead of pressing that control. UI thread only; the actions must
++// run inside RunAgentUiAction(), where a nested loop they enter keeps running
++// tasks.
++namespace executor {
++
++// Starts tracking shown NSPopovers, so that Escape can close them. Idempotent.
++void StartNativeWindowTracking();
++
++// The controls of the native window with `window_number`, depth first, as
++// NativeMenuItems with `role` set ("button", "checkBox", "popUpButton",
++// "textField", "staticText", "group", ...: AppKit's AX role without "AX" and
++// with a lowercase first letter, the shape of Chromium's role names). Static
++// text is in `label`, and an unlabeled stepper or scroll bar part has its
++// subrole there ("incrementArrow"). `enabled` is the control's own state, and
++// for an element without one (a group, a stepper's arrows) its container's. A
++// secure text field never reports its value. Empty if the window is gone or
++// is a views widget. Bounded in size and time.
++std::vector<NativeMenuItem> DescribeNativeWindowControls(
++    int64_t window_number);
++
++// What a person's click does to the control at `ref`: presses a button,
++// toggles a checkbox, chooses a pop-up button's item (its item ref), or opens
++// the menu of another pop-up control (the menu is then an "m" native menu).
++// An app-modal session the press ends returns to its caller.
++base::expected<void, std::string> PressNativeWindowControl(
++    const std::string& ref);
++
++// Replaces the text of the text field at `ref` as typing does (through the
++// field editor), then ends editing, so the field validates, updates what it
++// is bound to and sends its action.
++base::expected<void, std::string> SetNativeWindowControlValue(
++    const std::string& ref,
++    const std::string& value);
++
++// What Escape does for a person in the first of `window_numbers` that takes
++// it: closes a popover, or clicks the button whose key equivalent is Escape
++// (an alert's or the print panel's Cancel). A window with a sheet leaves
++// Escape to the sheet. Returns that window's ref, or std::nullopt if none of
++// them takes Escape.
++std::optional<std::string> DismissNativeWindowForEscape(
++    const std::vector<int64_t>& window_numbers);
++
++// The ref of the first of `window_numbers` whose content another process
++// draws entirely (a share extension's window: only "remoteView" items), or
++// std::nullopt. Neither Escape nor any control reaches such a window.
++std::optional<std::string> RemoteViewNativeWindow(
++    const std::vector<int64_t>& window_numbers);
++
++struct NativeWindowCapture {
++  NativeWindowCapture();
++  NativeWindowCapture(NativeWindowCapture&&);
++  NativeWindowCapture& operator=(NativeWindowCapture&&);
++  ~NativeWindowCapture();
++
++  // PNG bytes.
++  std::vector<uint8_t> png;
++  // Screen DIP.
++  gfx::Rect bounds;
++  // Image pixels per DIP (the window's backing scale).
++  double scale = 1.0;
++};
++
++// The native window at `ref` ("n<windowNumber>") drawn in-process by AppKit
++// (-[NSView cacheDisplayInRect:toBitmapImageRep:]), always at the window's
++// backing scale. Views AppKit composites out of process (vibrancy, remote
++// views) may come out blank.
++base::expected<NativeWindowCapture, std::string> CaptureNativeWindow(
++    const std::string& ref);
++
++}  // namespace executor
++
++#endif  // CHROME_BROWSER_UI_VIEWS_EXECUTOR_NATIVE_WINDOW_CONTROLS_MAC_H_
+diff --git a/chrome/browser/ui/views/executor/native_window_controls_mac.mm b/chrome/browser/ui/views/executor/native_window_controls_mac.mm
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/ui/views/executor/native_window_controls_mac.mm
+@@ -0,0 +1,785 @@
++// Copyright 2026 The Executor Browser Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/ui/views/executor/native_window_controls_mac.h"
++
++#import <AppKit/AppKit.h>
++
++#include <algorithm>
++#include <string_view>
++#include <utility>
++
++#include "base/apple/foundation_util.h"
++#include "base/containers/span.h"
++#include "base/hash/hash.h"
++#include "base/strings/strcat.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/strings/string_split.h"
++#include "base/strings/string_util.h"
++#include "base/strings/stringprintf.h"
++#include "base/strings/sys_string_conversions.h"
++#include "base/time/time.h"
++#include "chrome/browser/ui/views/executor/widget_enumerator.h"
++#include "ui/gfx/mac/coordinate_conversion.h"
++#include "ui/gfx/native_ui_types.h"
++#include "ui/views/widget/widget.h"
++
++namespace executor {
++
++namespace {
++
++// Bounds on one window's description. The print panel has a few hundred
++// elements; anything much bigger is not a dialog.
++constexpr int kMaxControls = 600;
++constexpr int kMaxDepth = 24;
++// Reading an element that another process draws can wait on that process.
++constexpr base::TimeDelta kDescribeBudget = base::Milliseconds(250);
++// The role and label of content another process draws (IsRemoteView()).
++constexpr char kRemoteViewRole[] = "remoteView";
++constexpr char kRemoteViewLabel[] =
++    "drawn by another process; not readable in-process";
++// The error for an action on a remoteView.
++constexpr std::string_view kRemoteViewHint =
++    " is drawn by another process (a macOS view service) and cannot be "
++    "operated from the browser; Escape closes a popover (Translate), and "
++    "anything else (a share extension's window) needs a person: "
++    "request_attention";
++
++// Shown popovers, for Escape. Weak: a popover that goes away leaves.
++NSHashTable<NSPopover*>* ShownPopovers() {
++  static NSHashTable<NSPopover*>* popovers =
++      [NSHashTable weakObjectsHashTable];
++  return popovers;
++}
++
++// A web contents view (RenderWidgetHostViewCocoa) turns on renderer
++// accessibility for the whole process once it is asked for its role, so it is
++// never read. Native windows that host one are pages (date and color pickers),
++// which page APIs reach.
++bool IsWebContentsClass(Class cls) {
++  return [NSStringFromClass(cls) hasPrefix:@"RenderWidget"];
++}
++
++// The window with `number` if EnumerateNativeWindows() lists it and it is
++// not a page's window, or nil.
++NSWindow* NativeWindowForNumber(int64_t number) {
++  NSWindow* window =
++      [NSApp windowWithWindowNumber:static_cast<NSInteger>(number)];
++  if (!IsReportableNativeWindow(gfx::NativeWindow(window)) ||
++      IsWebContentsClass([window class])) {
++    return nil;
++  }
++  return window;
++}
++
++std::string RefForWindowNumber(int64_t number) {
++  return kNativeWindowRefPrefix + base::NumberToString(number);
++}
++
++struct ParsedRef {
++  int64_t window_number = 0;
++  std::vector<size_t> path;
++  // The control's RefCheck() when the ref was listed, if the ref has one.
++  std::optional<std::string> check;
++};
++
++// The suffix of a control's ref ("~" and six hex digits): a hash of the role
++// and label it was listed with. A ref whose path now leads to another control
++// (the window changed: a disclosure opened, the printer changed) fails
++// instead of pressing whatever sits at that path now.
++constexpr char kRefCheckSeparator = '~';
++
++std::string RefCheck(std::string_view role, std::string_view label) {
++  const uint32_t hash =
++      base::PersistentHash(base::StrCat({role, "\n", label}));
++  return base::StringPrintf("%06x", hash & 0xffffff);
++}
++
++std::string WithCheck(const std::string& path,
++                      std::string_view role,
++                      std::string_view label) {
++  return base::StrCat(
++      {path, std::string(1, kRefCheckSeparator), RefCheck(role, label)});
++}
++
++// "n<windowNumber>[.<index>]*[~<check>]".
++std::optional<ParsedRef> ParseRef(const std::string& ref) {
++  if (ref.size() < 2 || ref[0] != kNativeWindowRefPrefix) {
++    return std::nullopt;
++  }
++  std::string_view body = std::string_view(ref).substr(1);
++  ParsedRef parsed;
++  if (const size_t tilde = body.find(kRefCheckSeparator);
++      tilde != std::string_view::npos) {
++    parsed.check = std::string(body.substr(tilde + 1));
++    body = body.substr(0, tilde);
++  }
++  const std::vector<std::string_view> parts = base::SplitStringPiece(
++      body, ".", base::KEEP_WHITESPACE, base::SPLIT_WANT_ALL);
++  if (parts.empty() ||
++      !base::StringToInt64(parts.front(), &parsed.window_number)) {
++    return std::nullopt;
++  }
++  for (size_t i = 1; i < parts.size(); ++i) {
++    size_t index = 0;
++    if (!base::StringToSizeT(parts[i], &index)) {
++      return std::nullopt;
++    }
++    parsed.path.push_back(index);
++  }
++  return parsed;
++}
++
++// The unignored accessibility children of `element`, as an assistive app
++// sees them, without web contents views.
++NSArray* ChildrenOf(id element) {
++  if (![element respondsToSelector:@selector(accessibilityChildren)]) {
++    return @[];
++  }
++  NSArray* children = [(id<NSAccessibility>)element accessibilityChildren];
++  if (!children.count) {
++    return @[];
++  }
++  NSMutableArray* result = [NSMutableArray array];
++  for (id child in NSAccessibilityUnignoredChildren(children)) {
++    if (!IsWebContentsClass([child class])) {
++      [result addObject:child];
++    }
++  }
++  return result;
++}
++
++NSString* AXRoleOf(id element) {
++  if ([element respondsToSelector:@selector(accessibilityRole)]) {
++    return [(id<NSAccessibility>)element accessibilityRole];
++  }
++  return nil;
++}
++
++NSString* AXSubroleOf(id element) {
++  if ([element respondsToSelector:@selector(accessibilitySubrole)]) {
++    return [(id<NSAccessibility>)element accessibilitySubrole];
++  }
++  return nil;
++}
++
++// Whether `element` can be operated, inside a container that can be
++// (`container_enabled`). Controls and their cells have an enabled state
++// (AXEnabled). Containers (a group, a split view, a scroll area) and the parts
++// AppKit makes for a control (a stepper's arrows, a scroll bar's parts) have
++// no AXEnabled attribute, and isAccessibilityEnabled is NO for them whatever
++// their control's state (the print panel's, 2026-10-25): they take the state
++// of what they are in.
++bool IsAXEnabled(id element, bool container_enabled) {
++  if (!container_enabled) {
++    return false;
++  }
++#pragma clang diagnostic push
++#pragma clang diagnostic ignored "-Wdeprecated-declarations"
++  if ([element respondsToSelector:@selector(accessibilityAttributeNames)] &&
++      ![[element accessibilityAttributeNames]
++          containsObject:NSAccessibilityEnabledAttribute]) {
++    return true;
++  }
++#pragma clang diagnostic pop
++  return ![element respondsToSelector:@selector(isAccessibilityEnabled)] ||
++         [(id<NSAccessibility>)element isAccessibilityEnabled];
++}
++
++// "AXButton" -> "button", "AXPopUpButton" -> "popUpButton": the shape of
++// Chromium's role names (ui::ToString(ax::mojom::Role)).
++std::string RoleName(NSString* ax_role) {
++  std::string role = base::SysNSStringToUTF8(ax_role ?: @"");
++  if (role.starts_with("AX")) {
++    role.erase(0, 2);
++  }
++  if (role.empty()) {
++    return "unknown";
++  }
++  role[0] = base::ToLowerASCII(role[0]);
++  return role;
++}
++
++// The control behind an element: AppKit exposes controls, and older ones
++// their cells.
++NSControl* ControlOf(id element) {
++  if (NSControl* control = base::apple::ObjCCast<NSControl>(element)) {
++    return control;
++  }
++  if (NSCell* cell = base::apple::ObjCCast<NSCell>(element)) {
++    return base::apple::ObjCCast<NSControl>(cell.controlView);
++  }
++  return nil;
++}
++
++NSPopUpButton* PopUpOf(id element) {
++  return base::apple::ObjCCast<NSPopUpButton>(ControlOf(element));
++}
++
++// The unlabeled parts AppKit makes for a control: a stepper's or a scroll
++// bar's arrows and a scroll bar's page areas. Their subrole says what they
++// do.
++bool IsControlPartSubrole(NSString* subrole) {
++  return [subrole isEqualToString:NSAccessibilityIncrementArrowSubrole] ||
++         [subrole isEqualToString:NSAccessibilityDecrementArrowSubrole] ||
++         [subrole isEqualToString:NSAccessibilityIncrementPageSubrole] ||
++         [subrole isEqualToString:NSAccessibilityDecrementPageSubrole];
++}
++
++// What `element` is listed as: its accessibility label or title; for static
++// text without one, its text; for an unlabeled control part, its subrole
++// ("incrementArrow").
++std::string LabelOf(id element, const std::string& role, NSString* subrole) {
++  id<NSAccessibility> ax = element;
++  NSString* label = nil;
++  if ([element respondsToSelector:@selector(accessibilityLabel)]) {
++    label = [ax accessibilityLabel];
++  }
++  if (!label.length &&
++      [element respondsToSelector:@selector(accessibilityTitle)]) {
++    label = [ax accessibilityTitle];
++  }
++  if (!label.length && role == "staticText" &&
++      [element respondsToSelector:@selector(accessibilityValue)]) {
++    label = base::apple::ObjCCast<NSString>([ax accessibilityValue]);
++  }
++  if (!label.length && IsControlPartSubrole(subrole)) {
++    return RoleName(subrole);
++  }
++  return base::SysNSStringToUTF8(label ?: @"");
++}
++
++bool IsSecure(id element, NSString* subrole) {
++  return [subrole isEqualToString:NSAccessibilitySecureTextFieldSubrole] ||
++         [ControlOf(element) isKindOfClass:[NSSecureTextField class]];
++}
++
++// Content a macOS view service draws in another process: an NSRemoteView
++// (ViewBridge) showing a layer host, which the accessibility tree skips for
++// an NSAccessibilityRemoteUIElement, a token for the other process's tree
++// with no in-process parent or children. The system Translate popover
++// (TranslationUI) is such a view, as are share extensions. In-process there
++// is nothing to read and no pixels; reading them would take the
++// Accessibility grant, capturing them Screen Recording.
++bool IsRemoteView(id element) {
++  static Class remote_element_class =
++      NSClassFromString(@"NSAccessibilityRemoteUIElement");
++  if (remote_element_class && [element isKindOfClass:remote_element_class]) {
++    return true;
++  }
++  NSView* view = base::apple::ObjCCast<NSView>(element);
++  if (!view) {
++    return false;
++  }
++  return [NSStringFromClass([view class]) hasSuffix:@"RemoteView"] ||
++         (view.layer &&
++          [NSStringFromClass([view.layer class]) hasSuffix:@"LayerHost"]);
++}
++
++// Performs `action` through the informal (pre-10.10) protocol if `element`
++// lists it, as an assistive app's AXUIElementPerformAction() does. Every
++// element answers this protocol; AppKit forwards it to the NSAccessibility
++// methods of elements that implement those. Returns whether it was listed.
++bool PerformListedAction(id element, NSString* action) {
++#pragma clang diagnostic push
++#pragma clang diagnostic ignored "-Wdeprecated-declarations"
++  if (![element respondsToSelector:@selector(accessibilityActionNames)] ||
++      ![[element accessibilityActionNames] containsObject:action]) {
++    return false;
++  }
++  [element accessibilityPerformAction:action];
++  return true;
++#pragma clang diagnostic pop
++}
++
++// -[NSApplication stopModalWithCode:], which an alert's or panel's button
++// calls, takes effect only when the modal loop dequeues its next event; a
++// press from outside event handling sends one, as
++// MessagePumpNSApplication::Quit does for nested loops.
++void WakeModalLoop() {
++  [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined
++                                      location:NSZeroPoint
++                                 modifierFlags:0
++                                     timestamp:0
++                                  windowNumber:0
++                                       context:nil
++                                       subtype:0
++                                         data1:0
++                                         data2:0]
++           atStart:NO];
++}
++
++struct DescribeBudget {
++  base::TimeTicks deadline;
++  int controls = 0;
++
++  bool Exhausted() const {
++    return controls >= kMaxControls || base::TimeTicks::Now() > deadline;
++  }
++};
++
++void DescribePopUpItems(NSPopUpButton* popup,
++                        const std::string& path,
++                        NativeMenuItem& out) {
++  [popup.menu update];
++  // A pull-down's first item is its title, not a choice.
++  const NSInteger first = popup.pullsDown ? 1 : 0;
++  for (NSInteger i = first; i < popup.numberOfItems; ++i) {
++    NSMenuItem* menu_item = [popup itemAtIndex:i];
++    if (!menu_item || menu_item.hidden) {
++      continue;
++    }
++    NativeMenuItem item;
++    item.role = "menuItem";
++    item.separator = menu_item.separatorItem;
++    item.label = base::SysNSStringToUTF8(menu_item.title ?: @"");
++    item.ref = WithCheck(base::StrCat({path, ".", base::NumberToString(i)}),
++                         item.role, item.label);
++    item.enabled = menu_item.enabled;
++    item.checked = !popup.pullsDown && menu_item == popup.selectedItem;
++    out.children.push_back(std::move(item));
++  }
++}
++
++// `path` is the element's ref without its check; its children's paths extend
++// it.
++void DescribeElement(id element,
++                     const std::string& path,
++                     int depth,
++                     bool container_enabled,
++                     DescribeBudget& budget,
++                     std::vector<NativeMenuItem>& out) {
++  if (!element || depth > kMaxDepth || budget.Exhausted()) {
++    return;
++  }
++  ++budget.controls;
++  id<NSAccessibility> ax = element;
++  NSString* subrole = AXSubroleOf(element);
++
++  NativeMenuItem item;
++  if (IsRemoteView(element)) {
++    item.role = kRemoteViewRole;
++    item.label = kRemoteViewLabel;
++    item.ref = WithCheck(path, item.role, item.label);
++    out.push_back(std::move(item));
++    return;
++  }
++  item.role = RoleName(AXRoleOf(element));
++  item.enabled = IsAXEnabled(element, container_enabled);
++  item.label = LabelOf(element, item.role, subrole);
++  item.ref = WithCheck(path, item.role, item.label);
++  if (!IsSecure(element, subrole) &&
++      [element respondsToSelector:@selector(accessibilityValue)]) {
++    id value = [ax accessibilityValue];
++    if (NSString* text = base::apple::ObjCCast<NSString>(value)) {
++      // Static text without a label has its text as its label already.
++      if (text.length && !(item.role == "staticText" &&
++                           item.label == base::SysNSStringToUTF8(text))) {
++        item.value = base::SysNSStringToUTF8(text);
++      }
++    } else if (NSNumber* number = base::apple::ObjCCast<NSNumber>(value)) {
++      if (item.role == "checkBox" || item.role == "radioButton") {
++        item.checked = number.integerValue == 1;
++      } else {
++        item.value = base::SysNSStringToUTF8(number.stringValue);
++      }
++    }
++  }
++
++  if (NSPopUpButton* popup = PopUpOf(element)) {
++    DescribePopUpItems(popup, path, item);
++    if (!popup.pullsDown && popup.titleOfSelectedItem.length) {
++      item.value = base::SysNSStringToUTF8(popup.titleOfSelectedItem);
++    }
++  } else {
++    NSArray* children = ChildrenOf(element);
++    for (NSUInteger i = 0; i < children.count; ++i) {
++      DescribeElement(children[i],
++                      base::StrCat({path, ".", base::NumberToString(i)}),
++                      depth + 1, item.enabled, budget, item.children);
++    }
++  }
++  out.push_back(std::move(item));
++}
++
++struct ResolvedControl {
++  NSWindow* __strong window = nil;
++  id __strong element = nil;
++  // A pop-up button's item: the button, and the item's index in it.
++  NSPopUpButton* __strong popup = nil;
++  NSInteger item_index = -1;
++  // IsAXEnabled() along the path.
++  bool enabled = true;
++};
++
++// The RefCheck() of what `resolved` is now, as DescribeElement() lists it.
++std::string CurrentRefCheck(const ResolvedControl& resolved) {
++  if (resolved.popup) {
++    NSMenuItem* item = [resolved.popup itemAtIndex:resolved.item_index];
++    return RefCheck("menuItem", base::SysNSStringToUTF8(item.title ?: @""));
++  }
++  if (IsRemoteView(resolved.element)) {
++    return RefCheck(kRemoteViewRole, kRemoteViewLabel);
++  }
++  const std::string role = RoleName(AXRoleOf(resolved.element));
++  return RefCheck(
++      role, LabelOf(resolved.element, role, AXSubroleOf(resolved.element)));
++}
++
++// Walks `ref`'s path the way DescribeNativeWindowControls() numbered it, and
++// checks that it leads to the control the ref was listed for.
++base::expected<ResolvedControl, std::string> ResolveControl(
++    const std::string& ref) {
++  std::optional<ParsedRef> parsed = ParseRef(ref);
++  if (!parsed) {
++    return base::unexpected(
++        base::StrCat({"Bad native window ref '", ref, "'"}));
++  }
++  ResolvedControl resolved;
++  resolved.window = NativeWindowForNumber(parsed->window_number);
++  if (!resolved.window) {
++    return base::unexpected(base::StrCat(
++        {"Native window ", RefForWindowNumber(parsed->window_number),
++         " is not open any more"}));
++  }
++  // A window with a sheet takes no input but the sheet's, a person's clicks
++  // included.
++  if (NSWindow* sheet = resolved.window.attachedSheet) {
++    return base::unexpected(base::StrCat(
++        {"Native window ", RefForWindowNumber(parsed->window_number),
++         " is behind its sheet ",
++         RefForWindowNumber(static_cast<int64_t>(sheet.windowNumber)),
++         "; answer the sheet first"}));
++  }
++  if (parsed->path.empty()) {
++    return base::unexpected(base::StrCat(
++        {ref, " is a window; act on one of its controls (see ui.snapshot)"}));
++  }
++  id element = resolved.window.contentView;
++  for (size_t i = 0; i < parsed->path.size(); ++i) {
++    const size_t index = parsed->path[i];
++    if (NSPopUpButton* popup = PopUpOf(element)) {
++      if (i + 1 != parsed->path.size() ||
++          index >= static_cast<size_t>(popup.numberOfItems)) {
++        return base::unexpected(
++            base::StrCat({"No item at ", ref, " (take a new ui.snapshot)"}));
++      }
++      resolved.popup = popup;
++      resolved.item_index = static_cast<NSInteger>(index);
++      break;
++    }
++    NSArray* children = ChildrenOf(element);
++    if (index >= children.count) {
++      return base::unexpected(
++          base::StrCat({"No control at ", ref,
++                        " (the window changed; take a new ui.snapshot)"}));
++    }
++    element = children[index];
++    resolved.enabled = IsAXEnabled(element, resolved.enabled);
++  }
++  resolved.element = resolved.popup ?: element;
++  if (parsed->check && *parsed->check != CurrentRefCheck(resolved)) {
++    return base::unexpected(base::StrCat(
++        {"The control at ", ref,
++         " is not the one listed any more (the window changed); take a new "
++         "ui.snapshot"}));
++  }
++  return resolved;
++}
++
++// Chooses item `index` of `popup` as choosing it in the open menu does.
++base::expected<void, std::string> ChoosePopUpItem(NSPopUpButton* popup,
++                                                  NSInteger index,
++                                                  const std::string& ref) {
++  [popup.menu update];
++  NSMenuItem* item = [popup itemAtIndex:index];
++  if (!popup.enabled || !item || item.separatorItem || item.hidden ||
++      !item.enabled) {
++    return base::unexpected(base::StrCat({"Item ", ref, " is disabled"}));
++  }
++  if (item.action) {
++    // The item's action: a pull-down item's own command, or the pop-up
++    // cell's, which selects the item and sends the button's action.
++    [popup.menu performActionForItemAtIndex:index];
++  } else {
++    [popup selectItemAtIndex:index];
++    [popup sendAction:popup.action to:popup.target];
++  }
++  return base::ok();
++}
++
++NSButton* FindEscapeButton(NSView* view) {
++  NSButton* button = base::apple::ObjCCast<NSButton>(view);
++  if (button && button.enabled && !button.hiddenOrHasHiddenAncestor &&
++      [button.keyEquivalent isEqualToString:@"\033"]) {
++    return button;
++  }
++  for (NSView* child in view.subviews) {
++    if (NSButton* found = FindEscapeButton(child)) {
++      return found;
++    }
++  }
++  return nil;
++}
++
++}  // namespace
++
++NativeWindowCapture::NativeWindowCapture() = default;
++NativeWindowCapture::NativeWindowCapture(NativeWindowCapture&&) = default;
++NativeWindowCapture& NativeWindowCapture::operator=(NativeWindowCapture&&) =
++    default;
++NativeWindowCapture::~NativeWindowCapture() = default;
++
++void StartNativeWindowTracking() {
++  static bool started = false;
++  if (started) {
++    return;
++  }
++  started = true;
++  NSNotificationCenter* center = NSNotificationCenter.defaultCenter;
++  [center addObserverForName:NSPopoverDidShowNotification
++                      object:nil
++                       queue:nil
++                  usingBlock:^(NSNotification* notification) {
++                    if (NSPopover* popover = base::apple::ObjCCast<NSPopover>(
++                            notification.object)) {
++                      [ShownPopovers() addObject:popover];
++                    }
++                  }];
++  [center addObserverForName:NSPopoverDidCloseNotification
++                      object:nil
++                       queue:nil
++                  usingBlock:^(NSNotification* notification) {
++                    [ShownPopovers() removeObject:notification.object];
++                  }];
++}
++
++std::vector<NativeMenuItem> DescribeNativeWindowControls(
++    int64_t window_number) {
++  std::vector<NativeMenuItem> controls;
++  NSWindow* window = NativeWindowForNumber(window_number);
++  if (!window || !window.contentView) {
++    return controls;
++  }
++  DescribeBudget budget;
++  budget.deadline = base::TimeTicks::Now() + kDescribeBudget;
++  const std::string ref = RefForWindowNumber(window_number);
++  NSArray* children = ChildrenOf(window.contentView);
++  for (NSUInteger i = 0; i < children.count; ++i) {
++    DescribeElement(children[i],
++                    base::StrCat({ref, ".", base::NumberToString(i)}),
++                    /*depth=*/0, /*container_enabled=*/true, budget, controls);
++  }
++  return controls;
++}
++
++base::expected<void, std::string> PressNativeWindowControl(
++    const std::string& ref) {
++  base::expected<ResolvedControl, std::string> resolved = ResolveControl(ref);
++  if (!resolved.has_value()) {
++    return base::unexpected(resolved.error());
++  }
++  const bool was_modal = NSApp.modalWindow != nil;
++  if (resolved->popup) {
++    base::expected<void, std::string> chosen =
++        ChoosePopUpItem(resolved->popup, resolved->item_index, ref);
++    if (!chosen.has_value()) {
++      return chosen;
++    }
++  } else {
++    id element = resolved->element;
++    id<NSAccessibility> ax = element;
++    if (IsRemoteView(element)) {
++      return base::unexpected(base::StrCat({ref, kRemoteViewHint}));
++    }
++    if (!resolved->enabled) {
++      return base::unexpected(base::StrCat({ref, " is disabled"}));
++    }
++    NSString* role = AXRoleOf(element);
++    if ([role isEqualToString:NSAccessibilityTextFieldRole] ||
++        [role isEqualToString:NSAccessibilityTextAreaRole]) {
++      return base::unexpected(
++          base::StrCat({ref, " is a text field; set its text with ",
++                        "ui.setValue('", ref, "', text)"}));
++    }
++    // A pop-up control that is not an NSPopUpButton (SwiftUI's pickers)
++    // opens its menu; the menu is then an open native menu with "m" refs.
++    const bool opens_menu =
++        [role isEqualToString:NSAccessibilityPopUpButtonRole] ||
++        [role isEqualToString:NSAccessibilityMenuButtonRole] ||
++        [role isEqualToString:NSAccessibilityComboBoxRole];
++    BOOL pressed = NO;
++    // AppKit buttons (push buttons, checkboxes, radio buttons) are pressed
++    // the way their key equivalent presses them: -[NSButton performClick:],
++    // which sends the action from the button. The legacy accessibility press
++    // of the button's cell made the print panel's Cancel raise an exception
++    // inside PrintingUI's action, which ends the browser.
++    NSButton* button = base::apple::ObjCCast<NSButton>(ControlOf(element));
++    if (button && !opens_menu &&
++        ![button isKindOfClass:[NSPopUpButton class]]) {
++      if (!button.enabled) {
++        return base::unexpected(base::StrCat({ref, " is disabled"}));
++      }
++      [button performClick:nil];
++      pressed = YES;
++    }
++    // Anything else gets exactly one action, the one it lists. The
++    // NSAccessibility methods also exist on elements that only implement the
++    // informal protocol (a stepper's arrows), where they perform the action
++    // and still return NO: trying them first and the listed action after
++    // pressed an arrow twice.
++    if (!pressed) {
++      pressed = (opens_menu &&
++                 PerformListedAction(element, NSAccessibilityShowMenuAction)) ||
++                PerformListedAction(element, NSAccessibilityPressAction);
++    }
++    if (!pressed && opens_menu &&
++        [element respondsToSelector:@selector(accessibilityPerformShowMenu)]) {
++      pressed = [ax accessibilityPerformShowMenu];
++    }
++    if (!pressed &&
++        [element respondsToSelector:@selector(accessibilityPerformPress)]) {
++      pressed = [ax accessibilityPerformPress];
++    }
++    if (!pressed) {
++      return base::unexpected(base::StrCat(
++          {ref, " (", RoleName(role), ") has no press action"}));
++    }
++  }
++  if (was_modal) {
++    WakeModalLoop();
++  }
++  return base::ok();
++}
++
++base::expected<void, std::string> SetNativeWindowControlValue(
++    const std::string& ref,
++    const std::string& value) {
++  base::expected<ResolvedControl, std::string> resolved = ResolveControl(ref);
++  if (!resolved.has_value()) {
++    return base::unexpected(resolved.error());
++  }
++  if (resolved->popup) {
++    return base::unexpected(base::StrCat(
++        {ref, " is a menu item; choose it with ui.click('", ref, "')"}));
++  }
++  NSString* text = base::SysUTF8ToNSString(value);
++  id element = resolved->element;
++  if (IsRemoteView(element)) {
++    return base::unexpected(base::StrCat({ref, kRemoteViewHint}));
++  }
++  if (NSTextField* field =
++          base::apple::ObjCCast<NSTextField>(ControlOf(element))) {
++    if (!field.editable || !field.enabled) {
++      return base::unexpected(base::StrCat({ref, " is not editable"}));
++    }
++    NSWindow* window = field.window;
++    if (!window || ![window makeFirstResponder:field]) {
++      return base::unexpected(
++          base::StrCat({ref, " did not take the text focus"}));
++    }
++    if (NSTextView* editor =
++            base::apple::ObjCCast<NSTextView>([field currentEditor])) {
++      [editor selectAll:nil];
++      [editor insertText:text replacementRange:NSMakeRange(NSNotFound, 0)];
++    } else {
++      field.stringValue = text;
++    }
++    // Leaving the field ends editing: it validates, updates its bindings and
++    // sends its action (Return would also press the default button).
++    [window makeFirstResponder:nil];
++    return base::ok();
++  }
++  id<NSAccessibility> ax = element;
++  if ([element respondsToSelector:@selector(setAccessibilityValue:)] &&
++      (![element
++          respondsToSelector:@selector(isAccessibilitySelectorAllowed:)] ||
++       [ax isAccessibilitySelectorAllowed:@selector(setAccessibilityValue:)])) {
++    [ax setAccessibilityValue:text];
++    return base::ok();
++  }
++  return base::unexpected(base::StrCat(
++      {ref, " (", RoleName(AXRoleOf(element)), ") does not take text"}));
++}
++
++std::optional<std::string> DismissNativeWindowForEscape(
++    const std::vector<int64_t>& window_numbers) {
++  for (int64_t number : window_numbers) {
++    NSWindow* window = NativeWindowForNumber(number);
++    // A window with a sheet is not the key window; its sheet is, and is
++    // among `window_numbers` itself.
++    if (!window || window.attachedSheet) {
++      continue;
++    }
++    for (NSPopover* popover in ShownPopovers().allObjects) {
++      if (popover.shown &&
++          popover.contentViewController.view.window == window) {
++        [popover performClose:nil];
++        return RefForWindowNumber(number);
++      }
++    }
++    if (NSButton* button = FindEscapeButton(window.contentView)) {
++      const bool was_modal = NSApp.modalWindow != nil;
++      [button performClick:nil];
++      if (was_modal) {
++        WakeModalLoop();
++      }
++      return RefForWindowNumber(number);
++    }
++  }
++  return std::nullopt;
++}
++
++std::optional<std::string> RemoteViewNativeWindow(
++    const std::vector<int64_t>& window_numbers) {
++  for (int64_t number : window_numbers) {
++    const std::vector<NativeMenuItem> controls =
++        DescribeNativeWindowControls(number);
++    if (!controls.empty() &&
++        std::ranges::all_of(controls, [](const NativeMenuItem& item) {
++          return item.role == kRemoteViewRole;
++        })) {
++      return RefForWindowNumber(number);
++    }
++  }
++  return std::nullopt;
++}
++
++base::expected<NativeWindowCapture, std::string> CaptureNativeWindow(
++    const std::string& ref) {
++  std::optional<ParsedRef> parsed = ParseRef(ref);
++  if (!parsed || !parsed->path.empty()) {
++    return base::unexpected(base::StrCat(
++        {"'", ref, "' is not a native window ref (n<number>)"}));
++  }
++  NSWindow* window = NativeWindowForNumber(parsed->window_number);
++  if (!window) {
++    return base::unexpected(
++        base::StrCat({"Native window ", ref, " is not open"}));
++  }
++  // The frame view draws the whole window, title bar included.
++  NSView* view = window.contentView.superview ?: window.contentView;
++  if (!view || NSIsEmptyRect(view.bounds)) {
++    return base::unexpected(base::StrCat({ref, " has nothing to draw"}));
++  }
++  const NSRect rect = view.bounds;
++  NSBitmapImageRep* rep = [view bitmapImageRepForCachingDisplayInRect:rect];
++  if (!rep) {
++    return base::unexpected(base::StrCat({ref, " could not be drawn"}));
++  }
++  [view cacheDisplayInRect:rect toBitmapImageRep:rep];
++  NSData* png = [rep representationUsingType:NSBitmapImageFileTypePNG
++                                  properties:@{}];
++  if (!png.length) {
++    return base::unexpected(base::StrCat({ref, " could not be encoded"}));
++  }
++  const base::span<const uint8_t> bytes = base::apple::NSDataToSpan(png);
++  NativeWindowCapture capture;
++  capture.png.assign(bytes.begin(), bytes.end());
++  capture.bounds = gfx::ScreenRectFromNSRect(window.frame);
++  capture.scale = static_cast<double>(rep.pixelsWide) / NSWidth(rect);
++  return capture;
++}
++
++}  // namespace executor
+diff --git a/chrome/browser/ui/views/executor/ui_input_injector.h b/chrome/browser/ui/views/executor/ui_input_injector.h
+--- a/chrome/browser/ui/views/executor/ui_input_injector.h
++++ b/chrome/browser/ui/views/executor/ui_input_injector.h
+@@ -29,6 +29,9 @@ enum class HitKind {
+   kView,
+   kWebContent,
+   kNativeMenuItem,
++  // A control of a native AppKit window ("n" ref): an alert's button, the
++  // print panel's pop-up item (native_window_controls_mac.h).
++  kNativeControl,
+   kCaption,
+   kBlockedByModal,
+   kObscured,
+@@ -67,8 +70,9 @@ std::optional<MouseButton> ParseMouseButton(std::string_view button);
+ // ui::EventFlags.
+ int EventFlagsFromCdpModifiers(int modifiers);
+ 
+-// Executor.click: a ref ("v", "w", "b" or a native menu item "m"/"mm"), or a
+-// point in window-relative DIP.
++// Executor.click: a ref ("v", "w", "b", a native menu item "m"/"mm" or a
++// native window's control "n<window>.<path>"), or a point in window-relative
++// DIP.
+ struct ClickRequest {
+   ClickRequest();
+   ClickRequest(const ClickRequest&);
+diff --git a/chrome/browser/ui/views/executor/ui_input_injector.mm b/chrome/browser/ui/views/executor/ui_input_injector.mm
+--- a/chrome/browser/ui/views/executor/ui_input_injector.mm
++++ b/chrome/browser/ui/views/executor/ui_input_injector.mm
+@@ -26,6 +26,7 @@
+ #include "chrome/browser/ui/views/executor/command_names.h"
+ #include "chrome/browser/ui/views/executor/key_parser.h"
+ #include "chrome/browser/ui/views/executor/native_menu_tracker_mac.h"
++#include "chrome/browser/ui/views/executor/native_window_controls_mac.h"
+ #include "chrome/browser/ui/views/executor/view_tree.h"
+ #include "chrome/browser/ui/views/executor/widget_enumerator.h"
+ #import "ui/base/cocoa/nsmenuitem_additions.h"
+@@ -564,6 +565,48 @@ KeyOutcome PressChord(const WidgetGroup& group, const std::string& key) {
+     return outcome;
+   }
+ 
++  // Native windows over this window (an alert, the print panel, a popover):
++  // Escape does what it does for a person there, and an app-modal one takes
++  // every other key, as it does for a person's keyboard.
++  std::vector<int64_t> native_windows;
++  std::optional<NativeWindowInfo> modal_native;
++  for (const NativeWindowInfo& info : EnumerateNativeWindows()) {
++    if (!IsSurfaceInGroup(info.window_id, group)) {
++      continue;
++    }
++    native_windows.push_back(info.window_number);
++    if (info.modal && !modal_native) {
++      modal_native = info;
++    }
++  }
++  if (chord->key_code == ui::VKEY_ESCAPE && !chord->flags) {
++    if (std::optional<std::string> dismissed =
++            DismissNativeWindowForEscape(native_windows)) {
++      outcome.handled_by = "nativeSurface";
++      outcome.hint = base::StrCat({"closed ", *dismissed});
++      return outcome;
++    }
++    // A share extension's window: another process draws it and takes its
++    // keys, so Escape here does nothing, for a person's keyboard too.
++    if (std::optional<std::string> remote =
++            RemoteViewNativeWindow(native_windows)) {
++      outcome.hint = base::StrCat(
++          {"Native window ", *remote,
++           " shows content another process draws (a share extension's "
++           "window); Escape does not reach it and the browser cannot operate "
++           "it: a person has to finish or cancel it (request_attention)"});
++      return outcome;
++    }
++  }
++  if (modal_native) {
++    outcome.hint = base::StrCat(
++        {"An app-modal ", modal_native->kind, " (", modal_native->ref,
++         ") is open and takes the keyboard; answer it with ui.click on one "
++         "of its controls (ui.snapshot lists them), or ui.setValue for a "
++         "text field"});
++    return outcome;
++  }
++
+   views::Widget* widget = KeyTargetFor(group);
+   // Accelerators need a visible widget (View::CanHandleAccelerators), and a
+   // minimized window is not visible.
+@@ -701,6 +744,8 @@ std::string_view HitKindToString(HitKind kind) {
+       return "webContent";
+     case HitKind::kNativeMenuItem:
+       return "nativeMenuItem";
++    case HitKind::kNativeControl:
++      return "nativeControl";
+     case HitKind::kCaption:
+       return "caption";
+     case HitKind::kBlockedByModal:
+@@ -796,9 +841,12 @@ HitResult InjectClick(const ClickRequest& request) {
+       return Hit(HitKind::kNativeMenuItem, true, ref);
+     }
+     if (ref[0] == kNativeWindowRefPrefix) {
+-      return Refused(base::StrCat(
+-          {ref, " is an AppKit window outside the views tree; it cannot be "
+-                "clicked. Use request_attention"}));
++      base::expected<void, std::string> pressed =
++          PressNativeWindowControl(ref);
++      if (!pressed.has_value()) {
++        return Hit(HitKind::kNoTarget, false, ref, pressed.error());
++      }
++      return Hit(HitKind::kNativeControl, true, ref);
+     }
+     base::expected<Target, std::string> target = TargetForRef(ref);
+     if (!target.has_value()) {
+diff --git a/chrome/browser/ui/views/executor/view_tree.cc b/chrome/browser/ui/views/executor/view_tree.cc
+--- a/chrome/browser/ui/views/executor/view_tree.cc
++++ b/chrome/browser/ui/views/executor/view_tree.cc
+@@ -15,6 +15,7 @@
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+ #include "chrome/browser/ui/views/executor/native_menu_tracker_mac.h"
++#include "chrome/browser/ui/views/executor/native_window_controls_mac.h"
+ #include "chrome/browser/ui/views/executor/tab_model.h"
+ #include "chrome/browser/ui/views/executor/widget_enumerator.h"
+ #include "components/constrained_window/web_modal_dialog_initiator.h"
+@@ -218,6 +219,12 @@ std::unique_ptr<MenuItem> BuildMenuItem(const NativeMenuItem& item) {
+   if (!item.accelerator.empty()) {
+     node->SetAccelerator(item.accelerator);
+   }
++  if (!item.role.empty()) {
++    node->SetRole(item.role);
++  }
++  if (item.value) {
++    node->SetValue(*item.value);
++  }
+   if (!item.children.empty()) {
+     auto children = std::make_unique<protocol::Array<MenuItem>>();
+     for (const NativeMenuItem& child : item.children) {
+@@ -228,6 +235,19 @@ std::unique_ptr<MenuItem> BuildMenuItem(const NativeMenuItem& item) {
+   return node;
+ }
+ 
++// The first static text in `controls`, depth first, or "".
++std::string FirstStaticText(const std::vector<NativeMenuItem>& controls) {
++  for (const NativeMenuItem& control : controls) {
++    if (control.role == "staticText" && !control.label.empty()) {
++      return control.label;
++    }
++    if (std::string text = FirstStaticText(control.children); !text.empty()) {
++      return text;
++    }
++  }
++  return std::string();
++}
++
+ std::string WindowKind(const BrowserWindowInterface* browser) {
+   if (!browser) {
+     return "other";
+@@ -388,10 +408,26 @@ std::unique_ptr<protocol::Executor::WindowTree> BuildWindowTree(
+                                                  .SetKind(info.kind)
+                                                  .SetModal(info.modal)
+                                                  .Build();
+-    if (!info.title.empty()) {
+-      surface->SetTitle(info.title);
++    // An alert's or panel's buttons, fields and text, operated by ref.
++    const std::vector<NativeMenuItem> controls =
++        DescribeNativeWindowControls(info.window_number);
++    // Alerts and popovers have no window title; their first text says what
++    // they are.
++    std::string title = info.title;
++    if (title.empty()) {
++      title = FirstStaticText(controls);
++    }
++    if (!title.empty()) {
++      surface->SetTitle(title);
+     }
+     surface->SetBounds(ToProtocolRect(info.bounds));
++    if (!controls.empty()) {
++      auto items = std::make_unique<protocol::Array<MenuItem>>();
++      for (const NativeMenuItem& control : controls) {
++        items->push_back(BuildMenuItem(control));
++      }
++      surface->SetItems(std::move(items));
++    }
+     surfaces->push_back(std::move(surface));
+   }
+ 
+diff --git a/chrome/browser/ui/views/executor/widget_enumerator.h b/chrome/browser/ui/views/executor/widget_enumerator.h
+--- a/chrome/browser/ui/views/executor/widget_enumerator.h
++++ b/chrome/browser/ui/views/executor/widget_enumerator.h
+@@ -14,6 +14,7 @@
+ #include "base/functional/callback_helpers.h"
+ #include "base/memory/raw_ptr.h"
+ #include "ui/gfx/geometry/rect.h"
++#include "ui/gfx/native_ui_types.h"
+ 
+ class BrowserWindowInterface;
+ 
+@@ -117,6 +118,8 @@ struct NativeWindowInfo {
+ 
+   // "n<windowNumber>".
+   std::string ref;
++  // -[NSWindow windowNumber].
++  int64_t window_number = 0;
+   // PDL NativeSurface.kind: alert, openPanel, savePanel, popover, printPanel
+   // or other.
+   std::string kind;
+@@ -130,6 +133,11 @@ struct NativeWindowInfo {
+ };
+ std::vector<NativeWindowInfo> EnumerateNativeWindows();
+ 
++// Whether EnumerateNativeWindows() lists `window`: a visible NSWindow that is
++// not a views widget and not a menu, tooltip or other AppKit-internal window.
++// Native window refs ("n<number>") resolve only to these.
++bool IsReportableNativeWindow(gfx::NativeWindow window);
++
+ }  // namespace executor
+ 
+ #endif  // CHROME_BROWSER_UI_VIEWS_EXECUTOR_WIDGET_ENUMERATOR_H_
+diff --git a/chrome/browser/ui/views/executor/widget_enumerator_mac.mm b/chrome/browser/ui/views/executor/widget_enumerator_mac.mm
+--- a/chrome/browser/ui/views/executor/widget_enumerator_mac.mm
++++ b/chrome/browser/ui/views/executor/widget_enumerator_mac.mm
+@@ -91,8 +91,18 @@ std::string NativeWindowKind(NSWindow* window) {
+   if ([class_name rangeOfString:@"Popover"].location != NSNotFound) {
+     return "popover";
+   }
+-  if ([class_name rangeOfString:@"Print"].location != NSNotFound) {
+-    return "printPanel";
++  // The system print panel is a plain NSPanel: what makes it one is its
++  // owner, PrintingUI's PMPrintPanelController (window controller and
++  // delegate), and its PMPrintPanelView content.
++  for (Class owner in @[
++         [window class], [window.windowController class] ?: [NSNull class],
++         [(id)window.delegate class] ?: [NSNull class],
++         [window.contentView class] ?: [NSNull class]
++       ]) {
++    if ([NSStringFromClass(owner) rangeOfString:@"Print"].location !=
++        NSNotFound) {
++      return "printPanel";
++    }
+   }
+   return "other";
+ }
+@@ -334,19 +344,25 @@ NativeWindowState GetNativeWindowState(views::Widget* widget) {
+   return state;
+ }
+ 
++bool IsReportableNativeWindow(gfx::NativeWindow native_window) {
++  NSWindow* window = native_window.GetNativeNSWindow();
++  return window && window.visible &&
++         !views::Widget::GetWidgetForNativeWindow(native_window) &&
++         !IsInternalWindowClass(NSStringFromClass([window class]));
++}
++
+ std::vector<NativeWindowInfo> EnumerateNativeWindows() {
+   std::vector<WidgetGroup> groups =
+       EnumerateWidgetGroups(/*include_hidden=*/false);
+   std::vector<NativeWindowInfo> result;
+   for (NSWindow* window in NSApp.windows) {
+-    if (!window.visible ||
+-        views::Widget::GetWidgetForNativeWindow(gfx::NativeWindow(window)) ||
+-        IsInternalWindowClass(NSStringFromClass([window class]))) {
++    if (!IsReportableNativeWindow(gfx::NativeWindow(window))) {
+       continue;
+     }
+     NativeWindowInfo info;
+-    info.ref = kNativeWindowRefPrefix +
+-               base::NumberToString(static_cast<int64_t>(window.windowNumber));
++    info.window_number = static_cast<int64_t>(window.windowNumber);
++    info.ref =
++        kNativeWindowRefPrefix + base::NumberToString(info.window_number);
+     info.kind = NativeWindowKind(window);
+     info.title = base::SysNSStringToUTF8(window.title ?: @"");
+     info.bounds = gfx::ScreenRectFromNSRect(window.frame);

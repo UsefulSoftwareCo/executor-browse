@@ -1,0 +1,586 @@
+diff --git a/chrome/browser/download/chrome_download_manager_delegate.cc b/chrome/browser/download/chrome_download_manager_delegate.cc
+--- a/chrome/browser/download/chrome_download_manager_delegate.cc
++++ b/chrome/browser/download/chrome_download_manager_delegate.cc
+@@ -34,6 +34,7 @@
+ #include "build/build_config.h"
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/download/download_core_service.h"
++#include "chrome/browser/executor/agent_input_attribution.h"
+ #include "chrome/browser/executor/agent_registry.h"
+ #include "chrome/browser/download/download_core_service_factory.h"
+ #include "chrome/browser/download/download_crx_util.h"
+@@ -849,18 +850,43 @@ void ChromeDownloadManagerDelegate::ReturnNextId(
+   }
+ }
+ 
++namespace {
++
++// Executor Browser: the session's download directory when `download` is an
++// agent's: an agent session's tab started it (AgentRegistry::DownloadDirFor)
++// and the person's own input there did not (agent_input_attribution.h). A
++// download the person's click in an agent's tab starts follows their own
++// download settings, as in stock Helium. A download keeps the owner it
++// started with: a resumed one is the agent's when it was routed before, and
++// the person's when it already has a target of its own.
++std::optional<base::FilePath> AgentDownloadDir(DownloadItem* download) {
++  content::WebContents* contents =
++      content::DownloadItemUtils::GetWebContents(download);
++  executor::AgentRegistry& registry = executor::AgentRegistry::Get();
++  std::optional<base::FilePath> dir = registry.DownloadDirFor(contents);
++  if (!dir || registry.IsAgentDownload(download->GetGuid())) {
++    return dir;
++  }
++  if (!download->GetTargetFilePath().empty() ||
++      executor::IsCausedByPersonInput(contents)) {
++    return std::nullopt;
++  }
++  return dir;
++}
++
++}  // namespace
++
+ bool ChromeDownloadManagerDelegate::DetermineDownloadTarget(
+     DownloadItem* download,
+     download::DownloadTargetCallback* callback) {
+-  // Executor Browser: a download started by an agent session's tab goes to
+-  // the session's download directory as <dir>/<guid>, with no prompt even
+-  // when "ask where to save" is on. This is what DevTools ALLOW_AND_NAME does
++  // Executor Browser: a download an agent started in an agent session's tab
++  // (AgentDownloadDir) goes to the session's download directory as
++  // <dir>/<guid>, with no prompt even when "ask where to save" is on. This is
++  // what DevTools ALLOW_AND_NAME does
+   // (content/browser/devtools/protocol/devtools_download_manager_delegate.cc)
+   // and the path Playwright's download.path() expects, but per tab instead of
+   // per profile, so the person's own downloads are never redirected.
+-  if (std::optional<base::FilePath> agent_dir =
+-          executor::AgentRegistry::Get().DownloadDirFor(
+-              content::DownloadItemUtils::GetWebContents(download))) {
++  if (std::optional<base::FilePath> agent_dir = AgentDownloadDir(download)) {
+     const base::FilePath target = agent_dir->AppendASCII(download->GetGuid());
+     download::DownloadTargetInfo target_info;
+     target_info.target_path = target;
+diff --git a/chrome/browser/executor/BUILD.gn b/chrome/browser/executor/BUILD.gn
+--- a/chrome/browser/executor/BUILD.gn
++++ b/chrome/browser/executor/BUILD.gn
+@@ -17,12 +17,15 @@ source_set("api") {
+   deps = [ "//base" ]
+ }
+ 
+-# Agent sessions, tab tags and attention, keyed by tabs::TabHandle, and the
+-# MCP server info shown by chrome://settings/agents. A leaf so that tab strip,
+-# session restore, navigation, download and settings code can depend on it
+-# without depending on views or the DevTools protocol.
++# Agent sessions, tab tags and attention, keyed by tabs::TabHandle, the MCP
++# server info shown by chrome://settings/agents, and who caused what a tab
++# asks for (agent_input_attribution.h). A leaf so that tab strip, session
++# restore, navigation, download and settings code can depend on it without
++# depending on views or the DevTools protocol.
+ source_set("agent_registry") {
+   sources = [
++    "agent_input_attribution.cc",
++    "agent_input_attribution.h",
+     "agent_registry.cc",
+     "agent_registry.h",
+     "agent_server_info.cc",
+@@ -33,7 +36,12 @@ source_set("agent_registry") {
+     "//components/tabs:public",
+     "//skia",
+   ]
+-  deps = [ "//content/public/browser" ]
++  deps = [
++    "//chrome/common:constants",
++    "//content/public/browser",
++    "//third_party/blink/public/common:headers",
++    "//ui/events:dom_keycode_converter",
++  ]
+ }
+ 
+ # Web-page context menus kept open with nothing drawn while their page is off
+diff --git a/chrome/browser/executor/agent_input_attribution.cc b/chrome/browser/executor/agent_input_attribution.cc
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/executor/agent_input_attribution.cc
+@@ -0,0 +1,190 @@
++// Copyright 2026 The Executor Browser Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/executor/agent_input_attribution.h"
++
++#include <memory>
++#include <optional>
++
++#include "base/command_line.h"
++#include "base/logging.h"
++#include "base/supports_user_data.h"
++#include "base/time/time.h"
++#include "chrome/browser/executor/agent_registry.h"
++#include "chrome/common/chrome_paths_internal.h"
++#include "content/public/browser/web_contents.h"
++#include "content/public/browser/web_contents_observer.h"
++#include "content/public/browser/web_contents_user_data.h"
++#include "third_party/blink/public/common/frame/user_activation_state.h"
++#include "third_party/blink/public/common/input/web_input_event.h"
++#include "third_party/blink/public/common/input/web_keyboard_event.h"
++#include "ui/events/keycodes/dom/dom_key.h"
++#include "ui/events/keycodes/dom/keycode_converter.h"
++
++namespace executor {
++
++namespace {
++
++// WebContents user data: NoteOpenCause()'s answer.
++constexpr char kOpenCauseKey[] = "executor-open-cause";
++
++struct OpenCause : public base::SupportsUserData::Data {
++  explicit OpenCause(bool caused_by_agent) : agent_caused(caused_by_agent) {}
++  const bool agent_caused;
++};
++
++// Whether input injected over CDP counts as the person's
++// (kExecutorTestCdpInputAsPerson). Never in the default user data directory,
++// so the person's own browser cannot be switched into it.
++bool CdpInputCountsAsPerson() {
++  static const bool counts = [] {
++    if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
++            kExecutorTestCdpInputAsPerson)) {
++      return false;
++    }
++    if (chrome::IsUsingDefaultDataDirectory() != std::optional<bool>(false)) {
++      LOG(WARNING) << "Ignoring --" << kExecutorTestCdpInputAsPerson
++                   << ": test instances only (needs a non-default "
++                      "--user-data-dir)";
++      return false;
++    }
++    return true;
++  }();
++  return counts;
++}
++
++// The input event types that grant user activation (scrolling grants none).
++bool IsActivatingInput(blink::WebInputEvent::Type type) {
++  switch (type) {
++    case blink::WebInputEvent::Type::kMouseDown:
++    case blink::WebInputEvent::Type::kRawKeyDown:
++    case blink::WebInputEvent::Type::kKeyDown:
++    case blink::WebInputEvent::Type::kTouchStart:
++      return true;
++    default:
++      return false;
++  }
++}
++
++// Whether an activating input event from the person is input to the page,
++// not a key on its way somewhere else. As in Blink
++// (KeyboardEventManager::KeyEvent), a modifier key alone and Escape do not
++// count: macOS sends a modifier press to the focused page
++// (NSEventTypeFlagsChanged), so the Command key of Cmd+Tab would otherwise
++// count as the person acting in the tab they are leaving. Unlike Blink, a key
++// pressed with Command or Control held does not count either: those are
++// browser and system shortcuts (switching tabs, windows or apps, focusing the
++// address bar), not input that opens things from the page.
++bool IsPageInput(const blink::WebInputEvent& event) {
++  if (!blink::WebInputEvent::IsKeyboardEventType(event.GetType())) {
++    return true;
++  }
++  const auto& key = static_cast<const blink::WebKeyboardEvent&>(event);
++  const ui::DomKey dom_key(key.dom_key);
++  return !ui::KeycodeConverter::IsDomKeyForModifier(dom_key) &&
++         dom_key != ui::DomKey::ESCAPE &&
++         !(key.GetModifiers() & (blink::WebInputEvent::kMetaKey |
++                                 blink::WebInputEvent::kControlKey));
++}
++
++// The latest activating input event a tab received, and whether the person
++// sent it. WebContentsObserver::DidGetUserInteraction covers every widget of
++// the primary frame tree (cross-site iframes included) and fires as the event
++// is dispatched to the renderer, so it precedes anything the event causes.
++class InputAttribution
++    : public content::WebContentsObserver,
++      public content::WebContentsUserData<InputAttribution> {
++ public:
++  InputAttribution(const InputAttribution&) = delete;
++  InputAttribution& operator=(const InputAttribution&) = delete;
++  ~InputAttribution() override = default;
++
++  // Whether the person sent the latest activating input event, within
++  // `max_age` of now when given.
++  bool LatestIsPersons(std::optional<base::TimeDelta> max_age) const {
++    if (!latest_from_person_) {
++      return false;
++    }
++    return !max_age || base::TimeTicks::Now() - latest_time_ < *max_age;
++  }
++
++  // content::WebContentsObserver:
++  void DidGetUserInteraction(const blink::WebInputEvent& event) override {
++    if (!IsActivatingInput(event.GetType())) {
++      return;
++    }
++    const bool from_cdp =
++        (event.GetModifiers() & blink::WebInputEvent::kFromDebugger) != 0;
++    const bool from_person = !from_cdp || CdpInputCountsAsPerson();
++    // Any agent input makes what follows the agent's; the person's counts
++    // only when it is input to the page.
++    if (from_person && !IsPageInput(event)) {
++      return;
++    }
++    latest_from_person_ = from_person;
++    latest_time_ = base::TimeTicks::Now();
++  }
++
++ private:
++  explicit InputAttribution(content::WebContents* contents)
++      : content::WebContentsObserver(contents),
++        content::WebContentsUserData<InputAttribution>(*contents) {}
++
++  friend WebContentsUserData;
++  WEB_CONTENTS_USER_DATA_KEY_DECL();
++
++  bool latest_from_person_ = false;
++  base::TimeTicks latest_time_;
++};
++
++WEB_CONTENTS_USER_DATA_KEY_IMPL(InputAttribution);
++
++const InputAttribution* AttributionOf(content::WebContents* contents) {
++  return contents ? InputAttribution::FromWebContents(contents) : nullptr;
++}
++
++}  // namespace
++
++void TrackInputAttribution(content::WebContents* contents) {
++  InputAttribution::CreateForWebContents(contents);
++}
++
++bool IsCausedByPersonInput(content::WebContents* contents) {
++  const InputAttribution* attribution = AttributionOf(contents);
++  return attribution &&
++         attribution->LatestIsPersons(blink::kActivationLifespan);
++}
++
++bool IsAgentCausedOpen(content::WebContents* source, bool from_context_menu) {
++  if (!IsAgentOpenedContents(source)) {
++    return false;
++  }
++  const InputAttribution* attribution = AttributionOf(source);
++  const std::optional<base::TimeDelta> max_age =
++      from_context_menu ? std::nullopt
++                        : std::optional<base::TimeDelta>(
++                              blink::kActivationLifespan);
++  return !(attribution && attribution->LatestIsPersons(max_age));
++}
++
++void NoteOpenCause(content::WebContents* new_contents, bool agent_caused) {
++  new_contents->SetUserData(kOpenCauseKey,
++                            std::make_unique<OpenCause>(agent_caused));
++}
++
++bool IsAgentCausedOpenOf(content::WebContents* new_contents,
++                         content::WebContents* source,
++                         bool from_context_menu) {
++  if (new_contents) {
++    if (const auto* note = static_cast<const OpenCause*>(
++            new_contents->GetUserData(kOpenCauseKey))) {
++      const bool agent_caused = note->agent_caused;
++      new_contents->RemoveUserData(kOpenCauseKey);
++      return agent_caused;
++    }
++  }
++  return IsAgentCausedOpen(source, from_context_menu);
++}
++
++}  // namespace executor
+diff --git a/chrome/browser/executor/agent_input_attribution.h b/chrome/browser/executor/agent_input_attribution.h
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/executor/agent_input_attribution.h
+@@ -0,0 +1,79 @@
++// Copyright 2026 The Executor Browser Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_EXECUTOR_AGENT_INPUT_ATTRIBUTION_H_
++#define CHROME_BROWSER_EXECUTOR_AGENT_INPUT_ATTRIBUTION_H_
++
++namespace content {
++class WebContents;
++}  // namespace content
++
++// Who caused what a tab asks for now: the person, through real input, or an
++// agent.
++//
++// The rules that keep agent tabs out of the person's way (a popup or link
++// from an agent-opened tab opens as a background agent tab, window.focus()
++// and dialogs never raise the window, no phone sign-in, a download goes into
++// the session's directory) are for what agents do. The person uses agent tabs
++// too, and their own clicks there must behave as in stock Helium: a popup
++// opens and takes focus, the new tab is the person's, and a download follows
++// their own download settings (FEEDBACK.md #3).
++//
++// Agents reach pages only through CDP: Input.* (whose events carry
++// blink::WebInputEvent::kFromDebugger), scripts and navigation. The Executor
++// ui injector drives browser UI only; for a point over web content it sends
++// nothing and names the page target instead. Its one exception hands Escape
++// to the page of a bubble (an extension popup; SendChordToPage refuses tabs),
++// and Escape never counts below. So a tab can tell who sent each activating
++// input event it receives (mouse down, key down, touch start): an event
++// without kFromDebugger is real input, the person's. A tab remembers the
++// latest one. The person's key presses count only as input to the page: not a
++// modifier key alone (the Command of Cmd+Tab reaches the page), not Escape
++// and not a Command or Control shortcut. What the tab asks for within
++// blink::kActivationLifespan of it (the life of the user activation that
++// event grants) is that sender's. Without such recent input nothing the
++// person did caused it, so agent tabs keep the agent rules: agent scripts,
++// timers and page loads never count as the person's.
++//
++// Test instances cannot post real OS input without TCC grants. With
++// --executor-test-cdp-input-as-person, honored only with a non-default
++// --user-data-dir, CDP input counts as the person's.
++namespace executor {
++
++// Command-line switch for test instances; see above.
++inline constexpr char kExecutorTestCdpInputAsPerson[] =
++    "executor-test-cdp-input-as-person";
++
++// Starts recording who sends input to `contents`. Idempotent. TabHelpers calls
++// it for every tab.
++void TrackInputAttribution(content::WebContents* contents);
++
++// Whether the person's own input caused what `contents` asks for now: the
++// latest activating input event it received was real input and arrived
++// within blink::kActivationLifespan. False for null or untracked contents.
++bool IsCausedByPersonInput(content::WebContents* contents);
++
++// Whether an open from `source` (a popup, or a link or context menu item that
++// opens a new tab or window) is an agent's: `source` is an agent-opened tab
++// and the person's own input did not cause the open. A context menu item
++// (`from_context_menu`) is the person's when they sent the latest input,
++// however long ago: the right-click that opened the menu was theirs, and
++// they may take a while to choose.
++bool IsAgentCausedOpen(content::WebContents* source, bool from_context_menu);
++
++// Records the IsAgentCausedOpen() answer for `new_contents`, which `source`
++// created and Navigate() inserts, possibly later (a popup of a tab in
++// content fullscreen waits for the fullscreen transition).
++void NoteOpenCause(content::WebContents* new_contents, bool agent_caused);
++
++// The answer for inserting a tab with `new_contents` opened from `source`:
++// the one NoteOpenCause() recorded for it (and then forgotten), else
++// IsAgentCausedOpen() now.
++bool IsAgentCausedOpenOf(content::WebContents* new_contents,
++                         content::WebContents* source,
++                         bool from_context_menu);
++
++}  // namespace executor
++
++#endif  // CHROME_BROWSER_EXECUTOR_AGENT_INPUT_ATTRIBUTION_H_
+diff --git a/chrome/browser/executor/agent_registry.cc b/chrome/browser/executor/agent_registry.cc
+--- a/chrome/browser/executor/agent_registry.cc
++++ b/chrome/browser/executor/agent_registry.cc
+@@ -11,6 +11,7 @@
+ #include "base/functional/bind.h"
+ #include "base/location.h"
+ #include "base/task/sequenced_task_runner.h"
++#include "chrome/browser/executor/agent_input_attribution.h"
+ #include "content/public/browser/web_contents.h"
+ 
+ namespace executor {
+@@ -646,7 +647,10 @@ bool IsAgentTabContents(content::WebContents* contents) {
+ 
+ bool MayActivateTabDialog(content::WebContents* contents,
+                           bool window_is_active) {
+-  return window_is_active || !IsAgentTabContents(contents);
++  // A dialog the person's own input in the tab caused activates as in stock
++  // (agent_input_attribution.h).
++  return window_is_active || !IsAgentTabContents(contents) ||
++         IsCausedByPersonInput(contents);
+ }
+ 
+ bool IsAgentOpenedContents(content::WebContents* contents) {
+diff --git a/chrome/browser/ui/BUILD.gn b/chrome/browser/ui/BUILD.gn
+--- a/chrome/browser/ui/BUILD.gn
++++ b/chrome/browser/ui/BUILD.gn
+@@ -1324,6 +1324,7 @@ source_set("tab_helpers_impl") {
+     "//chrome/browser/content_settings",
+     "//chrome/browser/content_settings:content_settings_factory",
+     "//chrome/browser/enterprise",
++    "//chrome/browser/executor:agent_registry",
+     "//chrome/browser/favicon",
+     "//chrome/browser/file_system_access",
+     "//chrome/browser/glic:impl",
+diff --git a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
+--- a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
++++ b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
+@@ -17,6 +17,7 @@
+ #include "chrome/browser/content_settings/page_specific_content_settings_delegate.h"
+ #include "chrome/browser/custom_handlers/protocol_handler_registry_factory.h"
+ #include "chrome/browser/devtools/devtools_window.h"
++#include "chrome/browser/executor/agent_input_attribution.h"
+ #include "chrome/browser/executor/agent_registry.h"
+ #include "chrome/browser/file_select_helper.h"
+ #include "chrome/browser/headless/headless_mode_util.h"
+@@ -265,10 +266,12 @@ BackgroundContents* CreateBackgroundContents(
+   return contents;
+ }
+ 
+-// Executor Browser: tabs, popups and windows opened from an agent-opened tab
+-// open as background tabs in the same window, where Navigate() tags them for
+-// the agent session. They never take focus or show a window, as in Aside
+-// (agents-navigation.patch).
++// Executor Browser: tabs, popups and windows an agent opens from an
++// agent-opened tab open as background tabs in the same window, where
++// Navigate() tags them for the agent session. They never take focus or show a
++// window, as in Aside (agents-navigation.patch). What the person's own input
++// in an agent tab opens behaves as stock and is the person's
++// (executor::IsAgentCausedOpen(), agent-input-attribution.patch).
+ WindowOpenDisposition LowerAgentDisposition(
+     WindowOpenDisposition disposition) {
+   switch (disposition) {
+@@ -590,7 +593,8 @@ content::WebContents* BrowserWebContentsDelegate::OpenURLFromTab(
+   nav_params.FillNavigateParamsFromOpenURLParams(params);
+   nav_params.source_contents = source;
+   nav_params.tabstrip_add_types = AddTabTypes::ADD_NONE;
+-  const bool from_agent_tab = executor::IsAgentOpenedContents(source);
++  const bool from_agent_tab =
++      executor::IsAgentCausedOpen(source, params.started_from_context_menu);
+   if (from_agent_tab) {
+     nav_params.disposition = LowerAgentDisposition(nav_params.disposition);
+   }
+@@ -730,10 +734,16 @@ content::WebContents* BrowserWebContentsDelegate::AddNewContents(
+   // Allow fullscreen-within-tab openers to open popups normally.
+   NavigateParams::WindowAction window_action =
+       NavigateParams::WindowAction::kShowWindow;
+-  // Executor Browser: see LowerAgentDisposition().
++  // Executor Browser: see LowerAgentDisposition(). Navigate() inserts the tab,
++  // possibly later, and must give the same answer.
+   if (executor::IsAgentOpenedContents(source)) {
+-    disposition = LowerAgentDisposition(disposition);
+-    window_action = NavigateParams::WindowAction::kNoAction;
++    const bool agent_caused =
++        executor::IsAgentCausedOpen(source, /*from_context_menu=*/false);
++    executor::NoteOpenCause(new_contents.get(), agent_caused);
++    if (agent_caused) {
++      disposition = LowerAgentDisposition(disposition);
++      window_action = NavigateParams::WindowAction::kNoAction;
++    }
+   }
+   if (disposition == WindowOpenDisposition::NEW_POPUP &&
+       fullscreen_controller->GetFullscreenState(source).target_mode ==
+@@ -776,10 +786,13 @@ void BrowserWebContentsDelegate::ActivateContents(
+   if (index == TabStripModel::kNoTab) {
+     return;
+   }
+-  // Executor Browser: an agent-opened tab never takes focus, so window.focus()
+-  // and dialogs in it do not switch the person's tab or window. The person
+-  // selects agent tabs from the Agents section.
+-  if (executor::IsAgentOpenedContents(contents)) {
++  // Executor Browser: an agent-opened tab never takes focus on its own or for
++  // an agent, so window.focus() and dialogs in it do not switch the person's
++  // tab or window. The person selects agent tabs from the Agents section, and
++  // a request their own input in the tab caused behaves as stock
++  // (agent_input_attribution.h).
++  if (executor::IsAgentOpenedContents(contents) &&
++      !executor::IsCausedByPersonInput(contents)) {
+     return;
+   }
+   browser_->GetTabStripModel()->ActivateTabAt(index);
+diff --git a/chrome/browser/ui/navigator/browser_navigator.cc b/chrome/browser/ui/navigator/browser_navigator.cc
+--- a/chrome/browser/ui/navigator/browser_navigator.cc
++++ b/chrome/browser/ui/navigator/browser_navigator.cc
+@@ -22,6 +22,7 @@
+ #include "chrome/browser/apps/app_service/web_contents_app_id_utils.h"
+ #include "chrome/browser/apps/link_capturing/link_capturing_tab_data.h"
+ #include "chrome/browser/browser_about_handler.h"
++#include "chrome/browser/executor/agent_input_attribution.h"
+ #include "chrome/browser/executor/agent_registry.h"
+ #include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
+ #include "chrome/browser/platform_util.h"
+@@ -980,12 +981,17 @@ base::WeakPtr<content::NavigationHandle> NavigateImpl(
+                                      params->transition, params->window_action,
+                                      user_initiated);
+   } else if (singleton_index == -1) {
+-    // Executor Browser: a tab opened from an agent-opened tab (a popup or a
+-    // link) joins that agent session before it is inserted, so it never shows
+-    // in the person's Tabs list. Like Executor.createTab, it is appended in
+-    // the background, outside any group (agents-navigation.patch).
++    // Executor Browser: a tab an agent opened from an agent-opened tab (a
++    // popup or a link) joins that agent session before it is inserted, so it
++    // never shows in the person's Tabs list. Like Executor.createTab, it is
++    // appended in the background, outside any group (agents-navigation.patch).
++    // A tab the person's own input opened is theirs
++    // (agent-input-attribution.patch).
+     const bool is_agent_tab =
+         tab_to_insert && source_contents_given && params->source_contents &&
++        executor::IsAgentCausedOpenOf(tab_to_insert->GetContents(),
++                                      params->source_contents,
++                                      params->started_from_context_menu) &&
+         executor::AgentRegistry::Get().AdoptTabOpenedFrom(
+             tab_to_insert.get(),
+             tabs::TabInterface::MaybeGetFromContents(params->source_contents));
+diff --git a/chrome/browser/ui/tab_helpers.cc b/chrome/browser/ui/tab_helpers.cc
+--- a/chrome/browser/ui/tab_helpers.cc
++++ b/chrome/browser/ui/tab_helpers.cc
+@@ -26,6 +26,7 @@
+ #include "chrome/browser/content_settings/mixed_content_settings_tab_helper.h"
+ #include "chrome/browser/content_settings/page_specific_content_settings_delegate.h"
+ #include "chrome/browser/enterprise/connectors/referrer_cache_utils.h"
++#include "chrome/browser/executor/agent_input_attribution.h"
+ #include "chrome/browser/favicon/favicon_utils.h"
+ #include "chrome/browser/file_system_access/file_system_access_features.h"
+ #include "chrome/browser/file_system_access/file_system_access_permission_request_manager.h"
+@@ -307,6 +308,9 @@ void TabHelpers::AttachTabHelpers(WebContents* web_contents,
+     BreadcrumbManagerTabHelper::CreateForWebContents(web_contents);
+   }
+   ChainedBackNavigationTracker::CreateForWebContents(web_contents);
++  // Executor Browser: who sends input to the tab, so that the person's own
++  // clicks in an agent tab behave as stock (agent_input_attribution.h).
++  executor::TrackInputAttribution(web_contents);
+   chrome_browser_net::NetErrorTabHelper::CreateForWebContents(web_contents);
+   // Password manager and password reuse detection rely on ChromeAutofillClient
+   // initialized by browser autofill, which is gated by enable_browser_autofill.
+diff --git a/chrome/browser/webauthn/chrome_authenticator_request_delegate.cc b/chrome/browser/webauthn/chrome_authenticator_request_delegate.cc
+--- a/chrome/browser/webauthn/chrome_authenticator_request_delegate.cc
++++ b/chrome/browser/webauthn/chrome_authenticator_request_delegate.cc
+@@ -32,6 +32,7 @@
+ #include "base/values.h"
+ #include "build/build_config.h"
+ #include "build/chromeos_buildflags.h"
++#include "chrome/browser/executor/agent_input_attribution.h"
+ #include "chrome/browser/executor/agent_registry.h"
+ #include "chrome/browser/net/system_network_context_manager.h"
+ #include "chrome/browser/profiles/profile.h"
+@@ -130,8 +131,9 @@ using TransportAvailabilityInfo =
+ namespace {
+ 
+ // Executor Browser: whether the frame's tab is held by an agent session
+-// (opened or borrowed).
+-bool IsInAgentSession(content::RenderFrameHost* render_frame_host) {
++// (opened or borrowed) and the person's own input in it did not start the
++// request (agent_input_attribution.h).
++bool IsAgentSessionRequest(content::RenderFrameHost* render_frame_host) {
+   content::WebContents* web_contents =
+       render_frame_host
+           ? content::WebContents::FromRenderFrameHost(render_frame_host)
+@@ -139,7 +141,8 @@ bool IsInAgentSession(content::RenderFrameHost* render_frame_host) {
+   tabs::TabInterface* tab =
+       web_contents ? tabs::TabInterface::MaybeGetFromContents(web_contents)
+                    : nullptr;
+-  return tab && executor::AgentRegistry::Get().FindTab(tab->GetHandle());
++  return tab && executor::AgentRegistry::Get().FindTab(tab->GetHandle()) &&
++         !executor::IsCausedByPersonInput(web_contents);
+ }
+ 
+ ChromeAuthenticatorRequestDelegate::TestObserver* g_observer = nullptr;
+@@ -646,8 +649,9 @@ void ChromeAuthenticatorRequestDelegate::ConfigureDiscoveries(
+   // holds. Without caBLE data there is no hybrid discovery, so Bluetooth is
+   // never touched: on macOS that raises a system permission prompt that
+   // nobody is there to answer while an agent works. The person can use their
+-  // phone from their own tab.
+-  if (!IsInAgentSession(GetRenderFrameHost())) {
++  // phone from their own tab, or when their own click in the agent tab
++  // started the request.
++  if (!IsAgentSessionRequest(GetRenderFrameHost())) {
+     discovery_factory->set_cable_data(request_type, qr_generator_key);
+   }
+ 
