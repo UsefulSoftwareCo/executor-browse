@@ -128,6 +128,8 @@ Must match `browser/shell-protocol/src/protocol.ts` shapes so `browser/shell` ke
 - `GET / POST / PATCH / DELETE /v1/vaults` (create/list/rename/bind/delete vaults + `context_bindings`)
 - `GET /v1/conflicts`, `POST /v1/conflicts/:id/restore`, `POST /v1/conflicts/:id/dismiss`
 
+Enable sync on the inviting device before requesting a code. Only call `hosting/connect` after the user chooses to join and sync with the other device. A successful join turns on sync persistently. A rejected or invalid ticket leaves the sync setting unchanged.
+
 Omitting `vaultIds` when pairing shares all current Identities. An empty list is invalid. A fresh pairing replaces both peers’ prior grants. Connected peers exchange updates and commands only for the Identities both still share. While disconnected, the local grant list remains visible.
 
 Restore and dismiss accept an optional `vaultId` in the query string or JSON body. It must match the conflict’s Identity. Conflicting selectors fail with HTTP 400. A second decision on the same conflict fails with HTTP 409.
