@@ -67,6 +67,49 @@ async function launch(name) {
   };
 }
 
+async function verifyAccessRefresh() {
+  const settings = await invoke("tabs.create", { url: "about:blank#squishy-settings", active: true });
+  const page = shell.locator(".settings-page");
+  await page.getByText("No approved clients", { exact: true }).waitFor({ state: "attached" });
+  const requests = page.locator(".request");
+  const badge = shell.getByLabel("Review agent access");
+  const overlay = ctx.pages().find((p) => new URL(p.url()).searchParams.get("layer") === "overlay");
+  assert.ok(overlay);
+  assert.equal(await requests.count(), 0);
+  const changes = await shell.evaluateHandle(() => {
+    const events = [];
+    const unsubscribe = window.__malleableShell.subscribe((event) => {
+      if (event._tag === "AgentAccessChanged") events.push(event);
+    });
+    return { events, unsubscribe };
+  });
+
+  // Both changes originate outside the shell, while the same Settings tab stays open.
+  const { mcpPort } = await invoke("hosting.getStatus");
+  const response = await fetch(`http://127.0.0.1:${mcpPort}/agent/requests`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ clientName: "Test editor" }),
+  });
+  assert.ok(response.ok);
+  const { requestId } = await response.json();
+  await wait("pending request in open Settings", () => requests.filter({ hasText: "Test editor" }).count());
+  await wait("pending toolbar badge", () => badge.count());
+  assert.equal(await shell.locator(".consent").count(), 0);
+  assert.equal(await overlay.locator(".consent").count(), 0);
+  await api("agent-access/requests/" + requestId + "/deny", "POST", {});
+  await wait("removed request in open Settings", async () => (await requests.count()) === 0);
+  await wait("cleared toolbar badge", async () => (await badge.count()) === 0);
+  assert.equal(await page.count(), 1);
+  const events = await changes.evaluate(({ events, unsubscribe }) => {
+    unsubscribe();
+    return events;
+  });
+  assert.deepEqual(events, [{ _tag: "AgentAccessChanged" }, { _tag: "AgentAccessChanged" }]);
+  await invoke("tabs.close", { tabId: settings.id });
+  console.log("PASS open Settings and toolbar refresh on external request and denial without prompting");
+}
+
 const site = (vault, host = "theme.localhost") => api("sites/" + host + "?vault=" + vault);
 const attached = async (...vaults) => {
   const clients = (await api("status")).clients;
@@ -93,6 +136,7 @@ try {
   };
   await launch("primary");
   await wait("Personal", () => attached("personal"));
+  await verifyAccessRefresh();
   const personal = (await api("vaults")).vaults.find((v) => v.vaultId === "personal");
   assert.ok(personal.instanceId);
   const page = await ctx.newPage();

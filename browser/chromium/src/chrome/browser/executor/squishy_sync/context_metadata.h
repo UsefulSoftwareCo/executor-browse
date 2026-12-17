@@ -15,6 +15,9 @@ enum class MetadataEvent { kRemote, kAcknowledged, kCaughtUp };
 using MetadataCallback = base::RepeatingCallback<
     void(Profile*, MetadataEvent, const base::DictValue&)>;
 base::CallbackListSubscription ObserveMetadata(MetadataCallback callback);
+base::CallbackListSubscription ObserveAgentAccess(
+    Profile* profile,
+    base::RepeatingClosure callback);
 void PublishMetadata(Profile* profile,
                      const base::DictValue& space,
                      const std::string& mutation_id);

@@ -133,6 +133,8 @@ class SquishySyncService : public KeyedService,
   SquishySyncService& operator=(const SquishySyncService&) = delete;
   ~SquishySyncService() override;
 
+  base::CallbackListSubscription ObserveAgentAccess(
+      base::RepeatingClosure callback);
   void PublishSpace(const base::DictValue& space,
                     const std::string& mutation_id);
   void BindContext(const std::string& context_id,
@@ -397,6 +399,7 @@ class SquishySyncService : public KeyedService,
   base::DictValue cursors_;
   base::OneShotTimer state_write_timer_;
   base::CallbackListSubscription closing_subscription_;
+  base::RepeatingClosureList agent_access_observers_;
 
   std::unique_ptr<SyncSocket> socket_;
   std::unique_ptr<IndexedDbSync> indexeddb_;

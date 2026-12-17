@@ -33,8 +33,6 @@
 #include "chrome/browser/profiles/keep_alive/profile_keep_alive_types.h"
 #include "chrome/browser/profiles/keep_alive/scoped_profile_keep_alive.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
-#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/browser/ui/views/squishy_shell/shell_assets.h"
 #include "chrome/browser/ui/views/squishy_shell/shell_storage_bridge.h"
 #include "chrome/browser/ui/views/squishy_shell/squishy_shell_host.h"
@@ -50,7 +48,6 @@
 #include "services/network/public/cpp/shared_url_loader_factory.h"
 #include "services/network/public/cpp/simple_url_loader.h"
 #include "services/network/public/mojom/url_response_head.mojom.h"
-#include "ui/base/base_window.h"
 
 #if BUILDFLAG(IS_WIN)
 #include <windows.h>
@@ -304,6 +301,7 @@ bool SquishyHostController::ShouldReattach(Profile* profile) const {
 
 void SquishyHostController::OnProfileWillBeDestroyed(Profile* profile) {
   // The sidecar keeps running: a reopened profile reattaches to it.
+  agent_access_subscription_ = {};
   profile->RemoveObserver(this);
   profile_ = nullptr;
   profile_keep_alive_.reset();
@@ -323,6 +321,10 @@ void SquishyHostController::Init(Profile* profile) {
   }
   profile_ = profile;
   profile_->AddObserver(this);
+  agent_access_subscription_ = squishy_sync::ObserveAgentAccess(
+      profile_,
+      base::BindRepeating(&SquishyHostController::NotifyAgentAccessChanged,
+                          weak_factory_.GetWeakPtr()));
   if (!terminating_) {
     terminating_ = browser_shutdown::AddAppTerminatingCallback(base::BindOnce(
         &SquishyHostController::Shutdown, base::Unretained(this)));
@@ -493,26 +495,6 @@ void SquishyHostController::OnStatus(int status,
     stopped_ = false;
     PersistHosting(enabled_);
   }
-  // Ask the last active shell of this profile to confirm an agent's access
-  // request. The public OAuth page has no authority to grant it.
-  if (const std::string* review = raw->FindString("reviewRequestId");
-      review && *review != last_review_request_ && profile_) {
-    last_review_request_ = *review;
-    GlobalBrowserCollection::GetInstance()->ForEach(
-        [&](BrowserWindowInterface* window) {
-          auto* host = SquishyShellHost::FromBrowser(window);
-          if (!host || host->profile() != profile_ ||
-              !host->IsShellUiActive() || host->IsTabFullscreen() ||
-              !window->GetWindow()) {
-            return true;
-          }
-          host->Emit("AgentAccessChanged",
-                     base::DictValue().Set("reviewRequestId", *review));
-          window->GetWindow()->Activate();
-          return false;
-        },
-        BrowserCollection::Order::kActivation);
-  }
   const bool changed = *next != status_;
   status_ = std::move(*next);
   UpdateKeepAlive();
@@ -668,7 +650,7 @@ void SquishyHostController::OnProxied(std::string method,
     PollStatus();
   } else if (method.starts_with("agentAccess.") &&
              method != "agentAccess.listClients") {
-    Emit(profile_, "AgentAccessChanged", {});
+    NotifyAgentAccessChanged();
   } else if (method == "vaults.bindContext" && profile_) {
     // Pin the instance accepted by the daemon before the next Hello.
     const auto* instance = result->GetDict().FindString("instanceId");
@@ -736,6 +718,10 @@ base::DictValue SquishyHostController::Status() const {
     result.Set("connectedDevices", base::ListValue());
   }
   return result;
+}
+
+void SquishyHostController::NotifyAgentAccessChanged() {
+  Emit(profile_, "AgentAccessChanged", {});
 }
 
 void SquishyHostController::Notify() {

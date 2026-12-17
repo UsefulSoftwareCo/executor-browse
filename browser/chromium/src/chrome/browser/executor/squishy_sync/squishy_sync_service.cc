@@ -251,6 +251,15 @@ base::CallbackListSubscription ObserveMetadata(MetadataCallback callback) {
   return MetadataObservers().Add(std::move(callback));
 }
 
+base::CallbackListSubscription ObserveAgentAccess(
+    Profile* profile,
+    base::RepeatingClosure callback) {
+  if (auto* service = SquishySyncServiceFactory::GetForProfile(profile)) {
+    return service->ObserveAgentAccess(std::move(callback));
+  }
+  return {};
+}
+
 void PublishMetadata(Profile* profile,
                      const base::DictValue& space,
                      const std::string& mutation_id) {
@@ -574,6 +583,11 @@ SquishySyncService::SquishySyncService(Profile* profile,
 }
 
 SquishySyncService::~SquishySyncService() = default;
+
+base::CallbackListSubscription SquishySyncService::ObserveAgentAccess(
+    base::RepeatingClosure callback) {
+  return agent_access_observers_.Add(std::move(callback));
+}
 
 void SquishySyncService::Shutdown() {
   shutting_down_ = true;
@@ -1210,6 +1224,10 @@ void SquishySyncService::HandleMessage(const base::DictValue& message) {
     }
   } else if (*tag == v1::tags::kSpaceMetadataSync) {
     OnSpaceMetadataSync(message);
+  } else if (*tag == v1::tags::kAgentAccessChanged) {
+    // Anyone can request access. Invalidate the list without passing a
+    // reviewRequestId that would open a consent dialog.
+    agent_access_observers_.Notify();
   }
 }
 

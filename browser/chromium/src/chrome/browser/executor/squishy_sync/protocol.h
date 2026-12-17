@@ -54,6 +54,7 @@ inline constexpr char kHistoryDelta[] = "HistoryDelta";
 inline constexpr char kHistorySync[] = "HistorySync";
 inline constexpr char kSpaceMetadataUpdate[] = "SpaceMetadataUpdate";
 inline constexpr char kSpaceMetadataSync[] = "SpaceMetadataSync";
+inline constexpr char kAgentAccessChanged[] = "AgentAccessChanged";
 inline constexpr char kCommandRequest[] = "CommandRequest";
 inline constexpr char kCommandResponse[] = "CommandResponse";
 }  // namespace tags
