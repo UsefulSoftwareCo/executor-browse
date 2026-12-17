@@ -143,3 +143,29 @@ test("Windows beta warnings follow the installer in the primary and alternative 
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   }
 });
+
+test("alternative downloads align labels, build details and icons across platforms", async t => {
+  for (const [platform, width] of [["MacIntel", 1280], ["Linux x86_64", 320], ["Win32", 960]]) {
+    const page = await setup(t, platform, width, true);
+    await page.click(".platforms summary");
+    const rows = await page.locator(".platforms a").evaluateAll(links => links.map(link => {
+      const label = link.querySelector("span");
+      const icon = link.querySelector("svg").getBoundingClientRect();
+      const box = link.getBoundingClientRect();
+      return {
+        text: link.innerText, x: label?.getBoundingClientRect().x, icon: icon.x, height: box.height,
+        fits: box.left >= 0 && box.right <= innerWidth && link.scrollWidth <= link.clientWidth,
+      };
+    }));
+    assert.equal(rows.length, 2);
+    for (const row of rows) {
+      assert.match(row.text, /^Download for (Mac\nApple silicon|Linux\nx86-64|Windows\nWindows 11 · x64 · Beta)/);
+      assert.ok(row.fits && row.height >= 44);
+    }
+    assert.equal(rows[0].x, rows[1].x);
+    assert.equal(rows[0].icon, rows[1].icon);
+    assert.equal(rows[0].height, rows[1].height);
+    await page.keyboard.press("Escape");
+    assert.equal(await page.locator(".platforms summary").evaluate(node => node === document.activeElement), true);
+  }
+});

@@ -159,7 +159,13 @@
         text-wrap: pretty;
       }
       #windows-beta-note strong { display: block; margin-bottom: 3px; color: var(--ink); }
-      .platforms #windows-beta-note { margin: 0 auto 8px; padding-inline: 6px; }
+      .latest a small, .platforms #windows-beta-note strong { display: none; }
+      .platforms #windows-beta-note {
+        margin: 4px 10px 6px;
+        padding-top: 10px;
+        border-top: 1px solid var(--divider);
+        text-align: left;
+      }
       .platforms, .server-steps {
         width: 100%;
         position: relative;
@@ -179,10 +185,21 @@
       }
       .platforms a {
         display: flex;
+        justify-content: space-between;
+        text-align: left;
+        line-height: 1.35;
         padding: 10px;
         border-radius: 10px;
       }
-      .platforms a:hover {
+      .platforms a svg { order: 1; }
+      .platforms a small {
+        display: block;
+        margin-top: 2px;
+        font-size: 12px;
+        font-weight: 450;
+        color: var(--muted);
+      }
+      .platforms a:is(:hover, :focus-visible) {
         text-decoration: none;
         background: var(--action);
       }

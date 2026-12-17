@@ -202,16 +202,21 @@ def build(source, output):
             version = native.get(target) or alpha[target]
             channel = "" if target in native else " (alpha)"
             description = label + channel
-            caption = {"darwin-arm64": "Download for Mac", "windows-x64": "Download for Windows"}.get(target, description)
+            caption, detail = {
+                "darwin-arm64": ("Download for Mac", "Apple silicon · .dmg"),
+                "linux-x64": ("Download for Linux", "x86-64 · .tar.gz"),
+                "windows-x64": ("Download for Windows", "Windows 11 · x64 · Beta"),
+            }[target]
             title = f' title="{description}"' if caption != description else ""
             notice = ' aria-describedby="windows-beta-note"' if target == "windows-x64" else ""
             link = (
                 f'<a data-platform="{platforms[target]}" href="/browser/releases/{version}/{filename}"{title}{notice}>'
-                f'<svg aria-hidden="true" viewBox="0 0 24 24"><use href="#download"/></svg>{caption}</a>'
+                f'<svg aria-hidden="true" viewBox="0 0 24 24"><use href="#download"/></svg>'
+                f'<span>{caption}<small>{detail}{channel}</small></span></a>'
             )
             if target == "windows-x64":
                 link = (f'<div class="windows-beta">{link}'
-                        '<small id="windows-beta-note"><strong>Windows 11 · x64 · Beta</strong>'
+                        f'<small id="windows-beta-note"><strong>{detail}</strong>'
                         'This build is unsigned. Windows may display an unknown publisher warning.</small></div>')
             downloads.append(link)
         script = "".join(read_template(name) for name in ("copy.js", "sky.js", "clouds.js", "browser-demo.js"))
