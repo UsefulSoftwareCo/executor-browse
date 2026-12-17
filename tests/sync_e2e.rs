@@ -2578,7 +2578,7 @@ async fn mcp_http_and_stdio_enforce_vault_scoped_tokens() -> Result<()> {
         assert_eq!(status, StatusCode::OK);
         assert!(headers.contains_key("mcp-session-id"));
         assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
-        assert_eq!(init["result"]["serverInfo"]["name"], "squishy");
+        assert_eq!(init["result"]["serverInfo"]["name"], "executor-browse");
         assert!(init["result"]["instructions"].as_str().unwrap().starts_with("Executor Browse "));
         let (status, _, _) = mcp_call(&api, &agent, json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).await?;
         assert_eq!(status, StatusCode::ACCEPTED);

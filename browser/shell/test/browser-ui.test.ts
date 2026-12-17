@@ -213,6 +213,32 @@ it.effect("More zooms in place, dispatches commands and shares the browser short
   }),
 );
 
+it.effect("Settings keeps its internal URL out of the tab tooltip, menu and clipboard", () =>
+  Effect.gen(function* () {
+    const { layer, shortcut } = yield* fixture;
+    const writeText = vi.fn(() => Promise.resolve());
+    yield* Effect.acquireRelease(
+      Effect.sync(() => vi.stubGlobal("navigator", { clipboard: { writeText } })),
+      () => Effect.sync(() => vi.unstubAllGlobals()),
+    );
+    yield* Effect.gen(function* () {
+      const { base, overlay, toolbar, click } = yield* mount;
+      yield* toolbar("More");
+      yield* click(text("Executor Browse Settings"));
+      const activeTab = base.get(Locator.and(byClass("tab-main"), Locator.attr("aria-current", "page")));
+      expect(activeTab.attrs?.title).toBe("Executor Browse Settings");
+      yield* shortcut("copyUrl");
+      expect(writeText).not.toHaveBeenCalled();
+      expect(overlay.text()).toContain("Executor Browse Settings has no shareable URL.");
+      const row = base.get(Locator.and(byClass("tab-row"), byClass("active")));
+      Locator.fire(row, "contextmenu", { x: 52, y: 88 });
+      yield* TestHost.settle;
+      expect(overlay.all(text("Duplicate Tab"))).toHaveLength(1);
+      expect(overlay.all(text("Copy URL"))).toHaveLength(0);
+    }).pipe(Effect.provide(layer));
+  }),
+);
+
 it.effect("copy URL posts a short confirmation and link targets flip and clear only on the active page", () =>
   Effect.gen(function* () {
     const { tab, layer, emit, shortcut } = yield* fixture;

@@ -1054,7 +1054,7 @@ impl Hub {
                 Err(_) => break,
             };
             if let Err(err) = self.dispatch(event).await {
-                eprintln!("[squishy:hub] fan-out error: {err:#}");
+                eprintln!("[sq:hub] fan-out error: {err:#}");
             }
         }
     }

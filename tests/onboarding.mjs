@@ -2,7 +2,7 @@ import { strict as assert } from "node:assert";
 import { mkdir } from "node:fs/promises";
 import { webkit } from "playwright";
 
-const install = "curl -fsSL https://squishy.software/sq/install | bash";
+const install = "curl -fsSL https://executor.sh/browse/install | bash";
 const headless = install + " -s -- --headless";
 const obsolete = /\bRust\b|checkout|~\/squishy\b|sq install|tmux|Always-on|sq-link|standalone|7544/i;
 const output = process.env.SQUISHY_ONBOARDING_SHOTS;
@@ -45,7 +45,7 @@ try {
     window.requests = [];
     window.chrome = {
       runtime: {
-        getManifest: () => ({ version: "0.10.4" }),
+        getManifest: () => ({ version: "0.10.5" }),
         sendMessage: async (message) => {
           window.requests.push(structuredClone(message));
           // Keep the submit button disabled across a paint, as with a slow worker reply.
@@ -353,6 +353,10 @@ try {
   await page.locator("#checkDetail").getByText("sq is running. Paste your access token to connect.").waitFor();
   assert.equal(await page.isVisible("#setupStatus"), false);
   assert.equal(await page.isVisible("#daemonToken"), true);
+  assert.doesNotMatch(await page.innerText("#tokenField"), /squishy/i);
+  await page.click("#tokenField details summary");
+  assert.equal(await page.innerText("#command"), "cat ~/.squishy/local.token");
+  await page.click("#tokenField details summary");
   await shot("checked");
   for (const [width, height] of narrow) {
     await page.setViewportSize({ width, height });

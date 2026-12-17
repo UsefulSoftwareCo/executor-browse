@@ -769,16 +769,23 @@ function copyIcon(h: H, setup: Setup, kind: typeof copyKind.Type, action: typeof
     );
 }
 
+const mcpName = "executor-browse";
+
 function agentPrompt(port: number, stdioPath?: string) {
   const url = localUrl(port);
   const transport =
     stdioPath === undefined
-      ? `Add that URL as an HTTP MCP server named “squishy”. If my client supports Executor Browse access requests, request only that Identity. Have me choose Review request and verify the client, request ID and Identity. Stop if the scope is unclear or broader than requested. For a matching request, wait for me to approve. Stop if I decline.`
-      : `Use the absolute path to the bundled ${stdioPath} as a stdio MCP server named “squishy” with arguments mcp --port ${port}. Only launch it with a scoped SQ_TOKEN from my client’s secret manager.`;
+      ? "HTTP at that URL"
+      : `stdio with the absolute path to the bundled ${stdioPath} and arguments mcp --port ${port}`;
+  const access =
+    stdioPath === undefined
+      ? `If my client supports Executor Browse access requests, request only that Identity. Have me choose Review request and verify the client, request ID and Identity. Stop if the scope is unclear or broader than requested. For a matching request, wait for me to approve. Stop if I decline.`
+      : "Only launch sq with a scoped SQ_TOKEN from my client’s secret manager.";
   const credential = stdioPath === undefined ? "HTTP bearer token" : "SQ_TOKEN";
 
   return `Connect to Executor Browse on ${device}. Ask which Identity I want to use. Confirm Settings → Agents shows Ready on this device. Use ${url}. If unavailable, help me reopen Executor Browse and choose Check again. Don’t start another service.
-${transport}
+Reuse an existing MCP entry for this server under any name. Match by URL or bundled sq command and port. If none exists, add a new entry named “${mcpName}” using ${transport}. Don’t overwrite an unrelated entry.
+${access}
 If this client needs a token or gets a 401 without a pending request, don’t wait for a dialog. Guide me to Settings → Agents → Manage. I’ll name the agent, select only the approved Identity, then choose Create token. I’ll save it privately as the ${credential} in my client’s secret manager. Never ask for secrets in chat, read the control token or log credentials. Stop if secure setup is unsupported.
 Reload MCP and list the available tools. Use the approved Identity and target “native” throughout. Open https://example.com/ in a new tab with browser_open_tab, omitting tabId. If no new tabId is returned, stop without guessing. Use browser_snapshot on that ID to verify the title “Example Domain” and the example.com host. Close only that tab with browser_close_tab even if verification fails. Report the browser, title and whether the tab closed. Never claim success just because the server was saved.`;
 }
@@ -867,6 +874,7 @@ function agentSetup(
           .class("agent-help")
           .children(
             h.summary("Set up manually"),
+            h.small(`Reuse any existing MCP entry for this server. For a new entry, use “${mcpName}”.`),
             h.small(
               "For a 401 error, choose Manage and create a token for one Identity. Save it in your client’s secret manager. Never paste it into chat.",
             ),

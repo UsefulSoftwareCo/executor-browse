@@ -16,6 +16,8 @@ import tempfile
 import threading
 
 script = Path("release/sq/install").read_bytes()
+assert b"curl -fsSL https://executor.sh/browse/install" in script
+assert b"${SQUISHY_RELEASE_BASE-https://executor.sh/browse/sq}" in script
 binary = b'''#!/bin/sh
 printf '%s\\0' "$@" > "$HOME/args"
 if [ -t 0 ]; then echo tty > "$HOME/tty"; fi

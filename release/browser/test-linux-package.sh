@@ -30,7 +30,7 @@ while IFS= read -r -d '' path; do
   esac
   case "$path" in
     NOTICE|LICENSE|LICENSE.chromium|LICENSE.ungoogled-chromium|THIRD_PARTY_NOTICES.html|SHA256SUMS) ;;
-    chrome|chrome-sandbox|chrome_crashpad_handler|malleable-browser|squishy) ;;
+    chrome|chrome-sandbox|chrome_crashpad_handler|executor-browse|malleable-browser|squishy) ;;
     sq|resources/shell/*) ;;
     chrome_100_percent.pak|chrome_200_percent.pak|resources.pak|icudtl.dat|v8_context_snapshot.bin) ;;
     libEGL.so|libGLESv2.so|libvk_swiftshader.so|libvulkan.so.1|vk_swiftshader_icd.json|libqt[56]_shim.so) ;;
@@ -40,12 +40,18 @@ while IFS= read -r -d '' path; do
     *) echo "Unexpected file: $path" >&2; exit 1 ;;
   esac
 done < "$work/files"
-for file in malleable-browser squishy chrome sq; do
+for file in executor-browse malleable-browser squishy chrome sq; do
   [[ -s $file && -x $file && ! -u $file ]] || { echo "Invalid executable: $file" >&2; exit 1; }
 done
 
-PATH=/nonexistent ./sq help click > "$work/sq-help"
-grep -q "sq click" "$work/sq-help"
+env -i HOME="$work" PATH=/nonexistent ./sq --help > "$work/sq-help"
+grep -qF 'Executor Browse' "$work/sq-help"
+env -i HOME="$work" PATH=/nonexistent ./sq help click > "$work/sq-click"
+grep -qF 'sq click' "$work/sq-click"
+if grep -qiF 'squishy' "$work/sq-help" "$work/sq-click"; then
+  echo "Old product name in the bundled sq help" >&2
+  exit 1
+fi
 
 for file in resources/shell/index.html \
             NOTICE chrome_{100,200}_percent.pak resources.pak icudtl.dat v8_context_snapshot.bin \
@@ -57,16 +63,17 @@ grep -qF 'The Chromium Authors' LICENSE.chromium
 grep -qF 'The ungoogled-chromium Authors' LICENSE.ungoogled-chromium
 grep -qF '<div class="license">' THIRD_PARTY_NOTICES.html
 [[ ! -L locales && -x chrome-sandbox && ! -u chrome-sandbox && -x chrome_crashpad_handler && -s locales/en-US.pak ]]
-if grep -Eq -- '--(no-sandbox|disable-[[:alnum:]-]*sandbox)' malleable-browser; then
+if grep -Eq -- '--(no-sandbox|disable-[[:alnum:]-]*sandbox)' executor-browse; then
   echo "The launcher must leave Chromium's sandbox enabled" >&2
   exit 1
 fi
 
-# Probe argument boundaries through a symlink as used by /usr/bin/squishy.
-cmp squishy malleable-browser
+# Probe argument boundaries through a symlink as used by /usr/bin/executor-browse.
+cmp executor-browse malleable-browser
+cmp executor-browse squishy
 mkdir "$work/browser dir"
-cp squishy "$work/browser dir/"
-ln -s "$work/browser dir/squishy" "$work/squishy"
+cp executor-browse "$work/browser dir/"
+ln -s "$work/browser dir/executor-browse" "$work/executor-browse"
 cat > "$work/browser dir/chrome" <<'PROBE'
 #!/bin/sh
 printf '%s\0' "$@"
@@ -74,13 +81,13 @@ PROBE
 chmod +x "$work/browser dir/chrome"
 check_args() {
   printf '%s\0' --squishy-local-backend "$@" > "$work/expected"
-  "$work/squishy" "$@" > "$work/actual"
+  "$work/executor-browse" "$@" > "$work/actual"
   cmp "$work/expected" "$work/actual"
 }
 check_args run --headless "--user-data-dir=$work/test profile"
 check_args mcp token create --name "a * literal"
 
-browser=$PWD/malleable-browser
+browser=$PWD/executor-browse
 cd "$work"
 run_browser() {
   local home

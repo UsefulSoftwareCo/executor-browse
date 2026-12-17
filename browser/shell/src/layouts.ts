@@ -262,7 +262,7 @@ function tabRow(h: H, tab: Shell.Tab, active: boolean, dragMarker: Model["dragMa
       h.button
         .class("tab-main")
         .attr("aria-current", active ? "page" : undefined)
-        .attr("title", tab.url)
+        .attr("title", tab.url === settingsUrl ? settingsPageTitle : tab.url)
         .on("click", Msg.Focus({ tabId: tab.id }))
         .children(tabIcon(h, tab), h.span.class("tab-title").children(tabTitle(tab))),
       audioButton(h, tab),

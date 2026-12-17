@@ -1,7 +1,7 @@
 import { keyHints } from "./shortcuts.ts";
 import { Array, Iterable, Schema as S, String as Str } from "effect";
 import type { Shell } from "@squishy/shell";
-import { closedTabDetail, isSearch, settingsPageTitle, tabDetail, tabTitle, toUrl } from "./tabs.ts";
+import { closedTabDetail, isSearch, settingsPageTitle, settingsUrl, tabDetail, tabTitle, toUrl } from "./tabs.ts";
 import type { WorkspaceSpace } from "./workspace.ts";
 
 export const ShellCommand = S.Literals([
@@ -158,7 +158,8 @@ export function spotlightEntries(text: string, sources: Sources): Entry[] {
     return extension.iconDataUrl === "" ? entry : { ...entry, favicon: extension.iconDataUrl };
   });
 
-  const web = Iterable.map(sources.suggestions, (match, index): Entry => {
+  const suggestions = Iterable.filter(sources.suggestions, (match) => match.destinationUrl !== settingsUrl);
+  const web = Iterable.map(suggestions, (match, index): Entry => {
     const entry: Entry = {
       key: "web:" + index + ":" + match.destinationUrl,
       group: "Suggestions",
@@ -189,7 +190,8 @@ export function spotlightEntries(text: string, sources: Sources): Entry[] {
           },
         ];
 
-  const history = Iterable.map(sources.history, (item): Entry => ({
+  const visits = Iterable.filter(sources.history, (item) => item.url !== settingsUrl);
+  const history = Iterable.map(visits, (item): Entry => ({
     key: "history:" + item.url,
     group: "History",
     label: item.title,

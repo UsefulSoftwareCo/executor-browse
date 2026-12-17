@@ -216,6 +216,7 @@ pub async fn start(binary: &Path, port: u16, headless: bool, data_dir: &Path) ->
         "XDG_RUNTIME_DIR",
         "DISPLAY",
         "WAYLAND_DISPLAY",
+        "SQ_CHROME",
         "SQUISHY_CHROME",
         "PLAYWRIGHT_BROWSERS_PATH",
         "SQUISHY_P2P_LOOPBACK",

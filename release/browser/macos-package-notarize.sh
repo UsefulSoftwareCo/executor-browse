@@ -79,8 +79,9 @@ from updater.catalog import NATIVE, catalog_for
 
 path, version = Path(sys.argv[1]), sys.argv[2]
 info = plistlib.loads(path.read_bytes())
-if info["CFBundleExecutable"] != "Executor Browse":
-    sys.exit("Expected native Executor Browse executable")
+for field in ("CFBundleExecutable", "CFBundleName", "CFBundleDisplayName"):
+    if info.get(field) != "Executor Browse":
+        sys.exit(f"Expected Executor Browse for {field}")
 if catalog_for(version) != NATIVE:
     sys.exit("Expected a native release version")
 key = os.environ["SPARKLE_PUBLIC_ED_KEY"]

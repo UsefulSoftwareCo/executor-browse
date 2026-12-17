@@ -188,7 +188,7 @@ impl P2pOptions {
         };
         let wire_mode = match std::env::var("SQUISHY_P2P_WIRE_MODE") {
             Ok(raw) => WireMode::parse(&raw).unwrap_or_else(|| {
-                eprintln!("[squishy:p2p] unknown SQUISHY_P2P_WIRE_MODE '{raw}', using v2");
+                eprintln!("[sq:p2p] unknown SQUISHY_P2P_WIRE_MODE '{raw}', using v2");
                 WireMode::V2
             }),
             Err(_) => WireMode::V2,
@@ -880,7 +880,7 @@ pub fn default_node_name() -> String {
             return h;
         }
     }
-    "squishy-node".to_string()
+    "Executor Browse".to_string()
 }
 
 /// A length-prefixed JSON frame, prefix included.
@@ -2250,7 +2250,7 @@ impl P2pNode {
                 break;
             }
             if let Err(err) = send.write_all(&frame.bytes).await {
-                eprintln!("[squishy:p2p] write to {} failed: {err:#}", sh.node_id);
+                eprintln!("[sq:p2p] write to {} failed: {err:#}", sh.node_id);
                 sh.close(CloseReason::WriteError);
                 break;
             }
@@ -2281,7 +2281,7 @@ impl P2pNode {
                 Ok(None) => return CloseReason::PeerClosed,
                 Err(ReadFail::Io(_)) => return CloseReason::ReadError,
                 Err(ReadFail::Decode(err)) => {
-                    eprintln!("[squishy:p2p] bad frame from {}: {err}", sh.node_id);
+                    eprintln!("[sq:p2p] bad frame from {}: {err}", sh.node_id);
                     return CloseReason::DecodeError;
                 }
             };
@@ -2512,7 +2512,7 @@ impl P2pNode {
                     let mut inbox = sh.pages_in.lock().expect("pages");
                     inbox.bytes += len;
                     if inbox.bytes > PAGE_INBOX_MAX_BYTES {
-                        eprintln!("[squishy:p2p] {} sent pages nobody asked for", sh.node_id);
+                        eprintln!("[sq:p2p] {} sent pages nobody asked for", sh.node_id);
                         return CloseReason::ProtocolViolation;
                     }
                     if urgent {
@@ -2628,7 +2628,7 @@ impl P2pNode {
         if !self.enqueue_serve(sh, job) {
             let Some(request_id) = request_id else {
                 eprintln!(
-                    "[squishy:p2p] {} has too many v1 block requests queued; dropped one",
+                    "[sq:p2p] {} has too many v1 block requests queued; dropped one",
                     sh.node_id
                 );
                 return;
@@ -3044,7 +3044,7 @@ impl P2pNode {
             {
                 Ok(b) => b,
                 Err(err) => {
-                    eprintln!("[squishy:p2p] ops_since failed for {}: {err:#}", sh.node_id);
+                    eprintln!("[sq:p2p] ops_since failed for {}: {err:#}", sh.node_id);
                     return Err(CloseReason::CatchupFailed);
                 }
             };
@@ -3117,7 +3117,7 @@ impl P2pNode {
             {
                 Ok(b) => b,
                 Err(err) => {
-                    eprintln!("[squishy:p2p] ops_since failed for {}: {err:#}", sh.node_id);
+                    eprintln!("[sq:p2p] ops_since failed for {}: {err:#}", sh.node_id);
                     return Err(CloseReason::CatchupFailed);
                 }
             };
@@ -3403,7 +3403,7 @@ impl P2pNode {
                         .await
                 {
                     eprintln!(
-                        "[squishy:p2p] lineage from {} rejected: {err:#}",
+                        "[sq:p2p] lineage from {} rejected: {err:#}",
                         sh.node_id
                     );
                 }
@@ -3418,7 +3418,7 @@ impl P2pNode {
         Box::pin(async move {
             if !sh.granted.contains(&op.vault_id) {
                 eprintln!(
-                    "[squishy:p2p] rejected op for unshared vault {} from {}",
+                    "[sq:p2p] rejected op for unshared vault {} from {}",
                     op.vault_id, sh.node_id
                 );
                 return false;
@@ -3442,7 +3442,7 @@ impl P2pNode {
                     true
                 }
                 Err(err) => {
-                    eprintln!("[squishy:p2p] apply_remote_op error: {err:#}");
+                    eprintln!("[sq:p2p] apply_remote_op error: {err:#}");
                     false
                 }
             }
@@ -3520,7 +3520,7 @@ impl P2pNode {
             Ok(true) => {}
             Ok(false) => return false,
             Err(err) => {
-                eprintln!("[squishy:p2p] promoting a newer revision failed: {err:#}");
+                eprintln!("[sq:p2p] promoting a newer revision failed: {err:#}");
                 return false;
             }
         }
@@ -3589,7 +3589,7 @@ impl P2pNode {
                 )
                 .await;
             if let Err(err) = result {
-                eprintln!("[squishy:p2p] recording transfer progress failed: {err:#}");
+                eprintln!("[sq:p2p] recording transfer progress failed: {err:#}");
             }
             self.engine
                 .progress_marked
@@ -3610,7 +3610,7 @@ impl P2pNode {
                 .map(job_id_of)
                 .collect(),
             Err(err) => {
-                eprintln!("[squishy:p2p] listing transfer jobs failed: {err:#}");
+                eprintln!("[sq:p2p] listing transfer jobs failed: {err:#}");
                 return;
             }
         };
@@ -3718,7 +3718,7 @@ impl P2pNode {
         };
         let Some(attempt) = attempt else {
             eprintln!(
-                "[squishy:p2p] no peer returned a referenced op of {}; dropping it until it is announced again",
+                "[sq:p2p] no peer returned a referenced op of {}; dropping it until it is announced again",
                 job.vault_id
             );
             self.abandon_ref(job);
@@ -3799,7 +3799,7 @@ impl P2pNode {
     ) -> bool {
         if !sh.granted.contains(&op.vault_id) {
             eprintln!(
-                "[squishy:p2p] rejected op for unshared vault {} from {}",
+                "[sq:p2p] rejected op for unshared vault {} from {}",
                 op.vault_id, sh.node_id
             );
             return false;
@@ -3814,14 +3814,14 @@ impl P2pNode {
                         Ok(ApplyResult::Applied)
                     ),
                     Err(err) => {
-                        eprintln!("[squishy:p2p] invalid bundle reference op: {err:#}");
+                        eprintln!("[sq:p2p] invalid bundle reference op: {err:#}");
                         false
                     }
                 };
             }
             Ok(false) => {}
             Err(err) => {
-                eprintln!("[squishy:p2p] invalid bundle reference op: {err:#}");
+                eprintln!("[sq:p2p] invalid bundle reference op: {err:#}");
                 return false;
             }
         }
@@ -3835,7 +3835,7 @@ impl P2pNode {
         {
             Ok(r) => r,
             Err(err) => {
-                eprintln!("[squishy:p2p] resolve_manifests failed: {err:#}");
+                eprintln!("[sq:p2p] resolve_manifests failed: {err:#}");
                 return false;
             }
         };
@@ -3843,7 +3843,7 @@ impl P2pNode {
             return match reconstruct_site_op(&op, &files, &found) {
                 Ok(canonical) => self.incoming_full(sh, canonical).await,
                 Err(err) => {
-                    eprintln!("[squishy:p2p] cannot rebuild a referenced op: {err:#}");
+                    eprintln!("[sq:p2p] cannot rebuild a referenced op: {err:#}");
                     self.engine.refs.lock().expect("refs").insert(
                         id.clone(),
                         PendingRef {
@@ -3946,7 +3946,7 @@ impl P2pNode {
                         Err(err) => {
                             // A local storage error: the verified manifest cannot be used, so
                             // each waiter asks for its canonical op instead of waiting forever.
-                            eprintln!("[squishy:p2p] stage_manifest failed: {err:#}");
+                            eprintln!("[sq:p2p] stage_manifest failed: {err:#}");
                             for job in waiters {
                                 self.request_op(&job);
                             }
@@ -3990,7 +3990,7 @@ impl P2pNode {
         {
             Ok(r) => r,
             Err(err) => {
-                eprintln!("[squishy:p2p] resolve_manifests failed: {err:#}");
+                eprintln!("[sq:p2p] resolve_manifests failed: {err:#}");
                 self.request_op(job);
                 return false;
             }
@@ -4002,7 +4002,7 @@ impl P2pNode {
         match pending.pending.canonical(&found) {
             Ok(op) => self.incoming_full(sh, op).await,
             Err(err) => {
-                eprintln!("[squishy:p2p] referenced op does not match its manifests: {err:#}");
+                eprintln!("[sq:p2p] referenced op does not match its manifests: {err:#}");
                 self.request_op(job);
                 false
             }
@@ -4204,7 +4204,7 @@ impl P2pNode {
                 self.send_cancels(cancels);
             }
             Err(err) => {
-                eprintln!("[squishy:p2p] completing a transfer failed: {err:#}");
+                eprintln!("[sq:p2p] completing a transfer failed: {err:#}");
                 self.transfers
                     .lock()
                     .expect("transfers")
@@ -4227,12 +4227,12 @@ impl P2pNode {
     /// at once instead of waiting for the op to be announced again.
     async fn resume_jobs(&self, only: Option<&Arc<SessionShared>>, replan: bool) {
         if replan && let Err(err) = self.store.replan_expired_jobs(None).await {
-            eprintln!("[squishy:p2p] replanning transfer jobs failed: {err:#}");
+            eprintln!("[sq:p2p] replanning transfer jobs failed: {err:#}");
         }
         let jobs = match self.store.list_active_transfer_jobs(None).await {
             Ok(jobs) => jobs,
             Err(err) => {
-                eprintln!("[squishy:p2p] listing transfer jobs failed: {err:#}");
+                eprintln!("[sq:p2p] listing transfer jobs failed: {err:#}");
                 return;
             }
         };
@@ -4486,7 +4486,7 @@ impl P2pNode {
                         t.counters_mut(vault).acks_sent += 1;
                     }
                 }
-                Err(err) => eprintln!("[squishy:p2p] reading cursors failed: {err:#}"),
+                Err(err) => eprintln!("[sq:p2p] reading cursors failed: {err:#}"),
             }
             // At most one Ack per interval; marks in between coalesce into the next.
             tokio::time::sleep(ACK_INTERVAL).await;

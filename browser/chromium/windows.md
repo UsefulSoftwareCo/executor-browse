@@ -3,9 +3,11 @@
 Setup installs the browser, shell and Rust companion for the current Windows
 account. It adds a Start menu shortcut, an Installed apps entry and a Chrome
 Native Messaging registration. The ZIP contains the same runtime without the
-registration. Setup keeps the existing `%LOCALAPPDATA%\Programs\Squishy Browser`
-directory and the `software.squishy.sq` native host registration. Upgrades
-replace the old Start shortcut with Executor Browse.
+registration. Setup installs to
+`%LOCALAPPDATA%\Programs\Executor Browse\Application`. When upgrading an
+older installation, Setup leaves an NTFS junction at the previous application
+path so existing shortcuts and MCP commands still work. It updates the Start
+shortcut and the `software.squishy.sq` registration to use the new path.
 See [START-HERE.txt](windows-start.txt) for PowerShell, MCP, pairing and
 removal instructions.
 
@@ -83,21 +85,22 @@ and DLLs, and NSIS signs the generated uninstaller and Setup. Signatures
 use SHA-256 with RFC 3161 timestamps. A signing failure stops packaging.
 
 ```powershell
-$version = '0.7.9'
+$version = '0.7.10'
 $base = "Executor-Browse-$version-win-x64"
 $dest = Join-Path $PWD "dist\windows-$version"
 New-Item -ItemType Directory $dest -ErrorAction Stop
 $sign = @('--certificate', $env:SQUISHY_SIGNING_THUMBPRINT)
 $hashes = python -B browser\chromium\tools\package_windows.py $out "$dest\$base.zip" `
     --sidecar target\release\sq.exe --installer-version $version `
-    --installer "$dest\Squishy-Browser-Setup.exe" @sign
+    --installer "$dest\Executor-Browse-Setup.exe" @sign
 if ($LASTEXITCODE -ne 0) { throw 'Packaging failed' }
 $hashes | Set-Content "$dest\SHA256SUMS" -Encoding ascii
 ```
 
 Set the Windows release version independently when reusing a previously
 verified companion. If omitted, the packager takes the version from
-`Cargo.toml`. The installer filename stays the same for the release catalog.
+`Cargo.toml`. For the signed catalog, stage a byte-identical copy named
+`Squishy-Browser-Setup.exe`. The public download is `Executor-Browse-Setup.exe`.
 
 For a **private unsigned test build** set `$sign = @('--unsigned')` before invoking
 the packager. Keep the build private. For distribution, verify the publisher,
@@ -113,7 +116,7 @@ headless startup, CurrentUser DPAPI, the native messaging handshake and
 running-app protection, then uninstalls and verifies profile preservation.
 
 ```powershell
-.\tests\windows-release.ps1 -Installer "$dest\Squishy-Browser-Setup.exe"
+.\tests\windows-release.ps1 -Installer "$dest\Executor-Browse-Setup.exe"
 ```
 
 For a signed build, pass `-ExpectedSignerThumbprint $env:SQUISHY_SIGNING_THUMBPRINT`

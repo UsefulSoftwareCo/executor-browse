@@ -669,6 +669,9 @@ button:is(.item, .row):hover {
 #drive .guide > p:first-child {
   margin-top: 0;
 }
+#drive a {
+  color: var(--act);
+}
 #drive .copyRow {
   margin-top: 8px;
   padding-block: 6px;

@@ -996,6 +996,8 @@ it.live("history menus show only entries in the requested direction, nearest fir
     yield* go("https://b.test/");
     yield* go("https://c.test/");
     yield* go("https://d.test/");
+    yield* go("about:blank#squishy-settings");
+    yield* Effect.promise(() => Shell.invoke("tabs.navAction", { tabId, action: "back" }));
     yield* Effect.promise(() => Shell.invoke("tabs.navAction", { tabId, action: "back" }));
 
     yield* Effect.gen(function* () {
@@ -1013,7 +1015,12 @@ it.live("history menus show only entries in the requested direction, nearest fir
       Locator.fire(items()[0], "click", { pointerType: "mouse" });
       yield* TestHost.settle;
       yield* menu(true);
-      expect(Array.map(items(), Locator.textOf)).toEqual(["https://c.test/", "https://d.test/"]);
+      expect(Array.map(items(), Locator.textOf)).toEqual([
+        "https://c.test/",
+        "https://d.test/",
+        "Executor Browse Settings",
+      ]);
+      expect(items()[2].attrs?.title).toBe("Executor Browse Settings");
       Locator.fire(items()[1], "click", { pointerType: "mouse" });
       yield* TestHost.settle;
       expect(paramsOf(calls, "tabs.goToHistoryIndex")).toEqual([

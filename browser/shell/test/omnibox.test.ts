@@ -32,6 +32,11 @@ it("keeps the first ranked destination across canonical URLs and search tracking
   ).toEqual([site, search, other]);
 });
 
+it("keeps the internal settings address out of autocomplete", () => {
+  const internal = { ...site, destinationUrl: "about:blank#squishy-settings" };
+  expect(uniqueMatches([internal, site])).toEqual([site]);
+});
+
 it("shows a search label without exposing provider URLs or favicons", () => {
   expect(formatOmniboxMatch({ ...search, faviconDataUrl: "icon" }, [])).toMatchObject({
     primary: "example maps",

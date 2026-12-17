@@ -156,16 +156,25 @@ def publish(files, token):
     api("POST", script + "/subdomain", b'{"enabled":false,"previews_enabled":false}')
     if not routed:
         api("POST", routes, json.dumps(ROUTE).encode())
-    print(f"Published https://{ZONE}/sq/install")
+    print("Published https://executor.sh/browse/install")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--site", type=Path, required=True)
+    parser.add_argument("--retain", type=Path, action="append", default=[], metavar="SITE",
+                        help="Keep a previously staged version available at its pinned URLs")
     parser.add_argument("--publish", action="store_true")
     args = parser.parse_args()
     try:
         files = read_site(args.site)
+        for previous in args.retain:
+            archived = read_site(previous)
+            version = archived["stable.txt"].decode("ascii").strip()
+            pinned = {name: data for name, data in archived.items() if name.startswith(version + "/")}
+            if files.keys() & pinned.keys():
+                raise ValueError(f"duplicate release {version}")
+            files.update(pinned)
         if not args.publish:
             print(f"Validated {', '.join(files)} for {WORKER} at {ROUTE['pattern']}")
             return

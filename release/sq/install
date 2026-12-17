@@ -1,5 +1,5 @@
 #!/bin/bash
-# curl -fsSL https://squishy.software/sq/install | bash -s -- [--version X.Y.Z] [install options]
+# curl -fsSL https://executor.sh/browse/install | bash -s -- [--version X.Y.Z] [install options]
 # Install and pair in one step: ... | bash -s -- [--headless] --join sq-pair:...
 set -euo pipefail
 
@@ -24,7 +24,7 @@ metadata() {
 }
 
 main() {
-  local base=${SQUISHY_RELEASE_BASE-https://squishy.software/sq}
+  local base=${SQUISHY_RELEASE_BASE-https://executor.sh/browse/sq}
   local transport
   local loopback='^http://(127\.0\.0\.1|localhost|\[::1\])(:[0-9]+)?(/|$)'
   local version='' semver='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
@@ -81,7 +81,7 @@ main() {
   esac
   asset="sq-$os-$arch"
 
-  tmp=$(mktemp -d "${TMPDIR:-/tmp}/squishy.XXXXXXXX")
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/executor-browse.XXXXXXXX")
   trap 'rm -rf -- "$tmp"' EXIT
   trap 'exit 1' HUP INT TERM
   if [[ -z $version ]]; then

@@ -1,5 +1,6 @@
 use anyhow::{Context, Result, bail, ensure};
 use jsonc_parser::{ParseOptions, cst::CstRootNode, json};
+use squishy::mcp::SERVER_NAME;
 use std::{
     fs,
     io::{ErrorKind, Write},
@@ -66,6 +67,18 @@ enum Action {
     Preflight,
 }
 
+const LEGACY_NAME: &str = "squishy";
+
+// Keep the key that the agent already uses. A receipt records the agent and port,
+// so if both names exist we cannot tell which registration we own.
+fn server_name(contains: impl Fn(&str) -> bool) -> Option<&'static str> {
+    match (contains(SERVER_NAME), contains(LEGACY_NAME)) {
+        (true, true) => None,
+        (false, true) => Some(LEGACY_NAME),
+        _ => Some(SERVER_NAME),
+    }
+}
+
 enum Entry {
     Missing,
     Matching,
@@ -101,7 +114,7 @@ fn apply(home: &Path, agent: &str, binary: &Path, port: u16, action: Action) -> 
     match (action, &entry) {
         (Action::Inspect, Entry::Matching) => return Ok(true),
         (Action::Install | Action::Preflight, Entry::Conflict) => bail!(
-            "An MCP entry named `squishy` already exists at {}. Resolve the conflict before installing Executor Browse.",
+            "Conflicting MCP configuration at {}. Resolve the conflict before installing Executor Browse.",
             path.display()
         ),
         (Action::Preflight, Entry::Missing) | (_, Entry::Write(_)) => {}
@@ -148,7 +161,10 @@ fn edit_toml(text: &str, command: &str, args: [&str; 3], action: Action) -> Resu
         .or_insert(Item::Table(Table::new()))
         .as_table_like_mut()
         .context("Expected an mcp_servers table")?;
-    let existing = servers.get("squishy").map(|item| {
+    let Some(name) = server_name(|key| servers.contains_key(key)) else {
+        return Ok(Entry::Conflict);
+    };
+    let existing = servers.get(name).map(|item| {
         item.as_table_like().is_some_and(|table| {
             table.len() == 2
                 && table.get("command").and_then(Item::as_str) == Some(command)
@@ -163,10 +179,10 @@ fn edit_toml(text: &str, command: &str, args: [&str; 3], action: Action) -> Resu
             let mut table = Table::new();
             table.insert("command", value(command));
             table.insert("args", value(Array::from_iter(args)));
-            servers.insert("squishy", Item::Table(table));
+            servers.insert(name, Item::Table(table));
         }
         (Action::Remove, Some(true)) => {
-            servers.remove("squishy");
+            servers.remove(name);
         }
         (_, Some(true)) => return Ok(Entry::Matching),
         (_, Some(false)) => return Ok(Entry::Conflict),
@@ -203,7 +219,7 @@ fn edit_json(
     } else {
         &["mcpServers"]
     };
-    for &key in path.iter().chain(["squishy"].iter()) {
+    for key in path.iter().copied().chain([SERVER_NAME, LEGACY_NAME]) {
         ensure!(
             servers
                 .properties()
@@ -213,7 +229,7 @@ fn edit_json(
                 <= 1,
             "Duplicate {key} key"
         );
-        if key != "squishy" {
+        if key != SERVER_NAME && key != LEGACY_NAME {
             servers = servers
                 .object_value_or_create(key)
                 .with_context(|| format!("Expected {key} to be an object"))?;
@@ -225,10 +241,13 @@ fn edit_json(
         "claude" => json!({"type":"stdio","command":command,"args":[flag,port,mcp]}),
         _ => json!({"command":command,"args":[flag,port,mcp]}),
     };
-    if let Some(entry) = servers.get("squishy") {
+    let Some(name) = server_name(|key| servers.get(key).is_some()) else {
+        return Ok(Entry::Conflict);
+    };
+    if let Some(entry) = servers.get(name) {
         let expected_root = CstRootNode::parse("", &options)?;
         expected_root.set_value(expected);
-        let same = servers.object_value("squishy").is_some_and(|server| {
+        let same = servers.object_value(name).is_some_and(|server| {
             let field_count = if agent == "claude" { 3 } else { 2 };
             server.properties().len() == field_count
                 && entry.to_serde_value() == expected_root.to_serde_value()
@@ -241,7 +260,7 @@ fn edit_json(
         }
         entry.remove();
     } else if action == Action::Install {
-        servers.append("squishy", expected);
+        servers.append(name, expected);
     } else {
         return Ok(Entry::Missing);
     }
@@ -274,11 +293,11 @@ mod tests {
                 let parsed: serde_json::Value = serde_json::from_str(&installed)?;
                 if agent == "opencode" {
                     assert_eq!(
-                        parsed["mcp"]["servers"]["squishy"],
+                        parsed["mcp"]["servers"]["executor-browse"],
                         serde_json::json!({"type":"local","command":[BIN,"--port","8032","mcp"]})
                     );
                 } else {
-                    let entry = &parsed["mcpServers"]["squishy"];
+                    let entry = &parsed["mcpServers"]["executor-browse"];
                     assert_eq!(entry["command"], BIN);
                     assert_eq!(entry["args"], serde_json::json!(["--port", "8032", "mcp"]));
                     assert_eq!(entry.get("type").is_some(), agent == "claude");
@@ -295,6 +314,29 @@ mod tests {
             assert!(!remove(home, agent, bin, PORT)?);
         }
         assert_eq!(detect(home), agents);
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_servers_are_reused_and_removed_only_when_unchanged() -> Result<()> {
+        let dir = tempdir()?;
+        let home = dir.path();
+        let bin = Path::new(BIN);
+        for agent in ["codex", "claude", "cursor", "opencode"] {
+            let path = location(home, agent)?;
+            assert!(configure(home, agent, bin, PORT)?);
+            let fresh = fs::read_to_string(&path)?;
+            assert!(fresh.contains("executor-browse") && !fresh.contains("squishy"));
+            let legacy = fresh.replace("executor-browse", "squishy");
+            fs::write(&path, &legacy)?;
+            check(home, agent, bin, PORT)?;
+            assert!(configured(home, agent, bin, PORT)?);
+            assert!(!configure(home, agent, bin, PORT)?);
+            assert!(!remove(home, agent, bin, PORT + 1)?);
+            assert_eq!(fs::read_to_string(&path)?, legacy);
+            assert!(remove(home, agent, bin, PORT)?);
+            assert!(!fs::read_to_string(&path)?.contains("squishy"));
+        }
         Ok(())
     }
 
@@ -333,7 +375,10 @@ mod tests {
             assert!(remove(home, agent, bin, PORT)?);
             let after = fs::read_to_string(&path)?;
             assert!(
-                after.contains("keep") && after.contains("other") && !after.contains("squishy"),
+                after.contains("keep")
+                    && after.contains("other")
+                    && !after.contains("squishy")
+                    && !after.contains("executor-browse"),
                 "{after}"
             );
             assert!(!configured(home, agent, bin, PORT)?);
@@ -345,6 +390,18 @@ mod tests {
     fn malformed_or_user_owned_entries_are_never_overwritten() -> Result<()> {
         for (agent, text) in [
             ("cursor", r#"{"mcpServers":null}"#),
+            (
+                "cursor",
+                r#"{"mcpServers":{"executor-browse":{},"executor-browse":{}}}"#,
+            ),
+            (
+                "cursor",
+                r#"{"mcpServers":{"squishy":{},"executor-browse":{}}}"#,
+            ),
+            (
+                "codex",
+                "[mcp_servers.executor-browse]\ncommand = 'custom'\n",
+            ),
             ("cursor", r#"{"mcpServers":{},"mcpServers":{}}"#),
             (
                 "claude",
@@ -383,7 +440,7 @@ mod tests {
         assert!(configure(dir.path(), "claude", Path::new(BIN), PORT)?);
         assert!(path.is_symlink());
         assert_eq!(fs::metadata(&target)?.permissions().mode() & 0o777, 0o640);
-        assert!(fs::read_to_string(&target)?.contains("squishy"));
+        assert!(fs::read_to_string(&target)?.contains("executor-browse"));
         Ok(())
     }
 }

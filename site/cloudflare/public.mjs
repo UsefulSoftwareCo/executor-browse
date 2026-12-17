@@ -1,3 +1,4 @@
+import downloads from "./downloads.json" with { type: "json" };
 import * as Str from "effect/String";
 
 const handle = "squishy.software";
@@ -256,7 +257,30 @@ export function isMarketingPath(url) {
   return url.hostname === "executor.sh" && url.pathname !== "/browse" && !Str.startsWith(url.pathname, "/browse/");
 }
 
-function route(request, bucket, generation, knot) {
+const signedNames = new Map(Object.entries(downloads).map(([signed, name]) => [name, signed]));
+const feeds = new Set(["native-releases.json", "native-updates.json", "releases.json", "releases/updates.json", "appcast.xml"]);
+
+function browseDownload(request, bucket, generation, sq, path) {
+  if (path === "install" || /^sq\/(?:stable\.txt|install|\d+\.\d+\.\d+\/(?:SHA256SUMS|sq-(?:darwin|linux)-(?:arm64|x64)))$/.test(path)) {
+    const url = "https://squishy.software/" + (path === "install" ? "sq/install" : path);
+    return sq.fetch(new Request(url, { method: request.method, redirect: "manual" }));
+  }
+
+  if (feeds.has(path) || /^apt\/(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_-][a-zA-Z0-9._-]*$/.test(path)) {
+    const base = Str.startsWith(path, "apt/pool/") ? "site" : generation + "/site";
+    return file(request, bucket, base + "/browser/" + path);
+  }
+
+  const match = /^releases\/(\d+\.\d+\.\d+)\/([^/]+)$/.exec(path);
+  if (!match || !signedNames.has(match[2])) return empty(404);
+  const [, version, name] = match;
+  return file(request, bucket, "site/browser/releases/" + version + "/" + signedNames.get(name)).then((response) => {
+    if (response.ok) response.headers.set("Content-Disposition", 'attachment; filename="' + name + '"');
+    return response;
+  });
+}
+
+function route(request, bucket, generation, knot, sq) {
   const url = new URL(request.url);
   const { hostname, pathname } = url;
 
@@ -290,7 +314,9 @@ function route(request, bucket, generation, knot) {
     if (pathname === "/browse/privacy" || pathname === "/browse/privacy/") {
       return file(request, bucket, generation + "/site/privacy.html");
     }
-    return empty(404);
+    return Str.startsWith(pathname, "/browse/")
+      ? browseDownload(request, bucket, generation, sq, pathname.slice("/browse/".length))
+      : empty(404);
   }
 
   if (hostname !== handle && hostname !== "browser.squishy.software") {
@@ -380,7 +406,7 @@ function site(request, url, bucket, generation, identity) {
 
 export function serve(request, env, generation, knot) {
   return Promise.resolve()
-    .then(() => route(request, env.SITE, generation, knot))
+    .then(() => route(request, env.SITE, generation, knot, env.SQ_RELEASES))
     .then((result) => {
       const response = new Response(request.method === "HEAD" ? null : result.body, result);
       response.headers.delete("Set-Cookie");

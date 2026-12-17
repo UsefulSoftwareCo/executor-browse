@@ -79,6 +79,15 @@ it("search names internal pages consistently before and after closing them", () 
   }
 
   expect(tabSearch("notes", tabs, closed, []).at(1).label).toBe("about:blank#notes-1");
+  const url = tabs[1].url;
+  const results = spotlightEntries("settings", {
+    ...sources,
+    history: [{ url, title: url, lastVisitTime: 0, visitCount: 1 }],
+    suggestions: [{ destinationUrl: url, contents: url, description: url, type: "history", relevance: 1 }],
+  });
+  for (const entry of results) {
+    expect(entry.label + entry.detail).not.toContain(url);
+  }
 });
 
 it("unfiltered Tab Search only prepares details and actions for requested rows", () => {

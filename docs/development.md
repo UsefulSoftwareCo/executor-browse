@@ -16,7 +16,7 @@ For a release binary, run `cargo build --release --locked --bin sq`. The [local 
 
 ## How the pieces fit
 
-- The [Rust daemon](../src/daemon.rs) stores sync data under `~/.squishy` by default. Each Identity has a separate AES-256-GCM key wrapped by the local master key. Protect the keys, profiles and backups as well as the database.
+- The [Rust daemon](../src/daemon.rs) stores sync data in its local data directory. Set `SQ_DATA_DIR` to a separate directory for development. Each Identity has a separate AES-256-GCM key wrapped by the local master key. Protect the keys, profiles and backups as well as the database.
 - The [sync engine](../src/sync.rs) versions cookies and storage together per site. It tracks bookmarks and history individually. The [peer transport](../src/p2p.rs) uses iroh and limits each link to shared Identities.
 - The [local protocol](../src/protocol.rs) uses loopback. Standalone `sq` defaults to `127.0.0.1:7543`. The unauthenticated `GET /v1/health` reports protocol and authentication status. Data and control routes require authentication. Keep the control token in `local.token` private.
 - The [Chrome extension](../extension/) links one Chrome profile to an Identity after consent. Executor Browse supervises its own `sq` process with a separate control token. The [agent browser](../src/browser.rs) keeps one Chromium profile per Identity.
@@ -73,4 +73,6 @@ python3 release/sq/publish.py --site dist/sq-release
 python3 tests/release-smoke.py --site dist/sq-release
 ```
 
-The publish script validates the staged files offline by default. A public release requires an explicit `--publish` and Cloudflare credentials. After publication, `python3 tests/release-smoke.py --public` checks the live installer.
+The publish script validates the staged files offline by default. To keep pinned download URLs working, pass `--retain PATH` once for each previous staged release you support. The publisher verifies the previous checksums and serves only the new installer and stable version at the unversioned URLs.
+
+A public release requires an explicit `--publish` and Cloudflare credentials. After publication, `python3 tests/release-smoke.py --public` checks the live installer.

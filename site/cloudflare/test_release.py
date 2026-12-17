@@ -169,6 +169,7 @@ class Recovery(unittest.TestCase):
         for version in ["0.2.1", "0.2.0"]:
             root = self.root / version
             (root / "DEBIAN").mkdir(parents=True)
+            (root / "DEBIAN").chmod(0o755)
             (root / "DEBIAN/control").write_text(
                 f"Package: squishy-browser\nVersion: {version}\nMaintainer: Test <test@example.invalid>\n"
                 "Architecture: amd64\nDescription: test\n")
@@ -183,6 +184,12 @@ class Recovery(unittest.TestCase):
         with patch.dict(os.environ, SQUISHY_APT_FINGERPRINT=primary):
             files, packages = update_channels(self.root)
             self.assertEqual(len(packages), 2)
+            branded = self.root / "apt/executor-browse.gpg"
+            key = branded.read_bytes()
+            branded.write_bytes(key + b"!")
+            with self.assertRaisesRegex(ValueError, "signing keys differ"):
+                update_channels(self.root)
+            branded.write_bytes(key)
             sources = self.root / "apt/squishy-browser.sources"
             original = sources.read_bytes()
             sources.write_bytes(original + b"Trusted: yes\n")

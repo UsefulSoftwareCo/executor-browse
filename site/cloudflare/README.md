@@ -8,7 +8,11 @@ serves the homepage, downloads, DIDs and publisher reads from the private
 read-only XRPC and Git fetches to a real Knot 2 container. The four HTTPS
 clone aliases share one repository DID. SSH and administration stay private.
 
-The Executor Browse homepage, privacy policy, setup guide, social image and extension ZIP are served from the same generation at `executor.sh/browse` and `executor.sh/browse/*`. Cloudflare includes the query string when matching routes, so the route ends in `browse*` to cover campaign links. The Worker passes other paths with the same prefix, such as `/browser`, unchanged to the existing marketing Worker. Older links, signed feeds and native installation URLs remain on squishy.software.
+The Executor Browse homepage, privacy policy, setup guide, social image and extension ZIP are served from the same generation at `executor.sh/browse` and `executor.sh/browse/*`. Cloudflare includes the query string when matching routes, so the route ends in `browse*` to cover campaign links. The Worker passes other paths with the same prefix, such as `/browser`, unchanged to the existing marketing Worker. Older links on squishy.software continue to work.
+
+The [download map](downloads.json) connects signed catalog filenames to the public names under `/browse/releases/VERSION/`. The site builder, setup guide and Worker share this map. Both addresses return the same archive. The Worker also serves the signed catalogs, Sparkle feed and APT tree under `/browse/`. Both APT source definitions must match the files in `release/browser/` and both public key files must be identical.
+
+The `SQ_RELEASES` binding handles `/browse/install` and versioned CLI downloads under `/browse/sq/`. Publish the [CLI release](../../docs/development.md#stage-a-release-locally) separately. After deployment, check the public installer with `python3 tests/release-smoke.py --public` from the repository root.
 
 A release has one random generation ID. The `active` object selects both
 website and Knot for each request. Versioned archives have permanent keys.

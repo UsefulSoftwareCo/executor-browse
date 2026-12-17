@@ -15,6 +15,7 @@ use crate::{
     tools::{call_tool, tool_definitions},
 };
 
+pub const SERVER_NAME: &str = "executor-browse";
 pub const SUPPORTED_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
 const INSTRUCTIONS: &str = "Executor Browse controls browsers using your synced sessions. \
@@ -74,7 +75,7 @@ pub async fn handle_rpc(
             json!({
                 "protocolVersion": version,
                 "capabilities": { "tools": { "listChanged": false } },
-                "serverInfo": { "name": "squishy", "version": env!("CARGO_PKG_VERSION") },
+                "serverInfo": { "name": SERVER_NAME, "title": "Executor Browse", "version": env!("CARGO_PKG_VERSION") },
                 "instructions": INSTRUCTIONS,
             })
         }

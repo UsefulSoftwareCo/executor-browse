@@ -2,6 +2,10 @@
 
 Install the first native release manually. Quit the alpha launcher, verify the notarized DMG and copy `Executor Browse.app` to Applications. Launch that app directly. For CLI commands use `"/Applications/Executor Browse.app/Contents/MacOS/Executor Browse"`. Sparkle runs in the desktop browser process. Headless servers and CLI commands need a separate installation step to update. An app running from a mounted DMG cannot replace itself.
 
+### Existing installations
+
+Sparkle replaces the app at its installed path. Older installations can retain their original filename in Finder and macOS notifications. For CLI commands, use the installed app’s actual path followed by `/Contents/MacOS/Executor Browse`. The app’s name in the menu bar and update dialog should be **Executor Browse**. Leave the profile and Keychain entries in place.
+
 ## Bootstrap on the signing Mac
 
 From the repository root, use Python 3.11+ and the Apple command line tools. The fetch script verifies the official Sparkle 2.11.0 tarball against the pinned SHA-256 before extracting it. Set `SPARKLE_ARCHIVE` to an absolute path to use a previously downloaded copy with the same verification.

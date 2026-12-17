@@ -7,8 +7,9 @@ ManifestDPIAware true
 !include WinVer.nsh
 !include WordFunc.nsh
 !define PRODUCT "Executor Browse"
-; Retain the per-user path and registration keys across the rename.
-!define APP "$LOCALAPPDATA\Programs\Squishy Browser"
+!define APP "$LOCALAPPDATA\Programs\${PRODUCT}"
+!define OLD_APP "$LOCALAPPDATA\Programs\Squishy Browser"
+Var CurrentRoot
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\SquishyBrowser"
 !define HOST_KEY "Software\Google\Chrome\NativeMessagingHosts\software.squishy.sq"
 !define HOST "$INSTDIR\Application\software.squishy.sq.json"
@@ -56,6 +57,7 @@ VIAddVersionKey "LegalCopyright" "Copyright 2026 Useful Software Company"
   SetShellVarContext current
   SetRegView 64
   StrCpy $INSTDIR "${APP}"
+  StrCpy $CurrentRoot $INSTDIR
   System::Call 'kernel32::CreateMutexW(p 0, i 0, w "Local\SquishyBrowserSetup") p.r0 ?e'
   Pop $1
   ${If} $0 == 0
@@ -77,6 +79,10 @@ Function .onInit
       !insertmacro fail "A newer version of ${PRODUCT} is already installed."
     ${EndIf}
   ${EndIf}
+  ReadRegStr $0 HKCU "${UNINSTALL_KEY}" "InstallLocation"
+  ${If} $0 == "${OLD_APP}\Application"
+    StrCpy $CurrentRoot "${OLD_APP}"
+  ${EndIf}
 FunctionEnd
 
 Function un.onInit
@@ -84,8 +90,8 @@ Function un.onInit
 FunctionEnd
 
 !macro checkClosed file
-  ${If} ${FileExists} "$INSTDIR\Application\${file}"
-    System::Call 'kernel32::CreateFileW(w "$INSTDIR\Application\${file}", i 0x10000, i 0, p 0, i 3, i 0, p 0) p.r0'
+  ${If} ${FileExists} "$CurrentRoot\Application\${file}"
+    System::Call 'kernel32::CreateFileW(w "$CurrentRoot\Application\${file}", i 0x10000, i 0, p 0, i 3, i 0, p 0) p.r0'
     ${If} $0 == -1
       !insertmacro fail "Close ${PRODUCT} and any running sq commands, then try again."
     ${EndIf}
@@ -94,9 +100,21 @@ FunctionEnd
 !macroend
 
 !macro checkApp
-  ${If} ${FileExists} "$INSTDIR\Application\*.*"
-  ${AndIfNot} ${FileExists} "$INSTDIR\Application\.squishy-install"
-    !insertmacro fail "The installation folder belongs to another application."
+  ${If} $CurrentRoot != $INSTDIR
+    ${If} ${FileExists} "$INSTDIR\Application\*.*"
+      !insertmacro fail "The destination folder is already in use."
+    ${EndIf}
+    ${IfNot} ${FileExists} "$CurrentRoot\Application\.squishy-install"
+      !insertmacro fail "Setup could not verify the previous installation."
+    ${EndIf}
+  ${EndIf}
+  ${If} ${FileExists} "$CurrentRoot\Application\*.*"
+    System::Call 'kernel32::GetFileAttributesW(w "$CurrentRoot\Application") i.r0'
+    IntOp $0 $0 & 0x400
+    ${If} $0 != 0
+    ${OrIfNot} ${FileExists} "$CurrentRoot\Application\.squishy-install"
+      !insertmacro fail "Setup could not verify the installation folder."
+    ${EndIf}
   ${EndIf}
   !insertmacro checkClosed chrome.exe
   !insertmacro checkClosed chrome.dll
@@ -107,6 +125,8 @@ Section "${PRODUCT}"
   !insertmacro checkApp
   ${If} ${FileExists} "$INSTDIR\Previous\*.*"
   ${OrIf} ${FileExists} "$INSTDIR\Staging\*.*"
+  ${OrIf} ${FileExists} "$CurrentRoot\Previous\*.*"
+  ${OrIf} ${FileExists} "$CurrentRoot\Staging\*.*"
     !insertmacro fail "Setup found an unfinished installation in $INSTDIR. Check that folder before continuing."
   ${EndIf}
   ClearErrors
@@ -114,19 +134,30 @@ Section "${PRODUCT}"
   File /r "${SOURCE}\*"
   WriteUninstaller "$INSTDIR\Staging\Uninstall.exe"
   WriteINIStr "$INSTDIR\Staging\.squishy-install" "Squishy" "Version" "${VERSION}"
+  SetFileAttributes "$INSTDIR\Staging\.squishy-install" HIDDEN
   SetOutPath "$INSTDIR"
   IfErrors failed
-  ${If} ${FileExists} "$INSTDIR\Application\.squishy-install"
-    Rename "$INSTDIR\Application" "$INSTDIR\Previous"
+  ${If} ${FileExists} "$CurrentRoot\Application\.squishy-install"
+    Rename "$CurrentRoot\Application" "$CurrentRoot\Previous"
     IfErrors failed
   ${EndIf}
   Rename "$INSTDIR\Staging" "$INSTDIR\Application"
   ${If} ${Errors}
-    Rename "$INSTDIR\Previous" "$INSTDIR\Application"
-    Goto failed
+    Goto restore
   ${EndIf}
-  ${If} ${FileExists} "$INSTDIR\Previous\.squishy-install"
-    RMDir /r "$INSTDIR\Previous"
+  ${If} $CurrentRoot != $INSTDIR
+    ; Keep user-created shortcuts and absolute MCP commands working.
+    SetOutPath "$LOCALAPPDATA\Programs"
+    nsExec::Exec '"$SYSDIR\cmd.exe" /D /C mklink /J "Squishy Browser\Application" "${PRODUCT}\Application"'
+    Pop $0
+    ${If} $0 != 0
+      Rename "$INSTDIR\Application" "$INSTDIR\Staging"
+      Goto restore
+    ${EndIf}
+    WriteRegDWORD HKCU "${UNINSTALL_KEY}" "LegacyJunction" 1
+  ${EndIf}
+  ${If} ${FileExists} "$CurrentRoot\Previous\.squishy-install"
+    RMDir /r "$CurrentRoot\Previous"
   ${EndIf}
   SetOutPath "$INSTDIR\Application"
   ClearErrors
@@ -139,7 +170,7 @@ Section "${PRODUCT}"
   ${EndIf}
   ReadRegStr $0 HKCU "${HOST_KEY}" ""
   ${If} $0 == ""
-  ${OrIf} $0 == "${HOST}"
+  ${OrIf} $0 == "$CurrentRoot\Application\software.squishy.sq.json"
     WriteRegStr HKCU "${HOST_KEY}" "" "${HOST}"
   ${EndIf}
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "${PRODUCT}"
@@ -152,6 +183,8 @@ Section "${PRODUCT}"
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoRepair" 1
   Goto done
+restore:
+  Rename "$CurrentRoot\Previous" "$CurrentRoot\Application"
 failed:
   RMDir /r "$INSTDIR\Staging"
   !insertmacro fail "Setup could not replace the application. Check free disk space and close ${PRODUCT} before trying again."
@@ -165,6 +198,17 @@ Section "Uninstall"
     DeleteRegKey HKCU "${HOST_KEY}"
   ${EndIf}
   Delete "$SMPROGRAMS\${PRODUCT}.lnk"
+  ReadRegDWORD $0 HKCU "${UNINSTALL_KEY}" "LegacyJunction"
+  ${If} $0 == 1
+    ; Remove the link itself. Never recursively delete through a junction.
+    System::Call 'kernel32::GetFileAttributesW(w "${OLD_APP}\Application") i.r0'
+    IntOp $0 $0 & 0x400
+    ${If} $0 != 0
+    ${AndIf} ${FileExists} "${OLD_APP}\Application\.squishy-install"
+      RMDir "${OLD_APP}\Application"
+      RMDir "${OLD_APP}"
+    ${EndIf}
+  ${EndIf}
   DeleteRegKey HKCU "${UNINSTALL_KEY}"
   SetOutPath "$TEMP"
   ${If} ${FileExists} "$INSTDIR\Application\.squishy-install"

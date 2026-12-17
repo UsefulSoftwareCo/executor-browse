@@ -21,7 +21,10 @@ function setupForm(copy) {
         <details id="tokenField" hidden>
           <summary>Connect with an access token</summary>
           <div class="copyRow">
-            <code id="command">cat ~/.squishy/local.token</code>
+            <details id="tokenCommand">
+              <summary>Show command to run privately</summary>
+              <code id="command">cat ~/.squishy/local.token</code>
+            </details>
             <button type="button" id="copyToken" class="copy" aria-label="Copy token command"></button>
           </div>
           <input id="daemonToken" type="password" aria-label="Access token" placeholder="Paste token from your terminal" spellcheck="false" autocomplete="off" />
@@ -88,6 +91,7 @@ function setupForm(copy) {
     get("disclosure").hidden = get("connection").hidden = get("privacy").hidden = linked;
     get("tokenField").hidden = true;
     get("tokenField").open = false;
+    get("tokenCommand").open = false;
     get("syncOptions").open = false;
     exclusions.value = "";
     startPaused.checked = false;

@@ -1,6 +1,6 @@
 import { SettingsPage } from "./settings-page.ts";
 import { BrowserPanel } from "./browser-panel.ts";
-import { spaceList } from "./tabs.ts";
+import { settingsPageTitle, settingsUrl, spaceList } from "./tabs.ts";
 import type { WorkspaceSpace } from "./workspace.ts";
 import { Array, Match, Option, Predicate } from "effect";
 import { AsyncResult } from "effect/reactivity";
@@ -122,7 +122,7 @@ interface Item {
   readonly label: string;
   readonly pick: Message;
   readonly node?: Shell.Bookmark;
-  readonly url?: string;
+  readonly tooltip?: string;
   readonly separator?: boolean;
 }
 
@@ -151,8 +151,8 @@ function itemsFor(
     );
 
     return Array.map(popup.forward ? entries : Array.reverse(entries), (entry) => ({
-      label: entry.title || entry.url,
-      url: entry.url,
+      label: entry.url === settingsUrl ? settingsPageTitle : entry.title || entry.url,
+      tooltip: entry.url === settingsUrl ? settingsPageTitle : entry.url,
       pick: Msg.HistoryPick({ tabId: popup.tabId, index: entry.index }),
     }));
   }
@@ -304,11 +304,11 @@ export function popupView(
       Settled: () => undefined,
     },
     view: (menu) => {
-      const rows = Array.flatMap(items, ({ label, node, url, separator }, index) => {
+      const rows = Array.flatMap(items, ({ label, node, tooltip, separator }, index) => {
         const item = menu
           .item({ element: h.div, value: String(index), closeOnClick: false })
           .class("chrome-item")
-          .attr("title", node?.url ?? url);
+          .attr("title", node?.url ?? tooltip);
 
         const row =
           node === undefined || !Predicate.isTagged(popup, "BookmarkFolder")

@@ -2,7 +2,7 @@
 
 These checks apply to Executor Browse on Apple silicon. Intel Macs can use the separate `sq` installer above.
 
-Run `hdiutil verify Squishy-Browser.dmg`, then `hdiutil attach -readonly -nobrowse Squishy-Browser.dmg`. Set `APP` to the absolute path of the browser’s `.app` bundle on the newly mounted volume. Require all three checks to pass.
+Run `hdiutil verify Executor-Browse.dmg`, then `hdiutil attach -readonly -nobrowse Executor-Browse.dmg`. Set `APP` to the absolute path of the browser’s `.app` bundle on the newly mounted volume. Require all three checks to pass.
 
 ```sh
 codesign --verify --deep --strict "$APP" &&
@@ -20,11 +20,9 @@ EXECUTABLE=$(plutil -extract CFBundleExecutable raw "$APP/Contents/Info.plist") 
   test -x "$SQ"
 ```
 
-For example, older builds use `/Applications/Squishy Browser.app/Contents/MacOS/Squishy Browser`.
-
 <!-- ALPHA DESKTOP -->
 
-**Local alpha desktop.** Create a private directory once with `ALPHA_HOME=$(mktemp -d "$HOME/.squishy-alpha.XXXXXXXX")`. Save its absolute path and set `ALPHA_HOME` to it on every launch. Keep `unused.json` absent to prevent inheriting sync settings. Launch as follows, confirm a new tab opens and update manually.
+**Local alpha desktop.** Create a private directory once with `ALPHA_HOME=$(mktemp -d "$HOME/.executor-browse-alpha.XXXXXXXX")`. Save its absolute path and set `ALPHA_HOME` to it on every launch. Keep `unused.json` absent to prevent inheriting sync settings. Launch as follows, confirm a new tab opens and update manually.
 
 ```sh
 ALPHA_HOME=$(cd "${ALPHA_HOME:?}" && pwd -P) &&

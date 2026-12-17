@@ -641,7 +641,7 @@ $("copyTask").onclick = (event) =>
 $("copyMcp").onclick = (event) =>
   copy(
     event.currentTarget,
-    JSON.stringify({ mcpServers: { squishy: { command: "sq", args: ["mcp"] } } }, null, 2),
+    JSON.stringify({ mcpServers: { "executor-browse": { command: "sq", args: ["mcp"] } } }, null, 2),
   );
 
 for (const button of document.querySelectorAll("[data-onboarding]")) {
