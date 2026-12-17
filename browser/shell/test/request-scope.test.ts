@@ -69,7 +69,7 @@ it.effect("a scoped request shows the same Identity and request details before a
     expect(review()).toContain("read and control tabs");
     expect(review()).toContain("signed-in accounts");
     expect(review()).toContain("until you revoke");
-    expect(review()).toContain("Settings → Access & tokens → Manage");
+    expect(review()).toContain("Settings → Agents → Manage");
     yield* click("Approve");
     expect(decisions()).toEqual([
       { method: "agentAccess.approveRequest", params: { requestId: request.requestId } },

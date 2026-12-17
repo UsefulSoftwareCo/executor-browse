@@ -14,7 +14,7 @@ import {
 } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import { Command, Component, Subscription, UiSchema, type View } from "effect/ui";
-import { Html } from "effect/ui/html";
+import { Html, HtmlCommand } from "effect/ui/html";
 import { AlertDialog, Collapsible, Dialog } from "effect/ui/kit";
 import { Shell } from "@squishy/shell";
 import { noticeLayer, notices, notify, notifySuccess } from "./components/notices.ts";
@@ -71,7 +71,11 @@ const SetupState = S.Struct({
   access: S.Boolean,
 });
 
+const Section = S.Literals(["home", "agents", "sync", "identities", "advanced"]);
+const sectionRef = (section: typeof Section.Type) => Html.ref("settings-" + section, "button");
+
 const Msg = UiSchema.TaggedEnum({
+  Navigate: { section: Section },
   Close: {},
   Import: {},
   Review: { requestId: S.String },
@@ -324,7 +328,7 @@ const modes = { bundled: "Stock Signed UI", override: "Custom Local Build", dev:
 type H = Html.H<typeof Msg.Type>;
 
 const warning =
-  "Only approve a request you started. Check the client and request ID. The client can read and control tabs and use signed-in accounts. Once connected, access lasts until you revoke it in Settings → Access & tokens → Manage.";
+  "Check the agent and request ID. Only approve a request you started.";
 
 function shortId(id: string) {
   return id.length > 14 ? Str.slice(id, 0, 8) + "…" + Str.slice(id, -4) : id;
@@ -524,7 +528,7 @@ function requestRow(
 ) {
   function scope() {
     if (vaultIds?.length === 1 && vaultIds[0] === "*") {
-      return h.small(
+      return h.small.class("scope-warning").children(
         h.b("All current and future Identities"),
         ". Admin access lets this client create and delete Identities and change the default. For less access, deny and ask for a limited request.",
       );
@@ -535,7 +539,7 @@ function requestRow(
       vaultIds.length === 0 ||
       !Array.every(vaultIds, (id) => /^[a-z0-9][a-z0-9_-]{0,63}$/.test(id))
     ) {
-      return h.small(
+      return h.small.class("scope-warning").children(
         h.b("Identity scope unknown"),
         ". Full browser access is possible. Deny and ask for a new request with a specific Identity.",
       );
@@ -561,7 +565,10 @@ function requestRow(
         h.b.children(h.bdi(clientName)),
         scope(),
         h.small("Request ", h.code(Str.slice(requestId, 0, 6))),
-        redirectUri !== undefined && h.small.class("callback").children(redirectUri),
+        redirectUri !== undefined &&
+          h.details.class("callback").children(h.summary("Callback address"), h.code(redirectUri)),
+        review && h.p("This agent can read and control tabs and use signed-in accounts."),
+        review && h.small("Access lasts until you revoke it in Settings → Agents → Manage."),
       ),
       !review
         ? h.button
@@ -738,13 +745,13 @@ function agentPrompt(port: number, stdioPath?: string) {
   const url = localUrl(port);
   const transport =
     stdioPath === undefined
-      ? `Add that URL as an HTTP MCP server named “squishy”. If my client supports Squishy access requests, request only that Identity. Have me choose Check requests → Review request and verify the client, request ID and Identity. Stop if the scope is unclear or broader than requested. For a matching request, wait for me to approve. Stop if I decline.`
+      ? `Add that URL as an HTTP MCP server named “squishy”. If my client supports Squishy access requests, request only that Identity. Have me choose Review request and verify the client, request ID and Identity. Stop if the scope is unclear or broader than requested. For a matching request, wait for me to approve. Stop if I decline.`
       : `Use the absolute path to the bundled ${stdioPath} as a stdio MCP server named “squishy” with arguments mcp --port ${port}. Only launch it with a scoped SQ_TOKEN from my client’s secret manager.`;
   const credential = stdioPath === undefined ? "HTTP bearer token" : "SQ_TOKEN";
 
-  return `Connect to Squishy Browser on ${device}. Ask which Identity I want to use. Confirm Settings shows Local MCP ready at ${url}. If unavailable, help me reopen Squishy and choose Check again. Don’t start another service.
+  return `Connect to Squishy Browser on ${device}. Ask which Identity I want to use. Confirm Settings → Agents shows Ready on this device. Use ${url}. If unavailable, help me reopen Squishy and choose Check again. Don’t start another service.
 ${transport}
-If this client needs a token or gets a 401 without a pending request, don’t wait for a dialog. Guide me to Settings → Access & tokens → Manage. I’ll name the agent, select only the approved Identity, then choose Create token. I’ll save it privately as the ${credential} in my client’s secret manager. Never ask for secrets in chat, read the control token or log credentials. Stop if secure setup is unsupported.
+If this client needs a token or gets a 401 without a pending request, don’t wait for a dialog. Guide me to Settings → Agents → Manage. I’ll name the agent, select only the approved Identity, then choose Create token. I’ll save it privately as the ${credential} in my client’s secret manager. Never ask for secrets in chat, read the control token or log credentials. Stop if secure setup is unsupported.
 Reload MCP and list the available tools. Use the approved Identity and target “native” throughout. Open https://example.com/ in a new tab with browser_open_tab, omitting tabId. If no new tabId is returned, stop without guessing. Use browser_snapshot on that ID to verify the title “Example Domain” and the example.com host. Close only that tab with browser_close_tab even if verification fails. Report the browser, title and whether the tab closed. Never claim success just because the server was saved.`;
 }
 
@@ -771,45 +778,37 @@ function setupCopyRow(
 
 function agentSetup(h: H, setup: Setup, port: number, access: Shell.AgentAccess) {
   const url = localUrl(port);
-  const pending = access.pending.length > 0;
+
   const approved = Array.filter(
     access.clients,
     (client) => client.revokedAt === undefined && client.expiresAt === undefined,
   );
   const used = Array.some(approved, (client) => client.lastUsedAt !== undefined);
-  const status = pending
-    ? "Request pending"
-    : used
-      ? "Agent authenticated"
-      : approved.length > 0
-        ? "Access granted"
-        : "No pending requests";
-  const next = pending
-    ? "Choose Review request above. Check the agent and Identity before approving."
-    : approved.length > 0
-      ? "Ask your agent to open example.com, read the title “Example Domain” and close its test tab."
-      : "When a request appears, choose Review request. If your agent needs a token, use Manage below.";
+  const status = used ? "Agent authenticated" : approved.length > 0 ? "Access granted" : "No pending requests";
 
   return [
     setupCopyRow(
       h,
       setup,
-      "Connect an agent",
+      approved.length > 0 ? "Connect another agent" : "Connect an agent",
       setup.copied === "Agent prompt"
-        ? "Paste it into your agent to start. You’ll approve access here."
-        : `Paste this into your agent on ${device}.`,
+        ? "Paste it into your agent. Choose Review request when it appears."
+        : `Copy the instructions into your agent on ${device}.`,
       "Agent prompt",
       agentPrompt(port),
     ),
-    h.div.class("settings-row", "agent-next").children(
-      h.div.children(h.b.attr("aria-live", "polite").children(status), h.small(next)),
-      h.button.on("click", Msg.RefreshAccess()).children("Check requests"),
-    ),
+    approved.length > 0 &&
+      h.div.class("agent-next").children(
+        h.b.attr("aria-live", "polite").children(status),
+        h.small("Ask your agent to open example.com, check the title “Example Domain” and close its test tab."),
+      ),
     h.details.class("agent-help").children(
       h.summary("Set up manually"),
-      h.small(
-        "No request or a 401 error? Open Access & tokens → Manage. Name the agent, choose one Identity and create a token. Save it in the client’s secret manager as a bearer token. Never paste it into chat.",
+      h.div.class("settings-row").children(
+        h.small(approved.length === 0 && status + ". ", "Check again or create a token under Manage."),
+        h.button.on("click", Msg.RefreshAccess()).children("Check requests"),
       ),
+      h.small("For a 401 error, choose one Identity and save the bearer token in your client’s secret manager. Never paste it into chat."),
       setupCopyRow(h, setup, "MCP server URL", url, "MCP URL", url),
       h.small(
         "Reload MCP. Your agent should open example.com in Squishy, check the title “Example Domain” and close only that tab.",
@@ -827,7 +826,7 @@ function setupRow(
 ) {
   const [title, action] = {
     cli: ["Command line", "Set up sq"],
-    access: ["Access & tokens", "Manage"],
+    access: ["Agent access", "Manage"],
   }[row];
 
   return Collapsible(h, {
@@ -1331,6 +1330,11 @@ function pairingSetup(h: H, status: Shell.HostingStatus, m: SyncModel, vaults: r
   );
 }
 
+function syncState(status: Shell.HostingStatus) {
+  if (!status.running) return status.enabled ? "Paused" : "Off";
+  return status.irohOnline !== false && status.transportReady ? "Syncing" : "Offline";
+}
+
 function hosting(h: H, status: Shell.HostingStatus, m: SyncModel, vaults: readonly Shell.Vault[]) {
   if (status.remoteHost !== undefined) {
     return remoteSync(h, status, m, status.remoteHost);
@@ -1338,8 +1342,8 @@ function hosting(h: H, status: Shell.HostingStatus, m: SyncModel, vaults: readon
 
   const restore = !status.enabled && !status.running && status.restoreRequired === true;
   const paused = status.enabled && !status.running;
-  const online = status.running && status.irohOnline !== false && status.transportReady;
-  const state = status.running ? (online ? "Syncing" : "Offline") : paused ? "Paused" : "Off";
+  const state = syncState(status);
+  const online = state === "Syncing";
 
   return [
     h.div.class("settings-row", "sync-heading").children(
@@ -1442,16 +1446,38 @@ function customization(
   );
 }
 
+const emptySection = {
+      name: "",
+      dir: "",
+      vaultName: "",
+      pairVaultIds: [],
+      tokenVaultIds: [],
+      issued: null,
+      setup: {
+        copied: null,
+        manual: null,
+        cli: false,
+        access: false,
+      },
+      clientOffset: 0,
+      stopOptions: false,
+      ...emptyConnection,
+      pairing: null,
+      verifyingCodeId: null,
+      confirmation: null,
+};
+
 const Settings = Html.component({
   name: "SquishySettings",
   props: S.Struct({
     reviewRequestId: S.optionalKey(S.String),
-    syncFirst: S.optionalKey(S.Boolean),
+    initialSection: S.optionalKey(Section),
     previewSpaces: WorkspaceSpace.pipe(S.Array, S.optional),
     canImport: S.optionalKey(S.Boolean),
   }),
   restore: false,
   model: S.Struct({
+    section: Section,
     name: S.String,
     dir: S.String,
     vaultName: S.String,
@@ -1503,24 +1529,8 @@ const Settings = Html.component({
 }).make({
   init: ($) =>
     $.set({
-      name: "",
-      dir: "",
-      vaultName: "",
-      pairVaultIds: [],
-      tokenVaultIds: [],
-      issued: null,
-      setup: {
-        copied: null,
-        manual: null,
-        cli: false,
-        access: false,
-      },
-      clientOffset: 0,
-      stopOptions: false,
-      ...emptyConnection,
-      pairing: null,
-      verifyingCodeId: null,
-      confirmation: null,
+      ...emptySection,
+      section: $.props.initialSection ?? "home",
       reviewId: $.props.reviewRequestId ?? null,
       busy: false,
       error: "",
@@ -1545,6 +1555,12 @@ const Settings = Html.component({
       Shell.onHostingStatusChanged(({ status }) => Msg.HostingChanged({ status })),
   ],
   update: {
+    Navigate: ($, { section }) =>
+      $.model.busy || $.model.reviewId !== null
+        ? $.model
+        : $.evolve({ ...emptySection, section, error: "" }).run(
+            HtmlCommand.focus(sectionRef(section === "home" ? $.model.section : "home"), () => Component.noop),
+          ),
     Review: ($, { requestId }) =>
       $.model.busy || $.model.reviewId !== null || pendingRequest($.queries.access, requestId) === undefined
         ? $.model
@@ -1875,8 +1891,10 @@ const Settings = Html.component({
 
     const conflicts = AsyncResult.isSuccess(conflictsQuery) ? conflictsQuery.value.conflicts : [];
     const ready = status?.transportReady === true && status.localBackendRunning !== false;
-    const unavailable = host.waiting ? "Checking local MCP server…" : "Local MCP server unavailable";
+    const unavailable = host.waiting ? "Checking connection…" : "Browser service unavailable";
     const canConnect = ready && clients !== undefined && vaults.length > 0;
+
+    const syncPrompt = `Help me sync ${device} with another device using Squishy. Ask which devices and Identities I want to share. Explain what each device will keep and who can use it. Wait for my OK before walking me through turning on Sync, creating a pairing code and entering it on the other device. Keep the code out of chat.`;
 
     const sync = h.section
       .key("sync")
@@ -1886,13 +1904,15 @@ const Settings = Html.component({
           ? [h.h3(icon(h, "sync"), "Sync"), h.small(host.waiting ? "Checking sync…" : "Sync unavailable")]
           : hosting(h, status, m, vaults),
         conflictsSection(h, conflicts, m.busy),
+        h.details.class("agent-help").children(
+          h.summary("Get help from an agent"),
+          setupCopyRow(h, m.setup, "Sync help", "Ask your agent to walk you through pairing devices.", "Sync prompt", syncPrompt),
+        ),
       );
 
     const identityList = vaultsAvailable && identities(h, vaults, spaces, m.busy, m.vaultName, bindings);
 
     const port = status?.mcpPort ?? desktopPort;
-    const syncPrompt = `Help me sync ${device} with another device using Squishy. Ask which devices and Identities I want to share. Explain what each device will keep and who can use it. Wait for my OK before walking me through turning on Sync, creating a pairing code and entering it on the other device. Keep the code out of chat.`;
-
     const clientList = clients === undefined ? [] : agents(h, clients, m.busy);
 
     const accessRow =
@@ -1918,20 +1938,20 @@ const Settings = Html.component({
       .class("setup-group")
       .children(
         h.div.class("settings-row").children(
-          h.h3(spaceSymbol(h, "lucide:bot"), "Agents & MCP"),
+          h.h3(spaceSymbol(h, "lucide:bot"), "Agents"),
           h.small
             .class("setup-status", ready && "ready")
             .attr("role", "status")
-            .children(ready ? "Local MCP ready" : unavailable),
+            .children(ready ? "Ready on this device" : unavailable),
         ),
-        h.small("Agents can control tabs and use signed-in accounts. Revoke access anytime under Manage."),
-        canConnect ? agentSetup(h, m.setup, port, clients) : h.b("Connect an agent"),
+        h.small("Approved agents can control tabs and use your signed-in accounts."),
+        canConnect ? clients.pending.length === 0 && agentSetup(h, m.setup, port, clients) : h.b("Connect an agent"),
         !canConnect &&
           h.div.class("settings-row", "settings-feedback").children(
             h.small(
               ready
                 ? "Check that Agent Access and Identities are available in your primary profile, then try again."
-                : "Open Squishy Browser in your primary profile. If the companion stays unavailable, quit and reopen Squishy, then check again.",
+                : "Quit and reopen Squishy in your primary profile, then check again.",
             ),
             h.button
               .disabled(host.waiting || access.waiting || vaultsQuery.waiting)
@@ -1940,20 +1960,37 @@ const Settings = Html.component({
           ),
         accessRow,
         canConnect &&
-          setupRow(h, m.setup, "cli", "Use the bundled sq with a stdio MCP client.", [
-            commandLine(h, port, m.setup),
-          ]),
-        setupCopyRow(
-          h,
-          m.setup,
-          "Sync help",
-          "Ask your agent to walk you through pairing devices.",
-          "Sync prompt",
-          syncPrompt,
-        ),
+          h.details.class("agent-help").children(
+            h.summary("Developer tools"),
+            setupRow(h, m.setup, "cli", "Use the bundled sq with a stdio MCP client.", [commandLine(h, port, m.setup)]),
+          ),
       );
 
+    const row = (section: typeof Section.Type, title: string, detail: string, symbol: string) =>
+      h.button
+        .ref(sectionRef(section))
+        .attr("aria-label", title)
+        .attr("aria-describedby", "status-" + section)
+        .on("click", Msg.Navigate({ section }))
+        .children(
+          spaceSymbol(h, symbol),
+          h.b(title),
+          h.small.attr("id", "status-" + section).children(detail),
+          icon(h, "forward"),
+        );
+
+    const home = h.nav.attr("aria-label", "Settings categories").class("settings-index").children(
+      row("agents", "Agents", clients === undefined ? unavailable : accessSummary(clients), "lucide:bot"),
+      row("sync", "Sync", conflicts.length > 0 ? "Review changes" : status === undefined ? "Unavailable" :
+        status.remoteHost !== undefined ? "Paired" : syncState(status), "lucide:refresh-cw"),
+      row("identities", "Identities", vaultsAvailable ? String(vaults.length) : "Unavailable", "lucide:users"),
+      h.props.canImport === true &&
+        h.button.on("click", Msg.Import()).children(icon(h, "download"), h.b("Import from another browser"), icon(h, "forward")),
+      row("advanced", "Advanced", AsyncResult.isSuccess(ui) && ui.value.overrideDir !== undefined ? "Custom UI active" : "", "lucide:settings"),
+    );
+
     const page = h.div
+      .key(m.section)
       .class("settings-page")
       .attr("aria-label", "Squishy Settings")
       .children(
@@ -1969,6 +2006,9 @@ const Settings = Html.component({
                 .children(icon(h, "close")),
             ),
           h.div.class("settings-body").children(
+            m.section !== "home" &&
+              h.button.ref(sectionRef("home")).class("settings-back").disabled(m.busy)
+                .on("click", Msg.Navigate({ section: "home" })).children(icon(h, "back"), "All settings"),
             !Shell.isNativeShell() && h.small("Browser preview · Changes here are simulated."),
             status?.cookieEncryptionAvailable === false &&
               h.small
@@ -1977,29 +2017,18 @@ const Settings = Html.component({
                 .children(
                   "Squishy can’t encrypt cookies. You may lose sign-ins on restart. Reopen Squishy from a signed-in desktop with access to the system key store.",
                 ),
-            clients !== undefined &&
+            (m.section === "home" || m.section === "agents") && clients !== undefined &&
               clients.pending.length > 0 &&
               h.section.key("pending").children(
-                h.h3(icon(h, "lock"), "Agent Access"),
-                h.p(warning),
+                h.h3(icon(h, "lock"), "Request pending"),
+                h.small(warning),
                 Array.map(clients.pending, (request) => requestRow(h, request, vaults, m.busy, false)),
               ),
-            h.props.syncFirst === true ? [sync, identityList, connect] : [connect, sync, identityList],
-            h.props.canImport === true &&
-              h.section
-                .key("import")
-                .children(
-                  h.h3(icon(h, "bookmark"), "Import from another browser"),
-                  h.div
-                    .class("settings-row")
-                    .children(
-                      h.small(
-                        "Bring over bookmarks, cookies, history, tabs and extensions from a browser on this device.",
-                      ),
-                      h.button.on("click", Msg.Import()).children("Choose browser"),
-                    ),
-                ),
-            customization(h, ui, m.dir, m.busy),
+            m.section === "home" && home,
+            m.section === "agents" && connect,
+            m.section === "sync" && sync,
+            m.section === "identities" && (identityList || h.section(h.h3("Identities"), h.small("Identities unavailable"))),
+            m.section === "advanced" && customization(h, ui, m.dir, m.busy),
           ),
         ),
       );

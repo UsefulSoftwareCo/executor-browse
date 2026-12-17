@@ -92,3 +92,79 @@
     width: 100%;
   }
 }
+
+.settings-index {
+  display: grid;
+  background: var(--card);
+  border: 1px solid var(--hairline);
+  border-radius: 15px;
+  padding: 0 16px;
+}
+.settings-index button {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  min-height: 66px;
+  padding: 12px 4px;
+  text-align: start;
+}
+.settings-index button + button {
+  border-block-start: 1px solid var(--hairline);
+}
+.settings-index button b {
+  margin-inline-end: auto;
+  font-weight: 550;
+  font-size: 15px;
+}
+.settings-index button small {
+  text-align: end;
+}
+.settings-index button:hover b,
+.settings-back:hover {
+  text-decoration: underline;
+}
+.settings-index svg:first-child {
+  color: light-dark(#6640be, #c1a6ff);
+  width: 21px;
+  height: 21px;
+  flex: none;
+}
+.settings-index svg:last-child,
+.settings-back svg {
+  color: var(--muted);
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+.settings-back {
+  display: inline-flex;
+  justify-self: start;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  color: var(--fg);
+  font-size: 14px;
+  font-weight: 500;
+}
+.settings-index button:focus-visible,
+.settings-back:focus-visible,
+.agent-help summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 8px;
+}
+@container (max-width: 450px) {
+  .settings-index button {
+    display: grid;
+    grid-template-columns: 22px 1fr 16px;
+    gap: 2px 12px;
+  }
+  .settings-index button small {
+    grid-column: 2;
+    text-align: start;
+  }
+  .settings-index svg:last-child {
+    grid-column: 3;
+    grid-row: 1 / 3;
+  }
+}

@@ -904,6 +904,7 @@ it.effect(
         yield* pageClick(text("Review request"));
         expect(base.get(text("Approve")).attrs?.disabled).toBeUndefined();
         yield* pageClick(text("Approve"));
+        yield* pageClick(label("Agents"));
         yield* pageClick(text("Manage"));
         expect(base.text()).toContain("Interactive");
         expect(base.text()).toContain("Last used");
@@ -1007,6 +1008,7 @@ it.effect("Agent Access copies CLI help without issuing a token", () =>
       const { base, toolbar, click, pageClick } = yield* mount;
       yield* toolbar("More");
       yield* click(text("Squishy Settings"));
+      yield* pageClick(label("Agents"));
 
       yield* pageClick(text("Set up sq"));
 
@@ -1041,6 +1043,7 @@ it.effect(
         const initial = [...workspace.saves];
         yield* toolbar("More");
         yield* click(text("Squishy Settings"));
+        yield* pageClick(label("Agents"));
         expect(base.all(text("View steps"))).toHaveLength(0);
         expect(base.text()).toContain("http://127.0.0.1:7520/mcp");
 
@@ -1059,6 +1062,7 @@ it.effect(
         expect(
           Option.getOrUndefined(Array.findFirst(base.model()?.tabs ?? [], (tab) => tab.active))?.id,
         ).toBe(settings?.id);
+        yield* pageClick(label("Agents"));
         yield* pageClick(text("Manage"));
         Locator.fire(base.get(label("Agent or script name")), "input", { value: "  Backup  " });
         yield* TestHost.settle;
@@ -1076,6 +1080,7 @@ it.effect(
         Locator.fire(overlay.get(label("Spotlight search")), "input", { value: "squishy" });
         yield* TestHost.settle;
         yield* click(Locator.attr("id", "spotlight-option-0"));
+        yield* pageClick(label("Agents"));
         yield* pageClick(text("Manage"));
         expect(base.text()).toContain("Backup");
         expect(base.text()).not.toContain(token);
@@ -1105,7 +1110,7 @@ it.effect(
         yield* toolbar("More");
         yield* click(text("Squishy Settings"));
 
-        yield* pageClick(text("Set up sq"));
+        yield* pageClick(label("Sync"));
 
         const toggle = () =>
           Locator.fire(base.get(label("Sync on this device")), "click", { pointerType: "mouse" });
@@ -1135,8 +1140,6 @@ it.effect(
         yield* TestHost.settle;
 
         for (const word of [
-          "http://127.0.0.1:8101/mcp",
-          '["mcp","--port","8101"]',
           "node-host",
           "laptop",
           "runner",
@@ -1150,6 +1153,13 @@ it.effect(
           expect(base.text()).toContain(word);
         }
 
+        yield* pageClick(text("All settings"));
+        yield* pageClick(label("Agents"));
+        yield* pageClick(text("Set up sq"));
+        expect(base.text()).toContain("http://127.0.0.1:8101/mcp");
+        expect(base.text()).toContain('["mcp","--port","8101"]');
+        yield* pageClick(text("All settings"));
+        yield* pageClick(label("Sync"));
         yield* pageClick(text("Create pairing code"));
         expect(params("hosting.pair")).toEqual([{}]);
         expect(base.text()).toContain("Expires in five minutes");
@@ -1186,6 +1196,8 @@ it.effect(
         toggle();
         yield* TestHost.settle;
         expect(params("hosting.setEnabled")).toEqual([{ enabled: true }, { enabled: false }]);
+        yield* pageClick(text("All settings"));
+        yield* pageClick(label("Advanced"));
         expect(base.text()).toContain("Dev Preview");
         Locator.fire(base.get(label("Built UI directory")), "input", { value: "/home/test/dist" });
         yield* TestHost.settle;
@@ -1205,9 +1217,10 @@ it.effect("preview settings can assign the sidebar’s Default Space to an ident
     const { layer, params } = yield* fixture;
 
     yield* Effect.gen(function* () {
-      const { base, toolbar, click } = yield* mount;
+      const { base, toolbar, click, pageClick } = yield* mount;
       yield* toolbar("More");
       yield* click(text("Squishy Settings"));
+      yield* pageClick(label("Identities"));
       Locator.fire(base.get(label("Add Space to Personal")), "change", { value: "default" });
       yield* TestHost.settle;
       expect(params("vaults.bindContext")).toEqual([{ vaultId: "personal", contextId: "default" }]);
@@ -1224,6 +1237,7 @@ it.effect("remote sync distinguishes local, paired and reconnecting and never ho
       const { base, toolbar, click, pageClick } = yield* mount;
       yield* toolbar("More");
       yield* click(text("Squishy Settings"));
+      yield* pageClick(label("Sync"));
       expect(base.all(text("Off"))).toHaveLength(1);
 
       expect(base.text()).toContain("How do sign-ins sync?");
@@ -1281,6 +1295,7 @@ it.effect("a saved host replaces the pairing error while the remote worker start
       const { base, toolbar, click, pageClick } = yield* mount;
       yield* toolbar("More");
       yield* click(text("Squishy Settings"));
+      yield* pageClick(label("Sync"));
 
       yield* pageClick(text("Enter pairing code"));
       const host = "node-office";

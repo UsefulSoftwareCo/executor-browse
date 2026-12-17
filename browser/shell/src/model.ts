@@ -42,7 +42,7 @@ export const Model = S.Struct({
   preferences: S.Literals(["checking", "loading", "ready", "private"]),
   /** Newer native Space events received while the initial preferences command is still running. */
   loadingSpaces: S.optional(Preferences.fields.spaces),
-  syncFirst: S.optional(S.Boolean),
+  settingsStart: S.optional(S.Literals(["home", "agents", "sync"])),
   importOpen: S.optional(S.Boolean),
   sidebarDrag: S.NullOr(
     S.Struct({ pointerId: S.Int, offset: S.Finite, startWidth: S.Finite, savedWidth: S.Finite }),
@@ -91,6 +91,7 @@ export const Msg = UiSchema.TaggedEnum({
   Shortcut: { id: S.String },
   OpenSettings: {},
   OpenSyncSettings: {},
+  OpenAgentSettings: {},
   OpenImport: {},
   CloseImport: {},
   ImportResult: { completed: S.Boolean },

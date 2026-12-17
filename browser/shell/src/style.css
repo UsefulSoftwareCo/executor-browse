@@ -1249,7 +1249,7 @@ html.overlay-page body {
 }
 .welcome {
   flex: none;
-  width: min(350px, 100%);
+  width: min(390px, 100%);
   margin: 16px auto auto;
   padding: 0 12px 20px;
 }
@@ -1318,12 +1318,20 @@ html.overlay-page body {
 .welcome-setup input:disabled {
   cursor: default;
 }
+.welcome-setup button svg:last-child {
+  margin-inline-start: auto;
+}
+.welcome-setup button svg:first-child {
+  color: light-dark(#6740bd, #c3afff);
+  width: 20px;
+  height: 20px;
+  flex: none;
+}
 .welcome-setup button {
   flex: 1;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  gap: 12px;
   text-align: left;
   padding: 12px 12px 12px 0;
   font-size: 15px;
@@ -1804,6 +1812,7 @@ html.overlay-page body {
   inset: 0;
 }
 .consent.dialog {
+  background: light-dark(#fff, #232429);
   position: absolute;
   top: 50%;
   left: 50%;
@@ -1815,6 +1824,19 @@ html.overlay-page body {
   padding: 24px;
   font-size: 14px;
   grid-template-columns: minmax(0, 1fr);
+}
+.request .scope-warning {
+  padding: 10px;
+  background: light-dark(#fff0d8, #513412);
+  color: light-dark(#814108, #ffe1b2);
+  border-radius: 8px;
+}
+.request .callback summary {
+  cursor: pointer;
+}
+.request p {
+  margin-block: 10px 4px;
+  line-height: 1.45;
 }
 .consent h2 {
   display: flex;

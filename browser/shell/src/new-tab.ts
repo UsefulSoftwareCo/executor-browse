@@ -8,7 +8,7 @@ import { Mount } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { Bus } from "./bus.ts";
 import { barItems, shortcutLabel, siteIcon } from "./bookmarks.ts";
-import { icon } from "./view.ts";
+import { icon, spaceSymbol } from "./view.ts";
 import { keyHints } from "./shortcuts.ts";
 import { bookmarkOverflow, bookmarkRef, type Message, type Model, Msg } from "./model.ts";
 import type { H } from "./view.ts";
@@ -265,20 +265,24 @@ function welcome(h: H, live: Live, completed: readonly (typeof SetupStep.Type)[]
           .checked(checked)
           .disabled(automatic)
           .on("change", Msg.ToggleSetup({ step })),
-        h.button.on("click", action).children(label, icon(h, "forward")),
+        h.button.on("click", action).children(
+          step === "agent" ? spaceSymbol(h, "lucide:bot") : icon(h, step === "sync" ? "sync" : "download"),
+          label,
+          icon(h, "forward"),
+        ),
       );
   };
 
   return h.div.class("welcome").children(
     h.h1("Welcome to Squishy"),
-    h.p.class("welcome-hint").children("Start browsing now or set up any of these."),
+    h.p.class("welcome-hint").children("Start browsing or choose a shortcut."),
     h.ul
       .class("welcome-setup")
       .attr("aria-label", "Set up Squishy")
       .children(
-        task("agent", "Connect an agent", Msg.OpenSettings(), live.agentConnected),
-        task("sync", "Sync devices", Msg.OpenSyncSettings(), live.devicePaired),
         task("import", "Import from another browser", Msg.OpenImport()),
+        task("agent", "Connect an agent", Msg.OpenAgentSettings(), live.agentConnected),
+        task("sync", "Sync devices", Msg.OpenSyncSettings(), live.devicePaired),
       ),
   );
 }

@@ -730,7 +730,7 @@ const ShellAppRoot = Html.component({
       );
 
     const openBrowserPage = (id: string) => openPage("chrome://" + id, defaultContextId);
-    const settings = () => openPage(settingsUrl, m.activeSpaceId).evolve({ syncFirst: false });
+    const settings = () => openPage(settingsUrl, m.activeSpaceId).evolve({ settingsStart: "home" });
 
     const navigation = (tabId: string, action: Of<"Nav">["action"]) => {
       if (action === "stop") {
@@ -1308,7 +1308,8 @@ const ShellAppRoot = Html.component({
           });
         },
         HostingChanged: () => $.run(refreshHosting.make().pipe(Command.asNoop)),
-        OpenSyncSettings: () => openPage(settingsUrl, m.activeSpaceId).evolve({ syncFirst: true }),
+        OpenAgentSettings: () => openPage(settingsUrl, m.activeSpaceId).evolve({ settingsStart: "agents" }),
+        OpenSyncSettings: () => openPage(settingsUrl, m.activeSpaceId).evolve({ settingsStart: "sync" }),
         AgentAccessChanged: () => $.run(refreshAccess.make().pipe(Command.asNoop)),
         DownloadsChanged: () => $.run(refreshDownloads.make().pipe(Command.asNoop)),
         WindowChanged: ({ state }) => $.run(Shell.SyncWindowState.make({ state }).pipe(Command.asNoop)),

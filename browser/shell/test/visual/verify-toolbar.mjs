@@ -506,8 +506,12 @@ const verify = Effect.fn("verify")(
         yield* Effect.promise(() => button("More").click());
         yield* Effect.promise(() => page.getByRole("menuitem", { name: "Squishy Settings" }).click());
         const sheet = page.locator('.stage .settings-page[aria-label="Squishy Settings"]');
-        yield* Effect.promise(() => sheet.getByText("Access & tokens").waitFor());
+        const visit = (name) => Effect.promise(() => sheet.getByRole("button", { name, exact: true }).click());
+        yield* visit("Sync");
         yield* Effect.promise(() => sheet.getByRole("heading", { name: "Sync", exact: true }).waitFor());
+        yield* visit("All settings");
+        yield* visit("Agents");
+        yield* Effect.promise(() => sheet.getByText("Agent access").waitFor());
         yield* Effect.promise(() => sheet.getByText("Connect an agent").waitFor());
         const manual = sheet.getByText("Set up manually", { exact: true });
         const endpoint = sheet.getByText("MCP server URL");
@@ -516,7 +520,10 @@ const verify = Effect.fn("verify")(
         yield* Effect.promise(() => manual.click());
         yield* Effect.promise(() => endpoint.waitFor());
         yield* Effect.promise(() => manual.click());
+        yield* visit("All settings");
+        yield* visit("Advanced");
         yield* Effect.promise(() => sheet.getByRole("button", { name: "Recover Stock UI" }).waitFor());
+        yield* visit("All settings");
 
         const bounds = yield* Effect.promise(() =>
           sheet.evaluate((el) => {

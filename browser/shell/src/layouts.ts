@@ -761,9 +761,9 @@ export function browserView(h: H, m: Model, live: Live) {
             .children(
               item.url === settingsUrl
                 ? SettingsPage(h, {
-                    key: item.id,
+                    key: item.id + "/" + (m.settingsStart ?? "home"),
                     props: {
-                      syncFirst: m.syncFirst === true,
+                      initialSection: m.settingsStart ?? "home",
                       previewSpaces: m.native ? undefined : spaceList(live.tabs, m.spaces),
                       canImport: m.preferences === "ready" && live.incognito === false,
                     },
