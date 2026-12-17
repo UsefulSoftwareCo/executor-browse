@@ -22,7 +22,8 @@
   margin-top: -6px;
 }
 .setup-row,
-.setup-body {
+.setup-body,
+.token-create {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 12px;
@@ -56,6 +57,7 @@
   min-width: min(144px, 100%);
 }
 .setup-detail {
+  white-space: pre-line;
   font-size: 13px;
   line-height: 1.6;
   user-select: text;

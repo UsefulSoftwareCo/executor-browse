@@ -1010,13 +1010,13 @@ it.effect("Agent Access copies CLI help without issuing a token", () =>
 
       yield* pageClick(text("Set up sq"));
 
-      for (const word of ["Command line (sq)", "sq tools", "sq skill", "SQ_TOKEN", "sq tabs"]) {
+      for (const word of ["Command line (sq)", '["mcp","--port","7520"]', "secret manager", "SQ_TOKEN", "stdio"]) {
         expect(base.text()).toContain(word);
       }
 
       expect(base.text()).not.toContain("SQ_MCP_URL");
-      yield* pageClick(label("Copy CLI command"));
-      expect(writeText).toHaveBeenCalledExactlyOnceWith("sq tools");
+      yield* pageClick(label("Copy MCP arguments"));
+      expect(writeText).toHaveBeenCalledExactlyOnceWith('["mcp","--port","7520"]');
       expect(params("agentAccess.createHeadlessToken")).toEqual([]);
     }).pipe(Effect.provide(layer));
   }),
@@ -1136,7 +1136,7 @@ it.effect(
 
         for (const word of [
           "http://127.0.0.1:8101/mcp",
-          "SQ_MCP_URL",
+          '["mcp","--port","8101"]',
           "node-host",
           "laptop",
           "runner",

@@ -58,7 +58,7 @@ const emptyConnection = { connecting: false, connectError: "", code: Redacted.ma
 
 const clientPageSize = 100;
 
-const SetupCopy = S.Literals(["MCP URL", "Agent prompt", "CLI command", "CLI prompt", "Sync prompt"]);
+const SetupCopy = S.Literals(["MCP URL", "Agent prompt", "MCP arguments", "CLI prompt", "Sync prompt"]);
 
 const copyKind = S.Union([SetupCopy, S.Literals(["Token", "Pairing code", "Device ID"])]);
 
@@ -78,6 +78,7 @@ const Msg = UiSchema.TaggedEnum({
   Review: { requestId: S.String },
   CloseReview: {},
   RefreshAccess: {},
+  CheckCompanion: {},
   ClientsPage: { offset: S.Natural },
   HostingChanged: { status: Shell.HostingStatus },
   VaultName: { value: S.String },
@@ -86,6 +87,7 @@ const Msg = UiSchema.TaggedEnum({
   BindContext: { vaultId: S.String, contextId: S.String, instanceId: S.optionalKey(S.String) },
   TogglePairVault: { vaultId: S.String },
   ToggleTokenVault: { vaultId: S.String },
+  SetTokenScope: { vaultIds: S.Array(S.String) },
   RestoreConflict: { conflictId: S.String },
   DismissConflict: { conflictId: S.String },
   Approve: { requestId: S.String },
@@ -176,6 +178,16 @@ const copy = Command.make("shell/Copy", { args: { value: Token, kind: copyKind }
       onSuccess: () => Msg.Copied({ kind }),
       onFailure: (reason) => Msg.CopyFailed({ reason, kind }),
     }),
+  ),
+);
+
+const checkCompanion = Command.make("shell/CheckCompanion", {}, () =>
+  Effect.all(
+    [Shell.GetHostingStatus.invalidate(), Shell.ListClients.invalidate(), Shell.ListVaults.invalidate()],
+    {
+      concurrency: 3,
+      discard: true,
+    },
   ),
 );
 
@@ -322,11 +334,9 @@ function shortId(id: string) {
 function toggleVaultSelection(allIds: readonly string[], selected: readonly string[], vaultId: string) {
   const effective = selected.length === 0 ? allIds : selected;
 
-  const next = Array.contains(effective, vaultId)
+  return Array.contains(effective, vaultId)
     ? Array.filter(effective, (id) => id !== vaultId)
     : [...effective, vaultId];
-
-  return next.length === Array.length(allIds) ? [] : next;
 }
 
 function vaultSelection(
@@ -663,7 +673,9 @@ type Setup = typeof SetupState.Type;
 
 const device = isMac ? "this Mac" : "this computer";
 
-function localUrl(mcpPort = 7520) {
+const desktopPort = 7520;
+
+function localUrl(mcpPort: number) {
   return `http://127.0.0.1:${mcpPort}/mcp`;
 }
 
@@ -686,25 +698,71 @@ function copyIcon(h: H, setup: Setup, kind: typeof copyKind.Type, action: typeof
     .children(spaceSymbol(h, done ? "lucide:check" : "lucide:copy"));
 }
 
-function agentSetup(h: H, setup: Setup, mcpPort?: number) {
-  const url = localUrl(mcpPort);
-  const prompt = `Connect to Squishy Browser on ${device}. Add ${url} as an HTTP MCP server named “squishy”. Start the connection and wait for me to approve it in Squishy. Then list the available tools.`;
+function agentPrompt(port: number, stdioPath?: string) {
+  const url = localUrl(port);
+  const transport =
+    stdioPath === undefined
+      ? `Add that URL as an HTTP MCP server named “squishy”. If my client supports Squishy access requests, request only that Identity. Have me choose Check requests → Review request and verify the client and request ID. For a matching request, wait for me to approve. Stop if I decline.`
+      : `Use the absolute path to the bundled ${stdioPath} as a stdio MCP server named “squishy” with arguments mcp --port ${port}. Only launch it with a scoped SQ_TOKEN from my client’s secret manager.`;
+  const credential = stdioPath === undefined ? "HTTP bearer token" : "SQ_TOKEN";
 
-  const syncPrompt = `Help me sync ${device} with another device using Squishy. Ask which device to start from, then walk me through turning on Sync, creating a pairing code and entering it on the other device.`;
+  return `Connect to Squishy Browser on ${device}. Ask which Identity I want to use. Confirm Settings shows Local MCP ready at ${url}. If unavailable, help me reopen Squishy and choose Check again. Don’t start another service.
+${transport}
+If no request appears or you get a 401, don’t wait for a dialog. Guide me to Settings → Access & tokens → Manage. I’ll name the agent, choose Limit to current Identities, select only the approved Identity, then choose Create token. I’ll save it privately as the ${credential} in my client’s secret manager. Never ask for secrets in chat, read the control token or log credentials. Stop if secure setup is unsupported.
+Reload MCP and list the available tools. Use the approved Identity and target “native” throughout. Open https://example.com/ in a new tab with browser_open_tab, omitting tabId. Use only the returned tabId to verify the heading “Example Domain” with browser_snapshot and close only that tab with browser_close_tab, even if verification fails. If no ID is returned, stop without guessing. Report the browser, heading and whether the tab closed.`;
+}
 
-  const row = (title: string, detail: string, kind: typeof SetupCopy.Type, value: string) =>
-    h.div.class("setup-row").children(
-      h.div.class("settings-row").children(
-        h.div.children(h.b(title), h.small(kind === "MCP URL" ? h.code(detail) : detail)),
-        copyButton(h, setup, kind, value),
-      ),
+function setupCopyRow(
+  h: H,
+  setup: Setup,
+  title: string,
+  detail: string,
+  kind: typeof SetupCopy.Type,
+  value: string,
+) {
+  return h.div
+    .class("setup-row")
+    .children(
+      h.div
+        .class("settings-row")
+        .children(
+          h.div.children(h.b(title), h.small(kind === "MCP URL" ? h.code(detail) : detail)),
+          copyButton(h, setup, kind, value),
+        ),
       setup.manual === kind && kind !== "MCP URL" && h.p.class("setup-detail").children(value),
     );
+}
+
+function agentSetup(h: H, setup: Setup, port: number, pending: boolean) {
+  const url = localUrl(port);
 
   return [
-    row("Connect an agent", `Paste this prompt into your agent on ${device}.`, "Agent prompt", prompt),
-    row("MCP server URL", url, "MCP URL", url),
-    row("Sync help", "Ask your agent to walk you through pairing devices.", "Sync prompt", syncPrompt),
+    setupCopyRow(
+      h,
+      setup,
+      "Connect an agent",
+      `Paste this prompt into your agent on ${device}.`,
+      "Agent prompt",
+      agentPrompt(port),
+    ),
+    h.div
+      .class("settings-row")
+      .children(
+        h.div.children(
+          h.b.attr("aria-live", "polite").children(pending ? "Request pending" : "No pending requests"),
+          h.small(
+            "If your client sends a Squishy access request, choose Review request under Agent Access. Verify the client and request ID before approving.",
+          ),
+        ),
+        h.button.on("click", Msg.RefreshAccess()).children("Check requests"),
+      ),
+    h.small(
+      "No request or a 401 error? Choose Manage under Access & tokens. Name the agent, choose Limit to current Identities and select only what it needs. Choose Create token and save it as a bearer token in your client’s secret manager. Never paste it into chat.",
+    ),
+    setupCopyRow(h, setup, "MCP server URL", url, "MCP URL", url),
+    h.small(
+      "Reload MCP. Your agent should open example.com in a new Squishy tab, verify “Example Domain” and close only that tab.",
+    ),
   ];
 }
 
@@ -752,25 +810,13 @@ function accessSummary(access: Shell.AgentAccess) {
   return count === 1 ? "1 approved client" : count + " approved clients";
 }
 
-function commandLine(h: H, status: Shell.HostingStatus, setup: Setup) {
-  const windows = Str.startsWith(globalThis.navigator?.platform ?? "", "Win");
-  const url = localUrl(status.mcpPort);
-
+function commandLine(h: H, port: number, setup: Setup) {
+  const executable = Str.startsWith(globalThis.navigator?.platform ?? "", "Win") ? "sq.exe" : "sq";
   const path = isMac
     ? "Contents/Helpers/sq in Squishy Browser.app"
-    : windows
-      ? "sq.exe in the Squishy install folder"
-      : "sq in the Squishy install folder";
-
-  const customPort = status.mcpPort !== undefined && status.mcpPort !== 7520;
-
-  const command = !customPort
-    ? "sq tools"
-    : windows
-      ? `$env:SQ_MCP_URL="${url}"; sq tools`
-      : `export SQ_MCP_URL=${url} && sq tools`;
-
-  const prompt = `Set up the Squishy CLI on ${device}. Find ${path} and add it to my PATH. Set SQ_MCP_URL to ${url}. Run sq tools and sq skill, then tell me what’s available.`;
+    : executable + " in the Squishy install folder";
+  const args = JSON.stringify(["mcp", "--port", String(port)]);
+  const prompt = agentPrompt(port, path);
 
   return h.div
     .class("agent-cli")
@@ -780,22 +826,15 @@ function commandLine(h: H, status: Shell.HostingStatus, setup: Setup) {
         .children(h.b("Command line (sq)"), copyButton(h, setup, "CLI prompt", prompt)),
       setup.manual === "CLI prompt" && h.p.class("setup-detail").children(prompt),
       h.small.children(
-        "Use the ",
-        h.code("sq"),
-        " CLI bundled with Squishy Browser. Find ",
+        "For a stdio MCP client, use the full path to ",
         h.code(path),
-        " and link the executable into your PATH. For the agent guide, run ",
-        h.code("sq skill"),
-        ".",
-      ),
-      customPort && h.small("Run this in your terminal to use this browser for the rest of the session."),
-      h.div.class("settings-row").children(h.code(command), copyButton(h, setup, "CLI command", command)),
-      h.small.children(
-        "To control tabs, set ",
+        ". Before launch, set ",
         h.code("SQ_TOKEN"),
-        " to a headless token, then run ",
-        h.code("sq tabs"),
-        ".",
+        " to a scoped token from Manage in the client’s secret manager. Without it, sq may use the local control token.",
+      ),
+      h.div.class("settings-row").children(
+        h.div.children(h.b("MCP arguments"), h.small(h.code(args))),
+        copyButton(h, setup, "MCP arguments", args),
       ),
     );
 }
@@ -814,6 +853,7 @@ function tokenForm(
       .class("token-reveal")
       .children(
         h.b("Save this token now. It won’t be shown again."),
+        h.small("Save it in your client’s secret manager, then reload MCP. Never paste it into chat."),
         h.code(Redacted.value(issued.token)),
         h.div
           .class("actions")
@@ -825,6 +865,27 @@ function tokenForm(
   }
 
   return h.div.class("token-create").children(
+    vaultSelection(h, "Allow access to", vaults, selected, busy, "Scope token to", (vaultId) =>
+      Msg.ToggleTokenVault({ vaultId }),
+    ),
+    h.div.class("settings-row").children(
+      h.small(
+        selected.length === 0
+          ? "This token grants access to all current and future Identities."
+          : "This token grants access only to the selected Identities.",
+      ),
+      vaults.length > 0 &&
+        (selected.length === 0 || selected.length === vaults.length) &&
+        h.button
+          .disabled(busy)
+          .on(
+            "click",
+            Msg.SetTokenScope({
+              vaultIds: selected.length === 0 ? Array.map(vaults, (vault) => vault.vaultId) : [],
+            }),
+          )
+          .children(selected.length === 0 ? "Limit to current Identities" : "Include future Identities"),
+    ),
     h.div.class("settings-form").children(
       h.input
         .attr("aria-label", "Agent or script name")
@@ -838,9 +899,6 @@ function tokenForm(
         .on("click", Msg.Generate())
         .children("Create token"),
       h.small("Scripts can use this token to control the browser and access signed-in accounts."),
-    ),
-    vaultSelection(h, "Allow access to", vaults, selected, busy, "Scope token to", (vaultId) =>
-      Msg.ToggleTokenVault({ vaultId }),
     ),
   );
 }
@@ -1422,6 +1480,7 @@ const Settings = Html.component({
     Close: ($) => $.emit(Events.Closed()),
     Import: ($) => $.emit(Events.Import()),
     RefreshAccess: ($) => $.run(refreshAccess.make().pipe(Command.asNoop)),
+    CheckCompanion: ($) => $.run(checkCompanion.make().pipe(Command.asNoop)),
     ClientsPage: ($, { offset }) => ($.model.busy ? $.model : $.evolve({ clientOffset: offset })),
     HostingChanged: ($, { status }) => {
       const connection = status.remoteHost !== undefined ? emptyConnection : {};
@@ -1508,8 +1567,10 @@ const Settings = Html.component({
           ? Array.map($.queries.hosting.value.vaults ?? [], (vault) => vault.vaultId)
           : [];
 
-      return $.evolve({ pairVaultIds: toggleVaultSelection(all, $.model.pairVaultIds, vaultId) });
+      const next = toggleVaultSelection(all, $.model.pairVaultIds, vaultId);
+      return $.evolve({ pairVaultIds: next.length === all.length ? [] : next });
     },
+    SetTokenScope: ($, { vaultIds }) => $.evolve({ tokenVaultIds: vaultIds }),
     ToggleTokenVault: ($, { vaultId }) => {
       const all = AsyncResult.isSuccess($.queries.vaults)
         ? Array.map($.queries.vaults.value.vaults, (vault) => vault.vaultId)
@@ -1726,6 +1787,7 @@ const Settings = Html.component({
     const conflicts = AsyncResult.isSuccess(conflictsQuery) ? conflictsQuery.value.conflicts : [];
     const ready = status?.transportReady === true && status.localBackendRunning !== false;
     const unavailable = host.waiting ? "Checking local MCP server…" : "Local MCP server unavailable";
+    const canConnect = ready && clients !== undefined && vaults.length > 0;
 
     const sync = h.section
       .key("sync")
@@ -1739,27 +1801,28 @@ const Settings = Html.component({
 
     const identityList = vaultsAvailable && identities(h, vaults, spaces, m.busy, m.vaultName, bindings);
 
-    const cli = setupRow(h, m.setup, "cli", "Use Squishy from your terminal.", [
-      status === undefined ? h.small(unavailable) : commandLine(h, status, m.setup),
-    ]);
+    const port = status?.mcpPort ?? desktopPort;
+    const syncPrompt = `Help me sync ${device} with another device using Squishy. Ask which device to start from, then walk me through turning on Sync, creating a pairing code and entering it on the other device.`;
 
     const clientList = clients === undefined ? [] : agents(h, clients, m.busy);
 
-    const accessRow = setupRow(
-      h,
-      m.setup,
-      "access",
-      clients === undefined
-        ? access.waiting
-          ? "Loading clients…"
-          : "Agent access unavailable"
-        : accessSummary(clients),
-      [
-        ...clientList,
-        (m.issued !== null || clients !== undefined) &&
-          tokenForm(h, m.setup, m.issued, m.name, vaults, m.tokenVaultIds, m.busy),
-      ],
-    );
+    const accessRow =
+      (canConnect || (clients?.clients.length ?? 0) > 0 || m.issued !== null) &&
+      setupRow(
+        h,
+        m.setup,
+        "access",
+        clients === undefined
+          ? access.waiting
+            ? "Loading clients…"
+            : "Agent access unavailable"
+          : accessSummary(clients),
+        [
+          ...clientList,
+          (m.issued !== null || canConnect) &&
+            tokenForm(h, m.setup, m.issued, m.name, vaults, m.tokenVaultIds, m.busy),
+        ],
+      );
 
     const connect = h.section
       .key("agents")
@@ -1770,18 +1833,35 @@ const Settings = Html.component({
           h.small
             .class("setup-status", ready && "ready")
             .attr("role", "status")
-            .children(
-              ready
-                ? "Local MCP ready"
-                : status === undefined
-                  ? unavailable
-                  : "Waiting for the local browser service…",
-            ),
+            .children(ready ? "Local MCP ready" : unavailable),
         ),
         h.small("Only approve agents you trust. They can control tabs and use signed-in accounts."),
-        ...agentSetup(h, m.setup, status?.mcpPort),
+        canConnect ? agentSetup(h, m.setup, port, clients.pending.length > 0) : h.b("Connect an agent"),
+        !canConnect &&
+          h.div.class("settings-row", "settings-feedback").children(
+            h.small(
+              ready
+                ? "Check that Agent Access and Identities are available in your primary profile, then try again."
+                : "Open Squishy Browser in your primary profile. If the companion stays unavailable, quit and reopen Squishy, then check again.",
+            ),
+            h.button
+              .disabled(host.waiting || access.waiting || vaultsQuery.waiting)
+              .on("click", Msg.CheckCompanion())
+              .children("Check again"),
+          ),
         accessRow,
-        cli,
+        canConnect &&
+          setupRow(h, m.setup, "cli", "Use the bundled sq with a stdio MCP client.", [
+            commandLine(h, port, m.setup),
+          ]),
+        setupCopyRow(
+          h,
+          m.setup,
+          "Sync help",
+          "Ask your agent to walk you through pairing devices.",
+          "Sync prompt",
+          syncPrompt,
+        ),
       );
 
     const page = h.div

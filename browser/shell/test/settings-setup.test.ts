@@ -191,6 +191,18 @@ it.effect("both setup rows use the current endpoint and copy prompts without gra
     const prompt = writeText.mock.calls[0][0];
     expect(prompt).toContain("http://127.0.0.1:8137/mcp");
     expect(prompt).toContain("wait for me to approve");
+    expect(prompt).toMatchInlineSnapshot(
+      `
+      "Connect to Squishy Browser on this computer. Ask which Identity I want to use. Confirm Settings shows Local MCP ready at http://127.0.0.1:8137/mcp. If unavailable, help me reopen Squishy and choose Check again. Don’t start another service.
+      Add that URL as an HTTP MCP server named “squishy”. If my client supports Squishy access requests, request only that Identity. Have me choose Check requests → Review request and verify the client and request ID. For a matching request, wait for me to approve. Stop if I decline.
+      If no request appears or you get a 401, don’t wait for a dialog. Guide me to Settings → Access & tokens → Manage. I’ll name the agent, choose Limit to current Identities, select only the approved Identity, then choose Create token. I’ll save it privately as the HTTP bearer token in my client’s secret manager. Never ask for secrets in chat, read the control token or log credentials. Stop if secure setup is unsupported.
+      Reload MCP and list the available tools. Use the approved Identity and target “native” throughout. Open https://example.com/ in a new tab with browser_open_tab, omitting tabId. Use only the returned tabId to verify the heading “Example Domain” with browser_snapshot and close only that tab with browser_close_tab, even if verification fails. If no ID is returned, stop without guessing. Report the browser, heading and whether the tab closed."
+    `,
+    );
+    expect(page.text()).toContain("Review request");
+    expect(page.text()).toContain("401");
+    expect(page.text()).toContain("secret manager");
+    expect(page.text()).toContain("Example Domain");
     expect(prompt).toContain("list the available tools");
     expect(prompt).not.toContain("without opening any tabs");
     expect(page.text()).not.toContain(prompt);
@@ -208,11 +220,14 @@ it.effect("both setup rows use the current endpoint and copy prompts without gra
     yield* click(label("Copy CLI prompt"));
     const cliPrompt = writeText.mock.calls[2][0];
     expect(cliPrompt).toContain(url);
-    expect(cliPrompt).toContain("add it to my PATH");
+    expect(cliPrompt).toContain("mcp --port 9100");
+    expect(cliPrompt).toContain("SQ_TOKEN");
+    expect(cliPrompt).not.toContain("add it to my PATH");
+    expect(cliPrompt).toContain("Example Domain");
     expect(cliPrompt).not.toContain("ask before changing my PATH");
     expect(cliPrompt).not.toContain("Stop if a token is required");
-    yield* click(label("Copy CLI command"));
-    expect(writeText).toHaveBeenLastCalledWith("export SQ_MCP_URL=" + url + " && sq tools");
+    yield* click(label("Copy MCP arguments"));
+    expect(writeText).toHaveBeenLastCalledWith('["mcp","--port","9100"]');
 
     yield* click(label("Copy Sync prompt"));
     const syncPrompt = writeText.mock.calls[4][0];
@@ -252,7 +267,7 @@ it.effect("clipboard denial reveals the requested prompt for manual copying", ()
   }).pipe(Effect.provide(layer)),
 );
 
-it.effect("Windows offers the same sq setup with sq.exe and a PowerShell command", () =>
+it.effect("Windows names the bundled executable and uses the configured MCP port", () =>
   Effect.gen(function* () {
     const writeText = vi.fn((_text: string) => Promise.resolve());
     vi.stubGlobal("navigator", { platform: "Win32", clipboard: { writeText } });
@@ -264,8 +279,8 @@ it.effect("Windows offers the same sq setup with sq.exe and a PowerShell command
     expect(page.text()).toContain("sq.exe in the Squishy install folder");
     yield* click(label("Copy CLI prompt"));
     expect(writeText.mock.calls[0][0]).toContain("sq.exe");
-    yield* click(label("Copy CLI command"));
-    expect(writeText).toHaveBeenLastCalledWith('$env:SQ_MCP_URL="http://127.0.0.1:8137/mcp"; sq tools');
+    yield* click(label("Copy MCP arguments"));
+    expect(writeText).toHaveBeenLastCalledWith('["mcp","--port","8137"]');
   }).pipe(Effect.provide(layer)),
 );
 
@@ -943,19 +958,61 @@ it.effect("a status read finishing after replacement cannot revive the previous 
   }).pipe(Effect.provide(layer)),
 );
 
-it.effect("agent connection rows still render when hosting status is unavailable", () =>
+it.effect("a failed companion check offers recovery without suggesting a guessed port", () =>
   Effect.gen(function* () {
+    let online = false;
     const bridge = recordingBridge({
-      "hosting.getStatus": () => Promise.reject(new Error("Only available in the primary profile")),
+      "hosting.getStatus": () =>
+        online
+          ? { ...stopped, mcpPort: 8351 }
+          : Promise.reject(new Error("Only available in the primary profile")),
+      "agentAccess.listClients": () =>
+        online ? { clients: [], pending: [] } : Promise.reject(new Error("Offline")),
     });
-
     yield* bridge.install;
-    const { page } = yield* settings;
+    const { page, click } = yield* settings;
     expect(page.text()).toContain("Agents & MCP");
     expect(page.text()).toContain("Connect an agent");
-    expect(page.text()).toContain("MCP server URL");
+    expect(page.text()).toContain("Local MCP server unavailable");
+    expect(page.text()).toContain("primary profile");
+    expect(page.text()).not.toContain("127.0.0.1");
+    expect(page.all(label("Copy Agent prompt"))).toHaveLength(0);
+    expect(page.all(label("Copy MCP URL"))).toHaveLength(0);
     expect(page.all(text("View prompt"))).toHaveLength(0);
-    expect(page.text()).toContain("http://127.0.0.1:7520/mcp");
+    online = true;
+    yield* click(text("Check again"));
+    expect(page.text()).toContain("Local MCP ready");
+    expect(page.text()).toContain("http://127.0.0.1:8351/mcp");
+    expect(page.text()).toContain("No approved clients");
+    expect(page.all(label("Copy Agent prompt"))).toHaveLength(1);
+    expect(
+      bridge.calls.filter(
+        ({ method }) => method.startsWith("agentAccess.") && method !== "agentAccess.listClients",
+      ),
+    ).toEqual([]);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("a stopped companion hides stale connection instructions until it is ready again", () =>
+  Effect.gen(function* () {
+    const status = { ...stopped, mcpPort: 8137 };
+    const bridge = recordingBridge({ "hosting.getStatus": () => status });
+    yield* bridge.install;
+    const { page, click } = yield* settings;
+    yield* click(text("Set up sq"));
+    expect(page.text()).toContain("http://127.0.0.1:8137/mcp");
+    for (const offline of [{ localBackendRunning: false }, { transportReady: false }]) {
+      bridge.emit(Shell.Event.cases.HostingStatusChanged.make({ status: { ...status, ...offline } }));
+      yield* TestHost.settle;
+      expect(page.text()).not.toContain("8137");
+      expect(page.text()).toContain("Check again");
+      expect(page.all(label("Copy CLI prompt"))).toHaveLength(0);
+      expect(page.all(label("Copy Agent prompt"))).toHaveLength(0);
+      expect(page.all(label("Copy MCP URL"))).toHaveLength(0);
+      bridge.emit(Shell.Event.cases.HostingStatusChanged.make({ status }));
+      yield* TestHost.settle;
+      expect(page.text()).toContain("http://127.0.0.1:8137/mcp");
+    }
   }).pipe(Effect.provide(layer)),
 );
 
@@ -1198,5 +1255,82 @@ it.effect("headless tokens can be scoped to selected identities", () =>
     yield* TestHost.settle;
     yield* click(text("Create token"));
     expect(create).toHaveBeenCalledExactlyOnceWith({ name: "Scoped", vaultIds: ["work"] });
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("a fresh install can restrict a grant to its one current Identity", () =>
+  Effect.gen(function* () {
+    const create = vi.fn(({ name }: { name: string }) => ({
+      clientId: "client",
+      name,
+      token: "fixture",
+      createdAt: 1,
+    }));
+    yield* recordingBridge({ "agentAccess.createHeadlessToken": create }).install;
+    const { page, click, enter } = yield* settings;
+    expect(page.text()).toContain("No approved clients");
+    yield* click(text("Manage"));
+    expect(page.text()).toContain("all current and future Identities");
+    yield* click(text("Limit to current Identities"));
+    expect(page.text()).not.toContain("all current and future Identities");
+    expect(create).not.toHaveBeenCalled();
+    yield* enter("Agent or script name", "Test");
+    yield* click(text("Create token"));
+    expect(create).toHaveBeenCalledExactlyOnceWith({ name: "Test", vaultIds: ["personal"] });
+    expect(page.text()).toContain("secret manager");
+    expect(page.text()).toContain("Never paste");
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("Check requests finds a later request without approving or granting anything", () =>
+  Effect.gen(function* () {
+    let pending: Shell.AgentAccess["pending"] = [];
+    const bridge = recordingBridge({ "agentAccess.listClients": () => ({ clients: [], pending }) });
+    yield* bridge.install;
+    const { page, click } = yield* settings;
+    expect(page.text()).toContain("No pending requests");
+    pending = [{ requestId: "abc123", clientName: "Test client", requestedAt: 1 }];
+    expect(page.all(text("Review request"))).toHaveLength(0);
+    yield* click(text("Check requests"));
+    expect(page.text()).toContain("Request pending");
+    expect(page.text()).toContain("Test client");
+    yield* click(text("Review request"));
+    expect(page.all(text("Deny"))).toHaveLength(1);
+    expect(page.all(text("Approve"))).toHaveLength(1);
+    expect(
+      bridge.calls.filter(
+        ({ method }) => method.startsWith("agentAccess.") && method !== "agentAccess.listClients",
+      ),
+    ).toEqual([]);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("reselecting every current Identity does not extend the grant to future ones", () =>
+  Effect.gen(function* () {
+    const vaults = [
+      { vaultId: "personal", name: "Personal", color: "#4f46e5", contextIds: [] },
+      { vaultId: "work", name: "Work", color: "#0ea5e9", contextIds: [] },
+    ];
+    const create = vi.fn(({ name }: { name: string }) => ({
+      clientId: "client",
+      name,
+      token: "fixture",
+      createdAt: 1,
+    }));
+    yield* recordingBridge({
+      "vaults.list": () => ({ vaults }),
+      "agentAccess.createHeadlessToken": create,
+    }).install;
+    const { page, click, enter } = yield* settings;
+    yield* click(text("Manage"));
+    for (const checked of [false, true]) {
+      Locator.fire(page.get(label("Scope token to Personal")), "change", { checked });
+      yield* TestHost.settle;
+      expect(page.text()).not.toContain("all current and future Identities");
+    }
+    expect(page.all(text("Include future Identities"))).toHaveLength(1);
+    yield* enter("Agent or script name", "Scoped");
+    yield* click(text("Create token"));
+    expect(create).toHaveBeenCalledExactlyOnceWith({ name: "Scoped", vaultIds: ["work", "personal"] });
   }).pipe(Effect.provide(layer)),
 );
