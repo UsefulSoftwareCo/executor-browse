@@ -892,10 +892,10 @@ it.effect(
         const badge = label("Review agent access");
         expect(base.all(badge)).toHaveLength(0);
         yield* toolbar("More");
-        yield* click(text("Squishy Settings"));
+        yield* click(text("Executor Browse Settings"));
         yield* pageClick(label("Advanced"));
         yield* toolbar("More");
-        yield* click(text("Squishy Settings"));
+        yield* click(text("Executor Browse Settings"));
         expect(base.all(byClass("settings-index"))).toHaveLength(1);
         yield* pageClick(label("Sync"));
         yield* pageClick(text("Enter pairing code"));
@@ -1019,7 +1019,7 @@ it.effect("Agent Access copies CLI help without issuing a token", () =>
     yield* Effect.gen(function* () {
       const { base, toolbar, click, pageClick } = yield* mount;
       yield* toolbar("More");
-      yield* click(text("Squishy Settings"));
+      yield* click(text("Executor Browse Settings"));
       yield* pageClick(label("Agents"));
 
       yield* pageClick(text("Set up sq"));
@@ -1054,7 +1054,7 @@ it.effect(
         const { base, overlay, toolbar, click, pageClick } = yield* mount;
         const initial = [...workspace.saves];
         yield* toolbar("More");
-        yield* click(text("Squishy Settings"));
+        yield* click(text("Executor Browse Settings"));
         yield* pageClick(label("Agents"));
         expect(base.all(text("View steps"))).toHaveLength(0);
         expect(base.text()).toContain("http://127.0.0.1:7520/mcp");
@@ -1068,7 +1068,7 @@ it.effect(
         yield* shortcut("tab1");
         expect(base.all(byClass("settings-page"))).toHaveLength(0);
         yield* toolbar("More");
-        yield* click(text("Squishy Settings"));
+        yield* click(text("Executor Browse Settings"));
         expect(base.all(byClass("settings-page"))).toHaveLength(1);
         expect(params("tabs.create")).toEqual(created);
         expect(
@@ -1089,7 +1089,7 @@ it.effect(
         yield* pageClick(label("Close Settings"));
         expect(base.text()).not.toContain(token);
         yield* shortcut("spotlight");
-        Locator.fire(overlay.get(label("Spotlight search")), "input", { value: "squishy" });
+        Locator.fire(overlay.get(label("Spotlight search")), "input", { value: "executor browse" });
         yield* TestHost.settle;
         yield* click(Locator.attr("id", "spotlight-option-0"));
         yield* pageClick(label("Agents"));
@@ -1120,7 +1120,7 @@ it.effect(
       yield* Effect.gen(function* () {
         const { base, toolbar, click, pageClick } = yield* mount;
         yield* toolbar("More");
-        yield* click(text("Squishy Settings"));
+        yield* click(text("Executor Browse Settings"));
 
         yield* pageClick(label("Sync"));
 
@@ -1198,7 +1198,7 @@ it.effect(
         yield* pageClick(text("Pause until restart"));
         expect(params("hosting.stop")).toEqual([{}]);
         expect(base.text()).toContain("Paused");
-        expect(base.text()).toContain("Sync will resume when you restart Squishy.");
+        expect(base.text()).toContain("Sync will resume when you restart Executor Browse.");
         expect(base.all(label("Pairing code"))).toHaveLength(0);
         expect(base.text()).toContain("Local MCP remains available.");
         expect(base.text()).not.toContain("Stop Hosting");
@@ -1216,10 +1216,12 @@ it.effect(
         yield* pageClick(text("Apply"));
         expect(params("shell.setUiOverride")).toEqual([{ dir: "/home/test/dist" }]);
         expect(base.text()).toContain("Custom Local Build");
+        expect(base.text()).not.toContain("squishy-shell://");
         expect(base.text()).toContain("/home/test/dist");
         yield* pageClick(text("Recover Stock UI"));
         expect(params("shell.resetToStockUi")).toEqual([{}]);
         expect(base.text()).toContain("Stock Signed UI");
+        expect(base.text()).not.toContain("squishy-shell://");
       }).pipe(Effect.provide(layer));
     }),
 );
@@ -1231,7 +1233,7 @@ it.effect("preview settings can assign the sidebar’s Default Space to an ident
     yield* Effect.gen(function* () {
       const { base, toolbar, click, pageClick } = yield* mount;
       yield* toolbar("More");
-      yield* click(text("Squishy Settings"));
+      yield* click(text("Executor Browse Settings"));
       yield* pageClick(label("Identities"));
       Locator.fire(base.get(label("Add Space to Personal")), "change", { value: "default" });
       yield* TestHost.settle;
@@ -1248,7 +1250,7 @@ it.effect("remote sync distinguishes local, paired and reconnecting and never ho
     yield* Effect.gen(function* () {
       const { base, toolbar, click, pageClick } = yield* mount;
       yield* toolbar("More");
-      yield* click(text("Squishy Settings"));
+      yield* click(text("Executor Browse Settings"));
       yield* pageClick(label("Sync"));
       expect(base.all(text("Off"))).toHaveLength(1);
 
@@ -1306,7 +1308,7 @@ it.effect("a saved host replaces the pairing error while the remote worker start
     yield* Effect.gen(function* () {
       const { base, toolbar, click, pageClick } = yield* mount;
       yield* toolbar("More");
-      yield* click(text("Squishy Settings"));
+      yield* click(text("Executor Browse Settings"));
       yield* pageClick(label("Sync"));
 
       yield* pageClick(text("Enter pairing code"));

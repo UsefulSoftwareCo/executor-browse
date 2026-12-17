@@ -102,6 +102,9 @@ it("first run offers one action per task without a second address field", () => 
   scene.expect(welcome).toHaveCount(1);
   scene.loaded("history", []);
   scene.expect(welcome).toHaveCount(1);
+  scene.expect(Locator.text("Welcome to Executor Browse", { exact: true })).toHaveCount(1);
+  scene.expect(label("Set up Executor Browse")).toHaveCount(1);
+  scene.expect(Locator.className("new-tab-mark")).toHaveAttribute("alt", "Executor Browse");
   const hint = scene.get(Locator.className("bookmark-hint"));
   expect(Locator.textOf(hint)).toBe("Save a page here with " + keyHints.bookmark);
   scene.expect(label("Search or enter an address")).toBeAbsent();
@@ -198,14 +201,14 @@ it("only checks connected agents and paired devices, including offline peers", (
   expect(checked("Sync devices")).toBe(false);
 });
 
-it("replaces Pip with recent sites and collapses setup below them across tabs", () => {
+it("replaces the Executor Browse mark with recent sites and collapses setup below them across tabs", () => {
   const other = { ...tab, id: "other", active: false, index: 1, url: visit.url };
   const regular = start(state, [tab, other]).loaded("history", []);
-  const pip = Locator.className("new-tab-pip");
-  regular.expect(pip).toHaveCount(1);
+  const mark = Locator.className("new-tab-mark");
+  regular.expect(mark).toHaveCount(1);
   regular.expect(label("Dismiss setup")).toBeAbsent();
   regular.loaded("history", [visit]);
-  regular.expect(pip).toBeAbsent();
+  regular.expect(mark).toBeAbsent();
   regular.expect(label("Example")).toHaveCount(1);
   regular.expect(Locator.text("Setup shortcuts", { exact: true })).toHaveCount(1);
   expect(regular.get(welcome).tag).toBe("details");
@@ -213,7 +216,7 @@ it("replaces Pip with recent sites and collapses setup below them across tabs", 
   regular.expect(welcome).toHaveCount(1);
   regular.expect(label("Dismiss setup")).toBeAbsent();
   regular.loaded("history", []);
-  regular.expect(pip).toHaveCount(1);
+  regular.expect(mark).toHaveCount(1);
   regular.expect(Locator.className("top-sites")).toBeAbsent();
   regular.expect(welcome).toHaveCount(1);
 });

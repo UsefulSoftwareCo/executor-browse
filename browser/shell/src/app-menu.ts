@@ -9,7 +9,7 @@ import {
   type PanelProps,
   type PanelMessage,
 } from "./panel-message.ts";
-import { stepZoom, zoomPercent } from "./tabs.ts";
+import { settingsPageTitle, stepZoom, zoomPercent } from "./tabs.ts";
 
 type Item = readonly [string, string, typeof Event.Type];
 
@@ -33,7 +33,7 @@ const commands: readonly (readonly Item[])[] = [
     ["Developer Tools", keyHints.devtools, Event.DevTools()],
   ],
   [
-    ["Squishy Settings", "", Event.SquishySettings()],
+    [settingsPageTitle, "", Event.SquishySettings()],
     ["Browser Settings", keyHints.settings, Event.Page({ page: "settings" })],
   ],
 ];

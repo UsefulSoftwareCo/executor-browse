@@ -215,7 +215,7 @@ async function compactOverlays(browser, url) {
   assert.equal(await focused.textContent(), "Browser Settings");
   assert.ok(await focused.evaluate((item) => item.getBoundingClientRect().bottom <= innerHeight));
   await page.keyboard.press("ArrowUp");
-  assert.equal(await focused.textContent(), "Squishy Settings");
+  assert.equal(await focused.textContent(), "Executor Browse Settings");
   await page.keyboard.press("Escape");
   await menu.waitFor({ state: "hidden" });
 
@@ -245,7 +245,7 @@ async function compactOverlays(browser, url) {
   assert.deepEqual(clipped, []);
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "More", exact: true }).click();
-  await page.getByRole("menuitem", { name: "Squishy Settings" }).click();
+  await page.getByRole("menuitem", { name: "Executor Browse Settings" }).click();
   const settings = page.locator(".settings-page");
   await settings.getByRole("button", { name: "Agents", exact: true }).click();
   await settings.getByRole("button", { name: "Manage", exact: true }).click();
@@ -506,8 +506,8 @@ const verify = Effect.fn("verify")(
         yield* Effect.promise(() => page.locator(".omnibox-card").waitFor({ state: "hidden" }));
 
         yield* Effect.promise(() => button("More").click());
-        yield* Effect.promise(() => page.getByRole("menuitem", { name: "Squishy Settings" }).click());
-        const sheet = page.locator('.stage .settings-page[aria-label="Squishy Settings"]');
+        yield* Effect.promise(() => page.getByRole("menuitem", { name: "Executor Browse Settings" }).click());
+        const sheet = page.locator('.stage .settings-page[aria-label="Executor Browse Settings"]');
         const visit = (name) => Effect.promise(() => sheet.getByRole("button", { name, exact: true }).click());
         yield* visit("Sync");
         yield* Effect.promise(() => sheet.getByRole("heading", { name: "Sync", exact: true }).waitFor());

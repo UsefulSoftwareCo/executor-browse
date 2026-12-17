@@ -1,7 +1,7 @@
 {
   "name": "@squishy/shell-sdk",
   "version": "0.1.0",
-  "description": "Zero-dependency client for building your own Squishy Browser UI over window.__malleableShell.",
+  "description": "Zero-dependency client for building your own Executor Browse UI over window.__malleableShell.",
   "files": [
     "src"
   ],

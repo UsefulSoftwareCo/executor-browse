@@ -25,6 +25,7 @@ import {
   activeTab,
   displayUrl,
   isBlankUrl,
+  settingsPageTitle,
   settingsUrl,
   spaceList,
   spaceOf,
@@ -155,7 +156,7 @@ function omnibox(h: H, live: Live, tab: Option.Option<Shell.Tab>) {
           Option.match(resting, {
             onNone: () =>
               Option.exists(tab, (item) => item.url === settingsUrl)
-                ? [icon(h, "appearance"), h.span("Squishy Settings")]
+                ? [icon(h, "appearance"), h.span(settingsPageTitle)]
                 : [icon(h, "search"), h.span.class("placeholder").children("Search or enter address")],
             onSome: (item) => h.span.children(displayUrl(item.url)),
           }),

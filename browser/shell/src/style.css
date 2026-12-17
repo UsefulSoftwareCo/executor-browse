@@ -1235,7 +1235,7 @@ html.overlay-page body {
   background: light-dark(#f6f7f9, #202124);
   color: light-dark(#36383d, #e1e2e6);
 }
-.new-tab-pip {
+.new-tab-mark {
   width: min(84px, 25%);
   max-height: 20%;
   object-fit: contain;
@@ -1244,7 +1244,7 @@ html.overlay-page body {
   margin: auto auto 0;
   pointer-events: none;
 }
-.new-tab-pip:last-child {
+.new-tab-mark:last-child {
   margin-bottom: auto;
 }
 .welcome {
@@ -1323,7 +1323,7 @@ html.overlay-page body {
   color: var(--muted);
 }
 @container new-tab (width < 380px) or (height < 350px) {
-  .new-tab-pip {
+  .new-tab-mark {
     width: 54px;
   }
   .welcome h1 {
@@ -1335,7 +1335,7 @@ html.overlay-page body {
   }
 }
 @container new-tab (height < 280px) or ((width < 300px) and (height < 350px)) {
-  .new-tab-pip:not(:last-child) {
+  .new-tab-mark:not(:last-child) {
     width: 32px;
   }
   .welcome {

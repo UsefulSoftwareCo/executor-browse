@@ -18,7 +18,7 @@ import { Html, HtmlCommand } from "effect/ui/html";
 import { AlertDialog, Collapsible, Dialog } from "effect/ui/kit";
 import { Shell } from "@squishy/shell";
 import { noticeLayer, notices, notify, notifySuccess } from "./components/notices.ts";
-import { defaultContextId, spaceList, spaceOf } from "./tabs.ts";
+import { defaultContextId, settingsPageTitle, spaceList, spaceOf } from "./tabs.ts";
 import { WorkspaceSpace } from "./workspace.ts";
 import { isMac } from "./shortcuts.ts";
 import { pairingQr, readPairingImage, invalidTicket, readPairingTicket } from "./sync-pairing.ts";
@@ -291,7 +291,7 @@ const connect = Command.make("shell/Connect", { args: { code: Token } }, ({ code
     // Never echo the single-use secret back into the page.
     catch: (cause) =>
       Str.replaceAll(
-        setupMessage(cause, "Open Squishy on the other device and create a new code."),
+        setupMessage(cause, "Open Executor Browse on the other device and create a new code."),
         Redacted.value(code),
         "[pairing ticket]",
       ),
@@ -642,7 +642,7 @@ function reviewPrompt(
               h.header
                 .class("settings-row")
                 .children(
-                  h.h2.children(h.img.attr("src", "/mark.svg").attr("alt", ""), "Connect to Squishy?"),
+                  h.h2.children(h.img.attr("src", "/mark.svg").attr("alt", ""), "Connect to Executor Browse?"),
                   dialog
                     .initialFocus(h.button)
                     .class("icon")
@@ -773,11 +773,11 @@ function agentPrompt(port: number, stdioPath?: string) {
   const url = localUrl(port);
   const transport =
     stdioPath === undefined
-      ? `Add that URL as an HTTP MCP server named “squishy”. If my client supports Squishy access requests, request only that Identity. Have me choose Review request and verify the client, request ID and Identity. Stop if the scope is unclear or broader than requested. For a matching request, wait for me to approve. Stop if I decline.`
+      ? `Add that URL as an HTTP MCP server named “squishy”. If my client supports Executor Browse access requests, request only that Identity. Have me choose Review request and verify the client, request ID and Identity. Stop if the scope is unclear or broader than requested. For a matching request, wait for me to approve. Stop if I decline.`
       : `Use the absolute path to the bundled ${stdioPath} as a stdio MCP server named “squishy” with arguments mcp --port ${port}. Only launch it with a scoped SQ_TOKEN from my client’s secret manager.`;
   const credential = stdioPath === undefined ? "HTTP bearer token" : "SQ_TOKEN";
 
-  return `Connect to Squishy Browser on ${device}. Ask which Identity I want to use. Confirm Settings → Agents shows Ready on this device. Use ${url}. If unavailable, help me reopen Squishy and choose Check again. Don’t start another service.
+  return `Connect to Executor Browse on ${device}. Ask which Identity I want to use. Confirm Settings → Agents shows Ready on this device. Use ${url}. If unavailable, help me reopen Executor Browse and choose Check again. Don’t start another service.
 ${transport}
 If this client needs a token or gets a 401 without a pending request, don’t wait for a dialog. Guide me to Settings → Agents → Manage. I’ll name the agent, select only the approved Identity, then choose Create token. I’ll save it privately as the ${credential} in my client’s secret manager. Never ask for secrets in chat, read the control token or log credentials. Stop if secure setup is unsupported.
 Reload MCP and list the available tools. Use the approved Identity and target “native” throughout. Open https://example.com/ in a new tab with browser_open_tab, omitting tabId. If no new tabId is returned, stop without guessing. Use browser_snapshot on that ID to verify the title “Example Domain” and the example.com host. Close only that tab with browser_close_tab even if verification fails. Report the browser, title and whether the tab closed. Never claim success just because the server was saved.`;
@@ -932,8 +932,8 @@ function accessSummary(access: Shell.AgentAccess) {
 function commandLine(h: H, port: number, setup: Setup) {
   const executable = Str.startsWith(globalThis.navigator?.platform ?? "", "Win") ? "sq.exe" : "sq";
   const path = isMac
-    ? "Contents/Helpers/sq in Squishy Browser.app"
-    : executable + " in the Squishy install folder";
+    ? "Contents/Helpers/sq in Executor Browse.app"
+    : executable + " in the Executor Browse install folder";
   const args = JSON.stringify(["mcp", "--port", String(port)]);
   const prompt = agentPrompt(port, path);
 
@@ -1129,7 +1129,7 @@ function sharedData(h: H) {
       "Paired devices sync bookmarks, history, cookies and site storage (localStorage and IndexedDB) for shared Identities. Open tabs stay on each device, but their titles and URLs can sync.",
     ),
     h.small(
-      "Sync is end-to-end encrypted. Squishy keeps no central copy. An authorized agent or server administrator may be able to use your accounts. Some sites ask you to sign in again.",
+      "Sync is end-to-end encrypted. Executor Browse keeps no central copy. An authorized agent or server administrator may be able to use your accounts. Some sites ask you to sign in again.",
     ),
     h.small(
       "Revoking a pairing stops updates over that link. Each device keeps its copy. Revoke agent access separately.",
@@ -1318,7 +1318,7 @@ function syncSwitch(h: H, status: Shell.HostingStatus, m: SyncModel) {
               dialog
                 .description(h.p)
                 .children(
-                  "Paired devices will keep their data. You can also pause sync until you restart Squishy.",
+                  "Paired devices will keep their data. You can also pause sync until you restart Executor Browse.",
                 ),
               h.div.class("actions").children(
                 dialog.initialFocus(dialog.close(h.button)).children("Cancel"),
@@ -1364,7 +1364,7 @@ function remoteSync(h: H, status: Shell.HostingStatus, m: SyncModel, remote: str
           ? "Revoke this device on the other computer, disconnect here and pair again to enable encrypted sync."
           : status.remoteRejected === true
             ? "The other device declined this connection. Check its permissions or disconnect and pair again."
-            : "Sync is paused. Check your network and open Squishy on the other device. We’ll retry automatically.",
+            : "Sync is paused. Check your network and open Executor Browse on the other device. We’ll retry automatically.",
       ),
     sharedData(h),
   ];
@@ -1458,7 +1458,7 @@ function hosting(h: H, status: Shell.HostingStatus, m: SyncModel, vaults: readon
         paused,
         "Keep bookmarks, history and sign-ins in sync across devices.",
         [
-          "Sync will resume when you restart Squishy.",
+          "Sync will resume when you restart Executor Browse.",
           h.span
             .attr("aria-hidden", status.localBackendRunning === true ? "false" : "true")
             .children(" Local MCP remains available."),
@@ -1519,7 +1519,7 @@ function customization(
       .children(
         h.div.children(
           h.b(source === undefined ? "UI source unavailable" : modes[source.mode]),
-          source !== undefined && h.small(source.url),
+          source?.mode === "dev" && h.small(source.url),
           source?.overrideDir !== undefined && h.small(source.overrideDir),
         ),
         h.button.disabled(busy).on("click", Msg.Recover()).children("Recover Stock UI"),
@@ -2037,7 +2037,7 @@ const Settings = Html.component({
           : "Identities unavailable";
     const canConnect = ready && clients !== undefined && vaults.length > 0;
 
-    const syncPrompt = `Help me sync ${device} with another device using Squishy. Ask which devices and Identities I want to share. Explain what each device will keep and who can use it. Wait for my OK before walking me through turning on Sync, creating a pairing code and entering it on the other device. Keep the code out of chat.`;
+    const syncPrompt = `Help me sync ${device} with another device using Executor Browse. Ask which devices and Identities I want to share. Explain what each device will keep and who can use it. Wait for my OK before walking me through turning on Sync, creating a pairing code and entering it on the other device. Keep the code out of chat.`;
 
     const sync = h.section
       .key("sync")
@@ -2113,7 +2113,7 @@ const Settings = Html.component({
                           ? "Checking this device…"
                           : ready
                             ? "Open your primary profile and check again."
-                            : "Reopen Squishy in your primary profile and check again.",
+                            : "Reopen Executor Browse in your primary profile and check again.",
                       ),
                     ),
                     h.button.disabled(checking).on("click", Msg.CheckCompanion()).children("Check again"),
@@ -2176,7 +2176,7 @@ const Settings = Html.component({
     const page = h.div
       .key(m.section)
       .class("settings-page")
-      .attr("aria-label", "Squishy Settings")
+      .attr("aria-label", settingsPageTitle)
       .children(
         h.div.class("settings-content").children(
           h.header.class("settings-row").children(
@@ -2185,9 +2185,9 @@ const Settings = Html.component({
               .attr("tabindex", "-1")
               .attr(
                 "aria-label",
-                m.section === "home" ? "Squishy Settings" : Str.capitalize(m.section) + " · Squishy Settings",
+                m.section === "home" ? settingsPageTitle : Str.capitalize(m.section) + " · " + settingsPageTitle,
               )
-              .children(h.img.attr("src", "/mark.svg").attr("alt", ""), "Squishy Settings"),
+              .children(h.img.attr("src", "/mark.svg").attr("alt", ""), settingsPageTitle),
             h.button
               .class("icon")
               .attr("aria-label", "Close Settings")
@@ -2222,7 +2222,7 @@ const Settings = Html.component({
                 .class("settings-feedback")
                 .attr("role", "alert")
                 .children(
-                  "Squishy can’t encrypt cookies. You may lose sign-ins on restart. Reopen Squishy from a signed-in desktop with access to the system key store.",
+                  "Executor Browse can’t encrypt cookies. You may lose sign-ins on restart. Reopen Executor Browse from a signed-in desktop with access to the system key store.",
                 ),
           ),
         ),

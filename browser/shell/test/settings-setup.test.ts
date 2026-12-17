@@ -196,8 +196,8 @@ it.effect("both setup rows use the current endpoint and copy prompts without gra
     expect(page.text()).toContain("Paste it into your agent");
     expect(prompt).toMatchInlineSnapshot(
       `
-      "Connect to Squishy Browser on this computer. Ask which Identity I want to use. Confirm Settings → Agents shows Ready on this device. Use http://127.0.0.1:8137/mcp. If unavailable, help me reopen Squishy and choose Check again. Don’t start another service.
-      Add that URL as an HTTP MCP server named “squishy”. If my client supports Squishy access requests, request only that Identity. Have me choose Review request and verify the client, request ID and Identity. Stop if the scope is unclear or broader than requested. For a matching request, wait for me to approve. Stop if I decline.
+      "Connect to Executor Browse on this computer. Ask which Identity I want to use. Confirm Settings → Agents shows Ready on this device. Use http://127.0.0.1:8137/mcp. If unavailable, help me reopen Executor Browse and choose Check again. Don’t start another service.
+      Add that URL as an HTTP MCP server named “squishy”. If my client supports Executor Browse access requests, request only that Identity. Have me choose Review request and verify the client, request ID and Identity. Stop if the scope is unclear or broader than requested. For a matching request, wait for me to approve. Stop if I decline.
       If this client needs a token or gets a 401 without a pending request, don’t wait for a dialog. Guide me to Settings → Agents → Manage. I’ll name the agent, select only the approved Identity, then choose Create token. I’ll save it privately as the HTTP bearer token in my client’s secret manager. Never ask for secrets in chat, read the control token or log credentials. Stop if secure setup is unsupported.
       Reload MCP and list the available tools. Use the approved Identity and target “native” throughout. Open https://example.com/ in a new tab with browser_open_tab, omitting tabId. If no new tabId is returned, stop without guessing. Use browser_snapshot on that ID to verify the title “Example Domain” and the example.com host. Close only that tab with browser_close_tab even if verification fails. Report the browser, title and whether the tab closed. Never claim success just because the server was saved."
     `,
@@ -283,7 +283,7 @@ it.effect("Windows names the bundled executable and uses the configured MCP port
     const { page, click } = yield* settings("agents");
     yield* click(text("Set up sq"));
     expect(page.text()).not.toContain("On Windows, use the MCP connection");
-    expect(page.text()).toContain("sq.exe in the Squishy install folder");
+    expect(page.text()).toContain("sq.exe in the Executor Browse install folder");
     yield* click(label("Copy CLI prompt"));
     expect(writeText.mock.calls[0][0]).toContain("sq.exe");
     yield* click(label("Copy MCP arguments"));
@@ -485,7 +485,7 @@ it.effect("a review is ready immediately and only approves the request still pen
     yield* click(text("Review request"));
     yield* click(text("Approve"));
     expect(approve).toHaveBeenCalledExactlyOnceWith({ requestId: first.requestId });
-    expect(page.text()).toContain("Squishy Settings");
+    expect(page.text()).toContain("Executor Browse Settings");
   }).pipe(Effect.provide(layer)),
 );
 

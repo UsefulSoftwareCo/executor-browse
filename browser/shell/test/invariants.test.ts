@@ -426,7 +426,7 @@ it("Layer 2 keeps all prior rows through keystrokes and partial replies, while E
   );
 });
 
-it("the blank stage owns shortcuts, bookmarks and Pip until the first real navigation", () => {
+it("the blank stage owns shortcuts, bookmarks and the Executor Browse mark until the first real navigation", () => {
   const { scene, changed, updated, step } = host();
   changed(strip(1), 1);
   scene
@@ -440,7 +440,7 @@ it("the blank stage owns shortcuts, bookmarks and Pip until the first real navig
       { id: "root", title: "Bar", children: [{ id: "1", title: "Mail", url: "https://mail.example/" }] },
     ]);
   scene.expect(Locator.inside(rows, Locator.className("blank-icon"))).toHaveAttribute("src", "/mark.svg");
-  scene.expect(Locator.className("new-tab-pip")).toHaveAttribute("src", "/mark.svg");
+  scene.expect(Locator.className("new-tab-mark")).toHaveAttribute("src", "/mark.svg");
   scene.expect(Locator.inside(rows, Locator.className("letter"))).toBeAbsent();
   scene.expect(Locator.className("top-sites")).toBeAbsent();
   scene.loaded("window", {

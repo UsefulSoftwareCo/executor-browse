@@ -268,7 +268,7 @@ function welcome(h: H, live: Live, imported: boolean, returning: boolean) {
 
   const shortcuts = h.ul
     .class("welcome-setup")
-    .attr("aria-label", "Set up Squishy")
+    .attr("aria-label", "Set up Executor Browse")
     .children(
       task("Import from another browser", "lucide:download", Msg.OpenImport(), imported),
       task("Connect an agent", "lucide:bot", Msg.OpenAgentSettings(), live.agentConnected),
@@ -278,7 +278,7 @@ function welcome(h: H, live: Live, imported: boolean, returning: boolean) {
   return returning
     ? h.details.class("welcome", "welcome-returning").children(h.summary("Setup shortcuts"), shortcuts)
     : h.div.class("welcome").children(
-        h.h1("Welcome to Squishy"),
+        h.h1("Welcome to Executor Browse"),
         h.p.class("welcome-hint").children("Type an address above to start browsing."),
         shortcuts,
       );
@@ -288,7 +288,7 @@ export function newTabPage(h: H, tabId: string, live: Live, model: Model) {
   const sites = live.incognito === false ? topSites(live.history) : [];
 
   return [
-    sites.length === 0 && h.img.class("new-tab-pip").attr("src", "/mark.svg").attr("alt", "Pip"),
+    sites.length === 0 && h.img.class("new-tab-mark").attr("src", "/mark.svg").attr("alt", "Executor Browse"),
     sites.length > 0 &&
       h.nav
         .class("top-sites")

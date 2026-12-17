@@ -18,7 +18,7 @@ export const invalidTicket = "Paste the complete pairing code, starting with sq-
 export const pairingQr = (ticket: string) =>
   encodeQR(ticket, "data-url", { ecc: "medium", border: 4, scale: 4 });
 
-const unreadable = "Couldn’t read a Squishy pairing QR code. Paste a clearer image or the pairing code.";
+const unreadable = "Couldn’t read an Executor Browse pairing QR code. Paste a clearer image or the pairing code.";
 
 export function readPairingImage(file: File) {
   if (file.size > 10 * 1024 * 1024 || !/^image\/(png|jpeg|gif|webp)$/.test(file.type)) {

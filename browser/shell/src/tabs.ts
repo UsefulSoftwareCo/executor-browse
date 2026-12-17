@@ -90,6 +90,7 @@ export function withoutClosingTabs(tabs: readonly Tab[], closing: readonly strin
 }
 
 // Chromium keeps the tab and its history, while the trusted shell draws the page.
+export const settingsPageTitle = "Executor Browse Settings";
 export const settingsUrl = "about:blank#squishy-settings";
 
 export const isBlankUrl = (url: string) =>
@@ -101,7 +102,7 @@ export function tabTitle(tab: Pick<Shell.ClosedTab, "title" | "url" | "kind">) {
   }
 
   if (tab.url === settingsUrl) {
-    return "Squishy Settings";
+    return settingsPageTitle;
   }
 
   if (
