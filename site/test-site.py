@@ -24,6 +24,7 @@ ROOT = SITE.parent
 PAGES = SITE / "pages"
 RELEASE = ROOT / "release/browser"
 UPDATER = RELEASE / "updater"
+REPOSITORY = "https://github.com/UsefulSoftwareCo/squishy"
 SYNC_MESSAGE = "Sync your history, bookmarks, and logins across devices."
 
 
@@ -216,6 +217,10 @@ class Distribution(unittest.TestCase):
     def test_shared_site_layout(self):
         self.build()
         home = (self.site.parent / "index.html").read_text()
+        nav, = re.findall(r"<nav>(.*?)</nav>", home, re.S)
+        footer, = re.findall(r"<footer>(.*?)</footer>", home, re.S)
+        self.assertEqual(Page(nav).links, ["/#install", REPOSITORY])
+        self.assertIn("/privacy", Page(footer).links)
         for path in (self.site / "index.html", self.site.parent / "privacy.html"):
             html = path.read_text()
             self.assertIn((PAGES / "site.css").read_text(), html)
@@ -294,6 +299,9 @@ class Distribution(unittest.TestCase):
                 if dest.scheme in ("data", "mailto"):
                     continue
                 self.assertEqual(dest.scheme, "https", link)
+                if dest.hostname == "github.com":
+                    self.assertEqual(link, REPOSITORY)
+                    continue
                 if dest.hostname != "squishy.software":
                     self.assertIn(dest.hostname, ("git.squishy.software", "developer.chrome.com"))
                     continue

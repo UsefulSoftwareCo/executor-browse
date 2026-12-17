@@ -25,6 +25,7 @@ footer {
 }
 header,
 nav,
+nav a,
 .brand,
 .cta,
 .command,
@@ -83,6 +84,11 @@ footer {
   gap: 28px;
   font-size: 15px;
   font-weight: 500;
+}
+nav a {
+  gap: 6px;
+  min-height: 32px;
+  white-space: nowrap;
 }
 h1, h2, p {
   margin: 0;
