@@ -22,7 +22,7 @@ Executor Browse syncs history, bookmarks, cookies and site storage between compu
 
 | Where you want to browse | What to install |
 | --- | --- |
-| **Desktop app** | [Latest releases](https://executor.sh/browse#releases) or earlier builds for [Mac · Apple silicon · 0.2.0](https://executor.sh/browse/releases/0.2.0/Executor-Browse.dmg), [Linux · x86-64 · 0.2.0](https://executor.sh/browse/releases/0.2.0/executor-browse-linux.tar.gz) or [Windows 11 · x64 · unsigned beta · 0.7.7](https://executor.sh/browse/releases/0.7.7/Executor-Browse-Setup.exe) |
+| **Desktop app** | [Download for Mac, Linux or Windows](https://executor.sh/browse#install) · [All versions and checksums](https://executor.sh/browse#releases) |
 | **Your existing Chrome profile** | [Executor Browse for Chrome](#keep-using-chrome) and the local `sq` companion |
 | **An agent’s computer** | [Headless Chromium and `sq`](#give-an-agent-a-browser) on macOS or Linux |
 
