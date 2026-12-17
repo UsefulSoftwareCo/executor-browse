@@ -8,7 +8,7 @@ description: Install or verify Executor Browse on desktop, in Chrome or on a hea
 Choose the requested setup. Default to the local desktop app. Confirm the machine and owner before installing. Ask separately before importing data, configuring an agent, sharing an Identity, changing a service or restoring data. Keep tokens, tickets, browsing data and private URLs out of chat and logs.
 
 - **Executor Browse** — Choose a compatible build from the verified download catalog below. Unified packages already include and supervise `sq`. Skip the companion installer. Google Safe Browsing is off.
-- **Executor Browse for Chrome** works with Chrome, Arc, Helium or Brave. Sync uses the local `sq` companion and matching Chrome extension on the same computer.
+- **Executor Browse for Chrome** can sync logins between browsers. Check that each browser supports unpacked Chrome extensions and can connect to the local `sq` companion on the same computer.
 - **Headless Chromium** runs on the machine where your agent works. Start with a separate browser profile. Pair only if needed.
 
 ## Install the `sq` companion
@@ -47,7 +47,7 @@ While the Chrome Web Store listing is under review, use the [extension ZIP](http
 
 1. Install the companion on the same machine. Download and unzip the extension into a permanent folder.
 2. Open `chrome://extensions`, enable **Developer mode**, click **Load unpacked** and select the folder containing `manifest.json`.
-3. Click **Executor Browse** to connect through Native Messaging. If prompted for a token, run `sq install --extension-id ID` with the ID Chrome shows for the unpacked extension, then click **Check connection**. Keep the control token private.
+3. Click **Executor Browse** to connect through Native Messaging. If prompted for a token, run `sq install --extension-id ID` with the ID the browser shows for the unpacked extension, then click **Check connection**. Keep the control token private.
 4. Require the consent screen. Have the owner choose an Identity. Before selecting **Enable Sync**, open **Exclude sites or start paused** to enter any excluded host names, separated by commas or newlines. Each entry covers its subdomains. Choose **Start paused** to keep the browser disconnected until the owner resumes sync. Without that choice, the first upload starts immediately. **Decline** leaves sync off. Confirm the expected Identity and, after resuming, the client with `sq status`. Excluding sites or removing the extension leaves existing companion and peer copies intact.
 
 For an unpacked ZIP update, check the installed ID in `chrome://extensions` first.

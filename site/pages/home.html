@@ -692,7 +692,7 @@
           Set up with your agent
         </button>
         <p class="helper" id="agent-hint" role="status">Paste the prompt into your agent’s chat.</p>
-        <p id="agent-prompt" hidden>Walk me through setting up Executor Browse, one step at a time. Read https://executor.sh/browse/SKILL.md first. Ask what I want to do, which devices I use and where my agent runs. I can keep using Chrome with the extension, use Executor Browse and add an always-on sync server for my agent. I may want any combination, including all three. Even if I’m on a desktop, ask if I want the server so my agent can browse while my computer sleeps. Check what’s installed and tell me which machine to use for each step. Before pairing, explain what the other device will keep and who can use it. Get my OK before installing, importing data, granting access or starting sync. Keep pairing codes and tokens out of chat. Never share secrets. Verify the setup with a safe first task.</p>
+        <p id="agent-prompt" hidden>Walk me through setting up Executor Browse, one step at a time. Read https://executor.sh/browse/SKILL.md first. Ask which browsers and devices I use, what I want to do and where my agent runs. Before suggesting the extension, check that each browser supports Chrome extensions and can connect to the local companion. I can keep using my browser with the extension, use Executor Browse and add an always-on sync server for my agent. I may want any combination, including all three. Even if I’m on a desktop, ask if I want the server so my agent can browse while my computer sleeps. Check what’s installed and tell me which machine to use for each step. Before pairing, explain what the other device will keep and who can use it. Get my OK before installing, importing data, granting access or starting sync. Keep pairing codes and tokens out of chat. Never share secrets. Verify the setup with a safe first task.</p>
       </section>
       <!-- DEMO -->
       <details id="sign-in-sync">
@@ -724,7 +724,7 @@
               </svg>
               Chrome Extension
             </h2>
-            <p>Sync the Chrome profile you already use.</p>
+            <p>Sync logins between your browsers.</p>
             <div class="controls">
               <a id="chrome-download" href="https://executor.sh/browse/executor-browse.zip" download>
                 <svg aria-hidden="true" viewBox="0 0 24 24"><use href="#download"/></svg>
@@ -827,7 +827,7 @@
     <dialog id="chrome-setup" aria-labelledby="setup-title">
       <div class="setup-heading">
         <svg aria-hidden="true" viewBox="0 0 24 24"><use href="#executor-mark" /></svg>
-        <h2 id="setup-title">Chrome setup</h2>
+        <h2 id="setup-title">Extension setup</h2>
         <select class="setup-os" aria-label="Operating system">
           <option>macOS</option>
           <option>Linux</option>
@@ -838,7 +838,7 @@
       <div class="setup-progress">
         <span id="setup-count" aria-live="polite">Step 1 of 4</span>
         <button aria-label="Step 1, unzip the extension" aria-current="step"></button>
-        <button aria-label="Step 2, open Chrome Extensions"></button>
+        <button aria-label="Step 2, open your browser’s extensions page"></button>
         <button aria-label="Step 3, load unpacked"></button>
         <button aria-label="Step 4, install sq and turn on sync"></button>
       </div>
@@ -876,7 +876,7 @@
               <div><span>Extensions</span> <b>Developer mode <i class="toggle"></i></b></div>
             </div>
           </div>
-          <h3 tabindex="-1">Open Chrome Extensions</h3>
+          <h3 tabindex="-1">Open your browser’s extensions page</h3>
           <div class="command"><code id="chrome-extensions-url">chrome://extensions</code></div>
           <p>Turn on <strong>Developer mode</strong> in the top-right corner.</p>
         </section>

@@ -140,7 +140,7 @@ class Distribution(unittest.TestCase):
         for step, terms in zip(steps, [
             ("Unzip in Finder", "Downloads", "executor-browse.zip", "Download again",
              "~/Downloads/executor-browse.zip", "File Explorer", "Extract All…", 'data-os="Linux"'),
-            ("Open Chrome Extensions", '<code id="chrome-extensions-url">chrome://extensions</code>',
+            ("Open your browser’s extensions page", '<code id="chrome-extensions-url">chrome://extensions</code>',
              "Developer mode"),
             ("Load unpacked", "~/Downloads/executor-browse", r"%USERPROFILE%\Downloads\executor-browse"),
             ("Terminal", "WSL", 'id="chrome-install"', "Identity", "Enable Sync"),
