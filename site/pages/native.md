@@ -8,7 +8,7 @@ For an unchanged generated service, set `OLD_SQ` to the old browser executable. 
 
 <!-- NATIVE STARTUP -->
 
-## Start Squishy Browser
+## Start Executor Browse
 
 Open the installed app. Check a fresh tab before importing anything. Use the native importer only for data and profiles the owner selects. Choose an Identity for each Space before enabling sync. For a bundled `sq` with `identities`, return to **Unified setup** above. Use the absolute `SQ_ENTRY` path for CLI and MCP. Verify the app’s status and port before granting access. Never start a second daemon or point an Identity at an older hub database.
 
@@ -38,13 +38,13 @@ Use the configured port in place of 7520 if it changed. Allow up to a minute for
 2. From another terminal with the same `SQ` path, run `"$SQ" host status`. Use the same mode flag as the server for all its management commands. Wait for `transportReady: true` and the intended device in `connectedDevices`. Check `mcpPort` and `deviceId` when present. The `running` flag describes **remote hosting**. It stays false for a local-only browser.
 3. If startup fails, check the running user, profile and port before starting another process. For a port conflict, set `SQUISHY_MCP_PORT` to an unused port for the browser and update the MCP URL. A fresh profile or unexpected device ID warrants checking the original data paths before signing in or pairing.
 
-If `cookieEncryptionAvailable: false` appears in status, sign-ins may disappear on restart. Quit Squishy and launch it from a signed-in desktop with access to the system key store. Check status again before signing in.
+If `cookieEncryptionAvailable: false` appears in status, sign-ins may disappear on restart. Quit the browser and launch it from a signed-in desktop with access to the system key store. Check status again before signing in.
 
 ### Connect an agent to an earlier native build
 
 With approval, configure an HTTP MCP client for `http://127.0.0.1:7520/mcp`. Keep MCP on loopback. Agent access grants full control of this browser and connected devices, including signed-in accounts.
 
-- **Interactive** — Start OAuth in the client. In Squishy Settings → Agent Access, choose **Review request** if shown. Verify the client and callback. Choose **Approve** only for a request you started.
+- **Interactive** — Start OAuth in the client. In the browser’s Settings → Agent Access, choose **Review request** if shown. Verify the client and callback. Choose **Approve** only for a request you started.
 - **Unattended** — Capture the JSON output of `"$SQ" mcp token create --name terminal` privately. Send only its `token` field to the client’s secret manager for bearer authentication. The token appears once. Keep it out of command arguments, chat and logs. Save `clientId` for revocation. It matches the client’s `id` in `"$SQ" mcp token list`. Entries with `revokedAt` have already lost access. Revoke temporary access with `"$SQ" mcp token revoke CLIENT_ID` when done.
 
 After MCP initialization, check `tools/list`. Send each line below as a separate JSON POST to `/mcp` with bearer authentication. Call `browser_devices` first. Pick the intended device by role and identity from `result.structuredContent.devices`. Substitute its full `endpointId` for `ENDPOINT_ID` in the second request. Keep returned tabs and URLs private.

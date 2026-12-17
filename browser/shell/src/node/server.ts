@@ -226,7 +226,7 @@ if (import.meta.main) {
       port,
     );
 
-    yield* Effect.logInfo("Squishy Browser listening on " + server.url.href);
+    yield* Effect.logInfo("Executor Browse listening on " + server.url.href);
 
     return yield* Effect.never;
   });

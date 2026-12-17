@@ -86,7 +86,9 @@ fn apply(home: &Path, agent: &str, binary: &Path, port: u16, action: Action) -> 
         Err(e) if e.kind() == ErrorKind::NotFound => None,
         Err(e) => return Err(e).with_context(|| format!("Cannot read {}", path.display())),
     };
-    let command = binary.to_str().context("Invalid Squishy executable path")?;
+    let command = binary
+        .to_str()
+        .context("Invalid Executor Browse executable path")?;
     let port = port.to_string();
     let args = ["--port", port.as_str(), "mcp"];
     let text = original.as_deref().unwrap_or("");
@@ -99,7 +101,7 @@ fn apply(home: &Path, agent: &str, binary: &Path, port: u16, action: Action) -> 
     match (action, &entry) {
         (Action::Inspect, Entry::Matching) => return Ok(true),
         (Action::Install | Action::Preflight, Entry::Conflict) => bail!(
-            "A different squishy MCP entry exists at {}. Resolve it before installing.",
+            "An MCP entry named `squishy` already exists at {}. Resolve the conflict before installing Executor Browse.",
             path.display()
         ),
         (Action::Preflight, Entry::Missing) | (_, Entry::Write(_)) => {}

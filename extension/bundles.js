@@ -319,7 +319,7 @@ async function requireSiteAccess(s, site) {
   const host = site.includes(":") || /^\d+\.\d+\.\d+\.\d+$/.test(site) ? site : "*." + site;
   const origins = ["http://" + host + "/*", "https://" + host + "/*"];
   if (!(await chrome.permissions.contains({ origins })))
-    throw new PublicError("Check Squishy’s site access in Chrome before syncing " + site + ".");
+    throw new PublicError("Check Executor Browse’s site access in Chrome before syncing " + site + ".");
   guard(s);
 }
 
@@ -585,7 +585,7 @@ async function applied(s, { siteKey, epoch, nodeId, requestId, applied, conflict
   if (!pending || pending[0].requestId !== requestId) return;
   if (applied === false && !conflictId) {
     rejectBundle(s, requestId);
-    throw new PublicError("Squishy could not save local site changes. Sync again to retry.");
+    throw new PublicError("Executor Browse could not save local site changes. Sync again to retry.");
   }
   const { version, recapture, warning, preserveOrigins } = pending.shift();
   if (!pending.length) s.sentBundles.delete(siteKey);
@@ -891,7 +891,7 @@ function dismissPending(s, origin) {
 }
 
 function restoreReason(reason) {
-  if (/rollback incomplete/i.test(reason)) return "Rollback incomplete. Recover the saved original from Squishy.";
+  if (/rollback incomplete/i.test(reason)) return "Rollback incomplete. Recover the saved original from Executor Browse.";
   if (/quota/i.test(reason)) return "Site restore exceeded the storage quota.";
   if (/uniqueness|constraint/i.test(reason)) return "A database uniqueness constraint prevented the restore.";
   if (/file range/i.test(reason)) return "Invalid site file range.";

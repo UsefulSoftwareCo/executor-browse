@@ -17,9 +17,9 @@ use crate::{
 
 pub const SUPPORTED_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
-const INSTRUCTIONS: &str = "Squishy drives real browsers signed in with your synced sessions. Every tool \
-accepts `identity` and browser tools accept `target` (auto, native, extension, headless, a \
-client id or a paired device id). Start with browser_status, then browser_open_tab.";
+const INSTRUCTIONS: &str = "Executor Browse controls browsers using your synced sessions. \
+Start with browser_status, then browser_open_tab. Use `identity` to select a synced identity and \
+`target` to select a browser (auto, native, extension, headless, a client ID or a paired device name or node ID).";
 
 fn rpc_error(id: Value, code: i64, message: impl Into<String>) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message.into() } })
@@ -193,7 +193,7 @@ pub async fn serve_stdio(base: String, token: String) -> Result<()> {
                             Some(resp.json::<Value>().await.context("Daemon returned invalid MCP JSON")?)
                         } else {
                             let text = resp.text().await.unwrap_or_default();
-                            id.map(|id| rpc_error(id, -32603, format!("Squishy daemon returned {status}: {text}")))
+                            id.map(|id| rpc_error(id, -32603, format!("Executor Browse daemon returned {status}: {text}")))
                         }
                     }
                     Err(err) => id.map(|id| {

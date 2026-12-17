@@ -489,7 +489,10 @@ test("store manifest resolves bundled scripts and actual PNG dimensions", () => 
   const manifest = JSON.parse(load("manifest.json"));
   assert.ok(manifest.description.length <= 132);
   assert.doesNotMatch(manifest.description, /everything|lossless/i);
-  assert.equal(manifest.version, "0.10.3");
+  assert.equal(manifest.version, "0.10.4");
+  assert.equal(manifest.name, "Executor Browse");
+  assert.equal(manifest.action.default_title, manifest.name);
+  assert.equal(manifest.homepage_url, "https://executor.sh/browse");
   assert.ok(manifest.permissions.includes("nativeMessaging"));
   assert.equal(manifest.action.default_popup, undefined);
   const html = load("popup.html");
@@ -1235,7 +1238,7 @@ test("an interrupted restore keeps its recovery copy and cannot be dismissed", a
     if (!files)
       return captured({ origin, localStorage: { a: "original" }, indexedDb: [], opfs: [], opfsComplete: true }, "doc");
     const data = await f.message({ type: "getHydrationData", origin }, sender);
-    const error = "Rollback incomplete. Recover the saved original from Squishy.";
+    const error = "Rollback incomplete. Recover the saved original from Executor Browse.";
     await f.message(
       { type: "hydrationComplete", origin, restoreId: data.restoreId, ok: false, error, rolledBack: false },
       sender,

@@ -30,7 +30,7 @@ python3 -B "$installer/debian/merge_package_versions.py" "$work/depends" \
 cat > "$root/usr/share/applications/squishy-browser.desktop" <<'DESKTOP'
 [Desktop Entry]
 Type=Application
-Name=Squishy Browser
+Name=Executor Browse
 GenericName=Web Browser
 Exec=/usr/bin/squishy run %U
 Icon=squishy-browser
@@ -80,11 +80,11 @@ Architecture: amd64
 Maintainer: Squishy Software <publisher@squishy.software>
 Section: web
 Priority: optional
-Homepage: https://squishy.software/browser/
+Homepage: https://executor.sh/browse
 Installed-Size: $(du -sk --apparent-size "$root" | cut -f1)
 Depends: $(paste -sd, "$work/depends" | sed 's/,/, /g')
 Provides: www-browser
-Description: Squishy Browser
+Description: Executor Browse
  Chromium-based web browser with a built-in local backend for desktop and
  headless use.
 CONTROL

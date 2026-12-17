@@ -4,7 +4,7 @@
 set -euo pipefail
 
 fail() {
-  printf 'Squishy installer: %s\n' "$1" >&2
+  printf 'Executor Browse installer: %s\n' "$1" >&2
   exit 1
 }
 
@@ -72,12 +72,12 @@ main() {
   case "$(uname -s)" in
     Darwin) os=darwin ;;
     Linux) os=linux ;;
-    *) fail "Squishy supports macOS and Linux" ;;
+    *) fail "This installer supports macOS and Linux" ;;
   esac
   case "$(uname -m)" in
     arm64|aarch64) arch=arm64 ;;
     x86_64|amd64) arch=x64 ;;
-    *) fail "Squishy requires arm64 or x64" ;;
+    *) fail "This installer requires arm64 or x64" ;;
   esac
   asset="sq-$os-$arch"
 

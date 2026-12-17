@@ -5,7 +5,7 @@ function setupForm(copy) {
   const get = (id) => document.getElementById(id);
   get("consent").innerHTML = `
     <div id="disclosure">
-      <p>Squishy automatically syncs tabs, bookmarks, history, cookies and site data with devices paired to this Identity.</p>
+      <p>Paired devices auto-sync this Identity’s history, bookmarks, cookies and site data. They can see open tabs.</p>
       <p><strong>This includes signed-in sessions.</strong> Paired devices may be able to access your accounts and read private messages or documents.</p>
     </div>
     <p id="switchHint" hidden>Switching syncs this browser’s current data to the new Identity. Use separate browser profiles to keep data apart.</p>
@@ -39,7 +39,7 @@ function setupForm(copy) {
         <button id="enable" class="primary" type="submit">Enable Sync</button>
       </div>
     </form>
-    <a id="privacy" href="https://squishy.software/privacy" target="_blank" rel="noopener noreferrer">Privacy policy ↗</a>`;
+    <a id="privacy" href="https://executor.sh/browse/privacy" target="_blank" rel="noopener noreferrer">Privacy policy ↗</a>`;
 
   const token = get("daemonToken");
   const choices = get("choices");
@@ -145,7 +145,7 @@ function setupForm(copy) {
       }
       if (["identity-exists", "setup-busy", "site-access"].includes(response?.code)) return response.error;
       if (message.type === "enableWithPreferences" && response?.error === "Sync stopped.")
-        return "Sync stayed off. Open chrome://extensions, click Reload on Squishy, then re-enter your sync options.";
+        return "Sync stayed off. Open chrome://extensions, click Reload on Executor Browse, then re-enter your sync options.";
     },
     checked({ vaults, defaultId, version }) {
       if (vaults) {
@@ -160,7 +160,7 @@ function setupForm(copy) {
           ? "Connected. Choose an Identity."
           : /^\d+\.\d+\.\d+$/.test(version)
             ? "Connected to sq " + version + "."
-            : "Connected to Squishy.";
+            : "Connected to Executor Browse.";
     },
     enable() {
       const id = selected();
@@ -234,7 +234,7 @@ function renderShare(options, shared, working, onChange) {
 
 function installPrompt(headless = false) {
   const target = headless ? "this headless Linux server" : "this computer";
-  return `Install Squishy on ${target} with \`${installCommand({ headless })}\`. Open a fresh terminal and run \`sq doctor\` to verify the install.`;
+  return `Install Executor Browse on ${target} with \`${installCommand({ headless })}\`. Open a fresh terminal and run \`sq doctor\` to verify the install.`;
 }
 
 function deviceSetup(copy, resetCopy) {

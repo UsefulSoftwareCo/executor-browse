@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 usage() {
-  echo "Usage: $0 --app <Squishy Browser.app> --out <dir> --identity <Developer ID> [--keychain <path>] [--entitlements-dir <src/chrome/app>] [--notary-profile <profile>]" >&2
+  echo "Usage: $0 --app <Executor Browse.app> --out <dir> --identity <Developer ID> [--keychain <path>] [--entitlements-dir <src/chrome/app>] [--notary-profile <profile>]" >&2
   echo "Require SPARKLE_PUBLIC_ED_KEY and SQUISHY_VERSION=x.y.z (defaults to output directory name)." >&2
   echo "Defaults: MACOS_SIGNING_IDENTITY, MACOS_SIGNING_KEYCHAIN and MACOS_NOTARY_PROFILE" >&2
   echo "For API key notarization set MACOS_NOTARY_KEY (path), MACOS_NOTARY_KEY_ID and MACOS_NOTARY_ISSUER." >&2
@@ -56,13 +56,13 @@ mkdir -p "$out"
 stage=$(mktemp -d "$out/.macos-package.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
 mkdir "$stage/image"
-bundle="$stage/image/Squishy Browser.app"
+bundle="$stage/image/Executor Browse.app"
 ditto "$app" "$bundle"
 release=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 "$release/bundle-runtime.sh" "$bundle/Contents/Resources" "$bundle/Contents/Helpers"
-executable="$bundle/Contents/MacOS/Squishy Browser"
+executable="$bundle/Contents/MacOS/Executor Browse"
 [[ -x $executable && ! -L $executable && ! -e $bundle/Contents/MacOS/squishy ]] ||
-  { echo "Expected native Squishy Browser without a launcher" >&2; exit 1; }
+  { echo "Expected native Executor Browse without a launcher" >&2; exit 1; }
 lipo -verify_arch arm64 "$executable"
 sq="$bundle/Contents/Helpers/sq"
 lipo -verify_arch arm64 "$sq"
@@ -79,10 +79,10 @@ from updater.catalog import NATIVE, catalog_for
 
 path, version = Path(sys.argv[1]), sys.argv[2]
 info = plistlib.loads(path.read_bytes())
-if info["CFBundleExecutable"] != "Squishy Browser":
-    sys.exit("Expected native Squishy Browser executable")
+if info["CFBundleExecutable"] != "Executor Browse":
+    sys.exit("Expected native Executor Browse executable")
 if catalog_for(version) != NATIVE:
-    sys.exit("Expected a native Squishy release version")
+    sys.exit("Expected a native release version")
 key = os.environ["SPARKLE_PUBLIC_ED_KEY"]
 try:
     raw = base64.b64decode(key, validate=True)
@@ -150,7 +150,7 @@ codesign "${signing[@]}" --options runtime "$sparkle"
 codesign "${signing[@]}" --options "$full" --entitlements "$entitlements/app-entitlements.plist" "$bundle"
 codesign --verify --deep --strict --verbose=2 "$bundle"
 dmg="$stage/Malleable.dmg"
-hdiutil create -volname "Squishy Browser" -srcfolder "$stage/image" -format UDZO -fs HFS+ "$dmg"
+hdiutil create -volname "Executor Browse" -srcfolder "$stage/image" -format UDZO -fs HFS+ "$dmg"
 codesign "${signing[@]}" "$dmg"
 codesign --verify --strict "$dmg"
 if (( ${#notary[@]} )); then

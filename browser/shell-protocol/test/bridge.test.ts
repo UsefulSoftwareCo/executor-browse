@@ -674,7 +674,7 @@ it.live(
         access: {
           clients: [],
           pending: [
-            { requestId: "approve", clientName: "Editor", requestedAt: 1000 },
+            { requestId: "approve", clientName: "Editor", requestedAt: 1000, vaultIds: ["personal"] },
             { requestId: "deny", clientName: "Reader", requestedAt: 1100 },
           ],
         },
@@ -724,6 +724,7 @@ it.live(
         {
           id: approval.clientId,
           name: "Editor",
+          vaultIds: ["personal"],
           kind: "interactive",
           createdAt: expect.any(Number),
           revokedAt: expect.any(Number),

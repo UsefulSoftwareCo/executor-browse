@@ -43,3 +43,6 @@ toml_edit = "0.25"
 
 [dev-dependencies]
 tear-pbt = { git = "https://github.com/anomalyco/tear", rev = "420eb2bd1605e2c41bb7038d3b2c7428a21c1960" }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Security_Cryptography"] }

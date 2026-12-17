@@ -5,7 +5,7 @@ const OPFS_CHUNK = 1024 * 1024;
 // Treat the document as untrusted. Never forward exception text, document
 // diagnostics or retry instructions across the worker's public boundary.
 const CAPTURE_REASONS = {
-  INJECTION_DENIED: ["injection", "execute", false, "Allow Squishy to access this site in Chrome."],
+  INJECTION_DENIED: ["injection", "execute", false, "Allow Executor Browse to access this site in Chrome."],
   INJECTION_POLICY: ["injection", "execute", false, "Browser policy prevents reading this page."],
   INJECTION_INTERRUPTED: ["injection", "execute", true, "Chrome interrupted the page read."],
   INJECTION_NO_RESULT: ["injection", "execute", true, "Chrome returned no site data."],

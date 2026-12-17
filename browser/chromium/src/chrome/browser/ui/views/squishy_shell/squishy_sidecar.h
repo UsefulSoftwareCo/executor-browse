@@ -38,10 +38,9 @@ inline constexpr char kControlTokenFile[] = "control.token";
 // control token.
 inline constexpr char kRecoveryKeyFile[] = "sync-recovery.key";
 
-// The `sq` shipped next to the browser (`exe_dir`): Contents/MacOS/sq or
-// Contents/Resources/sq in a macOS bundle, `sq[.exe]` or resources/sq[.exe]
-// elsewhere. `exists` is the file test (a seam for tests). Its presence is
-// what makes a build a packaged Squishy Browser.
+// macOS ships sq in Contents/Helpers, with Contents/MacOS and
+// Contents/Resources also supported. Other platforms look beside the browser
+// and in resources. A bundled sq identifies a packaged Squishy Browser.
 std::optional<base::FilePath> FindBundledBinary(
     const base::FilePath& exe_dir,
     bool (*exists)(const base::FilePath&));
@@ -129,11 +128,12 @@ inline constexpr const char* kProxiedMethods[] = {
 base::expected<HttpCall, std::string> Translate(std::string_view method,
                                                 const base::DictValue& params);
 
-// Only the fields of the shell's protocol (packages/shell/src/protocol.ts)
-// cross into the shell: a future daemon field, a credential in a list, never
-// leaks into a page. The one-time token is returned only by its creation.
-base::DictValue PublicReply(std::string_view method,
-                            const base::DictValue& response);
+// Allow only fields in browser/shell-protocol/src/protocol.ts. The one-time
+// token is returned only by its creation. Reject malformed Identity creation
+// replies even on HTTP success.
+base::expected<base::DictValue, std::string> PublicReply(
+    std::string_view method,
+    const base::DictValue& response);
 
 // The daemon's error message for a 4xx reply ({error} or {message}), if it is
 // one the shell may show; empty otherwise.

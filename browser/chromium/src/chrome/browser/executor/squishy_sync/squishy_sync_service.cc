@@ -251,6 +251,15 @@ base::CallbackListSubscription ObserveMetadata(MetadataCallback callback) {
   return MetadataObservers().Add(std::move(callback));
 }
 
+base::CallbackListSubscription ObserveAgentAccess(
+    Profile* profile,
+    base::RepeatingClosure callback) {
+  if (auto* service = SquishySyncServiceFactory::GetForProfile(profile)) {
+    return service->ObserveAgentAccess(std::move(callback));
+  }
+  return {};
+}
+
 void PublishMetadata(Profile* profile,
                      const base::DictValue& space,
                      const std::string& mutation_id) {
@@ -348,7 +357,7 @@ void SyncConfig::ApplyConfigFile() {
     if (token) {
       ConfigFileToken() = std::move(*token);
     } else {
-      LOG(ERROR) << "Malleable config " << file->path
+      LOG(ERROR) << "Executor Browse config " << file->path
                  << ": syncTokenFile ignored: " << error;
     }
   }
@@ -574,6 +583,11 @@ SquishySyncService::SquishySyncService(Profile* profile,
 }
 
 SquishySyncService::~SquishySyncService() = default;
+
+base::CallbackListSubscription SquishySyncService::ObserveAgentAccess(
+    base::RepeatingClosure callback) {
+  return agent_access_observers_.Add(std::move(callback));
+}
 
 void SquishySyncService::Shutdown() {
   shutting_down_ = true;
@@ -920,7 +934,7 @@ void SquishySyncService::ScheduleReconnect() {
 }
 
 void SquishySyncService::OnSocketOpen() {
-  LOG(WARNING) << "Squishy sync: connected to " << config_.url.host() << ":"
+  LOG(WARNING) << "Executor Browse sync: connected to " << config_.url.host() << ":"
                << config_.url.EffectiveIntPort() << " as " << config_.device_id;
   for (auto& [id, watcher] : cookie_watchers_) {
     watcher->Observe();
@@ -932,14 +946,14 @@ void SquishySyncService::OnSocketMessage(std::string message) {
   std::optional<base::DictValue> parsed =
       base::JSONReader::ReadDict(message, base::JSON_PARSE_RFC);
   if (!parsed) {
-    LOG(WARNING) << "Squishy sync: unreadable daemon message";
+    LOG(WARNING) << "Executor Browse sync: unreadable daemon message";
     return;
   }
   HandleMessage(*parsed);
 }
 
 void SquishySyncService::OnSocketClosed(const std::string& reason) {
-  LOG(WARNING) << "Squishy sync: disconnected: " << reason;
+  LOG(WARNING) << "Executor Browse sync: disconnected: " << reason;
   welcomed_ = false;
   accepted_capabilities_.clear();
   // Item deltas without their Ack are sent again: the daemon skips what it
@@ -978,7 +992,7 @@ void SquishySyncService::Send(base::DictValue message) {
   }
   std::optional<std::string> json = v1::EncodeClientMessage(message);
   if (!json) {
-    LOG(WARNING) << "Squishy sync: unencodable " << *message.FindString("tag");
+    LOG(WARNING) << "Executor Browse sync: unencodable " << *message.FindString("tag");
     return;
   }
   socket_->Send(std::move(*json));
@@ -1193,7 +1207,7 @@ void SquishySyncService::HandleMessage(const base::DictValue& message) {
     // The winner arrives as a SiteBundleUpdate; the loser is stashed in the
     // daemon (sq conflicts), never applied here.
     const std::string* site = message.FindString("siteKey");
-    LOG(WARNING) << "Squishy sync: conflict on "
+    LOG(WARNING) << "Executor Browse sync: conflict on "
                  << (site ? *site : std::string("?"))
                  << "; the other version is kept in the daemon's conflicts";
   } else if (*tag == v1::tags::kFlushRequest) {
@@ -1202,7 +1216,7 @@ void SquishySyncService::HandleMessage(const base::DictValue& message) {
              *tag == v1::tags::kBookmarksSync) {
     std::optional<v1::ItemsSync> sync = v1::ParseItemsSync(message);
     if (!sync) {
-      LOG(WARNING) << "Squishy sync: ignoring an invalid " << *tag;
+      LOG(WARNING) << "Executor Browse sync: ignoring an invalid " << *tag;
     } else if (sync->is_bookmarks) {
       OnBookmarksSync(std::move(*sync));
     } else {
@@ -1210,13 +1224,17 @@ void SquishySyncService::HandleMessage(const base::DictValue& message) {
     }
   } else if (*tag == v1::tags::kSpaceMetadataSync) {
     OnSpaceMetadataSync(message);
+  } else if (*tag == v1::tags::kAgentAccessChanged) {
+    // Anyone can request access. Invalidate the list without passing a
+    // reviewRequestId that would open a consent dialog.
+    agent_access_observers_.Notify();
   }
 }
 
 void SquishySyncService::OnWelcome(const base::DictValue& message) {
   std::optional<v1::Welcome> welcome = v1::ParseWelcome(message);
   if (!welcome) {
-    LOG(ERROR) << "Squishy sync: the daemon speaks another protocol version";
+    LOG(ERROR) << "Executor Browse sync: the daemon speaks another protocol version";
     if (socket_) {
       socket_.reset();
       OnSocketClosed("protocol mismatch");
@@ -1225,7 +1243,7 @@ void SquishySyncService::OnWelcome(const base::DictValue& message) {
   }
   if (welcome->node_id != node_id_) {
     if (!node_id_.empty()) {
-      LOG(WARNING) << "Squishy sync: a new daemon store; offering local "
+      LOG(WARNING) << "Executor Browse sync: a new daemon store; offering local "
                       "state again";
     }
     // Versions of another store mean nothing here. Local state stays and is
@@ -1255,7 +1273,7 @@ void SquishySyncService::OnWelcome(const base::DictValue& message) {
   bookmarks_caught_up_ = false;
   welcomed_ = true;
   backoff_ = kInitialBackoff;
-  LOG(WARNING) << "Squishy sync: welcomed by " << node_id_ << " ("
+  LOG(WARNING) << "Executor Browse sync: welcomed by " << node_id_ << " ("
                << welcome->vault_ids.size() << " vaults)";
   MetadataObservers().Notify(profile_, MetadataEvent::kCaughtUp,
                              base::DictValue());
@@ -1280,7 +1298,7 @@ void SquishySyncService::OnWelcome(const base::DictValue& message) {
 void SquishySyncService::OnSiteBundleUpdate(const base::DictValue& message) {
   std::optional<v1::SiteBundle> bundle = v1::ParseSiteBundle(message);
   if (!bundle) {
-    LOG(WARNING) << "Squishy sync: ignoring an invalid site bundle";
+    LOG(WARNING) << "Executor Browse sync: ignoring an invalid site bundle";
     return;
   }
   for (const std::string& context_id : ContextsOf(bundle->vault_id)) {
@@ -1623,7 +1641,7 @@ void SquishySyncService::OnSiteCookies(
           if (items.has_value()) {
             entry.local_storage = std::move(*items);
           } else {
-            LOG(WARNING) << "Squishy sync: localStorage of " << origin
+            LOG(WARNING) << "Executor Browse sync: localStorage of " << origin
                          << " unreadable: " << items.error();
           }
           if (const auto idb = site.native_idb.find(origin);
@@ -1701,7 +1719,7 @@ void SquishySyncService::OnSiteRead(SiteId id,
     return;
   }
   if (!bundle.preserve_session_cookies.empty() && !can_preserve_sessions_) {
-    LOG(WARNING) << "Squishy sync: update sq to preserve session cookies";
+    LOG(WARNING) << "Executor Browse sync: update sq to preserve session cookies";
     site.dirty = true;
     AnswerFlushes(site, id, /*flushed=*/false);
     ScheduleStateWrite();
@@ -1755,7 +1773,7 @@ void SquishySyncService::ApplyBundle(const SiteId& id,
   auto write_done = [](std::string origin, base::RepeatingClosure done,
                        base::expected<void, std::string> result) {
     if (!result.has_value()) {
-      LOG(WARNING) << "Squishy sync: localStorage of " << origin
+      LOG(WARNING) << "Executor Browse sync: localStorage of " << origin
                    << " not applied: " << result.error();
     }
     done.Run();
@@ -1835,7 +1853,7 @@ void SquishySyncService::ApplyBundle(const SiteId& id,
                   [](std::string name, base::RepeatingClosure done,
                      net::CookieAccessResult result) {
                     if (!result.status.IsInclude()) {
-                      LOG(WARNING) << "Squishy sync: the cookie store "
+                      LOG(WARNING) << "Executor Browse sync: the cookie store "
                                       "rejected "
                                    << name;
                     }
@@ -2059,7 +2077,7 @@ void SquishySyncService::OnItemsReply(const v1::ItemsReply& reply) {
   // A batch refused as invalid would be refused again: it is not retried.
   const bool settled = reply.ok || reply.code == "invalid_message";
   if (!reply.ok) {
-    LOG(WARNING) << "Squishy sync: the daemon refused " << batch.history.size()
+    LOG(WARNING) << "Executor Browse sync: the daemon refused " << batch.history.size()
                  << " visits and " << batch.bookmarks.size()
                  << " bookmarks: " << reply.code;
   }

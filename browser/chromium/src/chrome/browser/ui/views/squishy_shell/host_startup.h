@@ -16,7 +16,7 @@ namespace squishy_shell {
 // used by headless services (--headless or --server).
 base::FilePath HostInstallation(const base::CommandLine& command);
 
-// The profile a packaged browser opens: --user-data-dir, else
+// Host-managed profiles (on macOS, headless only): --user-data-dir, else
 // $SQUISHY_PROFILE, else the config's userDataDir for a new desktop
 // installation, else <installation>/profile. Under a Chromium UserDataDir
 // policy (Windows) only that directory; an empty path when the command asks
@@ -26,7 +26,7 @@ base::FilePath HostProfile(const base::CommandLine& command,
 
 // Called by ChromeMain (squishy-runtime.patch) in the browser process before
 // headless mode picks a temporary profile. For a packaged browser (one with
-// a bundled `sq` sidecar) it selects the persistent profile, maps the
+// a bundled `sq` sidecar) it selects any host-managed profile, maps the
 // service form (`run`, --server) onto Chromium's switches, and refuses the
 // sync switches the sidecar owns. Returns an exit code to stop startup, or
 // nullopt to continue. The sidecar itself starts later

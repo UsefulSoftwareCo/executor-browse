@@ -82,7 +82,7 @@ struct Settings: View {
             .accessibilityLabel("Pair a device")
         } footer: {
             if !engine.connected {
-                Text("Reconnecting to Squishy…")
+                Text("Reconnecting to Executor Browse…")
             } else if engine.hosting?.restoreRequired == true {
                 Text("Device connections are paused.")
             } else if engine.hosting?.enabled == true && !engine.syncing {
@@ -111,7 +111,7 @@ struct Settings: View {
                 Text(
                     engine.connected
                         ? "Sync diagnostics are unavailable on this daemon."
-                        : "Reconnecting to Squishy…"
+                        : "Reconnecting to Executor Browse…"
                 )
                 .font(.subheadline).foregroundStyle(.secondary)
             }
@@ -246,7 +246,7 @@ struct Settings: View {
                 engine.refreshDuoAvoidance()
             }
         } message: {
-            Text("Squishy will work out where to place website controls again on your next visit.")
+            Text("Executor Browse will work out where to place website controls again on your next visit.")
         }
     }
 }

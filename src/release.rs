@@ -1,12 +1,13 @@
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     env::consts::{ARCH, OS},
-    fs::{self, Permissions},
-    io::ErrorKind,
-    os::unix::fs::PermissionsExt,
+    fs,
+    io::Read,
     path::Path,
     process::Command,
 };
+#[cfg(unix)]
+use std::{fs::Permissions, os::unix::fs::PermissionsExt};
 use tempfile::{NamedTempFile, TempPath};
 
 const BASE: &str = "https://squishy.software/sq";
@@ -17,12 +18,12 @@ pub fn download() -> Result<Option<TempPath>> {
     let os = match OS {
         "macos" => "darwin",
         "linux" => "linux",
-        _ => bail!("Squishy updates require macOS or Linux"),
+        _ => bail!("Executor Browse updates require macOS or Linux"),
     };
     let arch = match ARCH {
         "aarch64" => "arm64",
         "x86_64" => "x64",
-        _ => bail!("Squishy updates require arm64 or x64"),
+        _ => bail!("Executor Browse updates require arm64 or x64"),
     };
     retrieve(env!("CARGO_PKG_VERSION"), &format!("sq-{os}-{arch}"), curl)
 }
@@ -54,6 +55,7 @@ fn retrieve(
     let expected = checksum(&manifest, asset)?;
     let binary = get(&format!("{stable}/{asset}"), BINARY_LIMIT)?;
     verify(&binary, expected).with_context(|| format!("Could not verify {asset}"))?;
+    #[cfg(unix)]
     binary
         .as_file()
         .set_permissions(Permissions::from_mode(0o700))?;
@@ -134,24 +136,19 @@ fn curl(url: &str, path: &Path, limit: u64) -> Result<()> {
 }
 
 fn verify(binary: &NamedTempFile, expected: &str) -> Result<()> {
-    for (tool, args) in [("sha256sum", &[][..]), ("shasum", &["-a", "256"][..])] {
-        let result = Command::new(tool)
-            .args(args)
-            .stdin(binary.reopen()?)
-            .output();
-        let result = match result {
-            Err(err) if err.kind() == ErrorKind::NotFound => continue,
-            result => result.with_context(|| format!("Could not run {tool}"))?,
-        };
-        ensure!(result.status.success(), "{tool} failed ({})", result.status);
-        let output = std::str::from_utf8(&result.stdout)?;
-        ensure!(
-            output.split_ascii_whitespace().next() == Some(expected),
-            "SHA-256 mismatch"
-        );
-        return Ok(());
+    use sha2::{Digest, Sha256};
+    let mut file = binary.reopen()?;
+    let mut hash = Sha256::new();
+    let mut chunk = [0; 64 * 1024];
+    loop {
+        let read = file.read(&mut chunk)?;
+        if read == 0 {
+            break;
+        }
+        hash.update(&chunk[..read]);
     }
-    bail!("Install sha256sum or shasum to verify the download")
+    ensure!(hex::encode(hash.finalize()) == expected, "SHA-256 mismatch");
+    Ok(())
 }
 
 #[cfg(test)]
@@ -224,6 +221,7 @@ mod tests {
 
     fn fixture(data: &[u8]) -> Result<Option<TempPath>> {
         retrieve("0.9.9", ASSET, |url, path, _| {
+            #[cfg(unix)]
             assert_eq!(path.metadata()?.permissions().mode() & 0o111, 0);
             match url {
                 "https://squishy.software/sq/stable.txt" => fs::write(path, "0.10.0\n")?,
@@ -243,6 +241,7 @@ mod tests {
         let binary = fixture(b"abc").unwrap().unwrap();
         let path = binary.to_path_buf();
         assert_eq!(fs::read(&path).unwrap(), b"abc");
+        #[cfg(unix)]
         assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o700);
         drop(binary);
         assert!(!path.exists());

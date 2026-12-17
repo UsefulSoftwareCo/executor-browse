@@ -1,4 +1,4 @@
-"""Build the Squishy website, privacy policy and /browser/ release directory."""
+"""Build the Executor Browse website, privacy policy and /browser/ release directory."""
 
 import argparse
 import hashlib
@@ -79,6 +79,8 @@ def stage_release(directory, site):
     for name, (target, label, download) in TARGETS.items():
         if name not in files:
             continue
+        if target == "windows-x64" and not native:
+            raise ValueError("Windows Setup requires the native catalog")
         src = files[name]
         if src.is_symlink() or not src.is_file() or not src.stat().st_size:
             raise ValueError(f"Expected a nonempty regular file: {src}")
@@ -91,7 +93,7 @@ def stage_release(directory, site):
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
         artifacts.append({"target": target, "url": url, "bytes": size, "sha256": digest})
         rows.append(
-            f'<li><a href="/browser/{url}">{label}</a><span>{size / 1_000_000:.1f} MB</span>'
+            f'<li><a href="https://squishy.software/browser/{url}">{label}</a><span>{size / 1_000_000:.1f} MB</span>'
             f'<details><summary>SHA-256</summary><code>{digest}</code></details></li>'
         )
     version = directory.name
@@ -107,7 +109,9 @@ def split_guide(name, marker):
 
 
 def install_guide(native, alpha):
-    sections = [read_template("SKILL.md")]
+    windows = "windows-x64" in native
+    intro = read_template("SKILL.md")
+    sections = [intro.replace("<!-- WINDOWS -->", read_template("windows.md").strip() if windows else "")]
     targets = native.keys() | alpha.keys()
     choices = []
     for channel, versions in [("Native", native), ("Alpha", alpha)]:
@@ -165,6 +169,7 @@ def build(source, output):
             catalogs[catalog_for(directory.name)].append(release)
             sections.append(section)
         for name, releases in catalogs.items():
+            # The signed catalog name is part of the updater protocol.
             manifest = {"name": "Squishy Browser", "releases": releases}
             (site / name).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
@@ -181,7 +186,7 @@ def build(source, output):
         body = "\n".join(sections) or '<p class="empty">No builds have been published yet.</p>'
         available = []
         for target, label in [("darwin-arm64", "Mac · Apple silicon"), ("linux-x64", "Linux x86-64"),
-                              ("hub-linux-x64", "Squishy Hub")]:
+                              ("windows-x64", "Windows 11 x64 beta"), ("hub-linux-x64", "Sync hub")]:
             if target in targets:
                 available.append(label if target in native else label + " (alpha)")
         status = " + ".join(available) if available else "First browser build coming soon"
@@ -191,19 +196,30 @@ def build(source, output):
         stage_extension(ROOT / "extension", site.parent)
         (site.parent / "privacy.html").write_text(page("privacy.html"), encoding="utf-8")
         downloads = []
-        platforms = {"darwin-arm64": "macOS", "linux-x64": "Linux"}
+        platforms = {"darwin-arm64": "macOS", "linux-x64": "Linux", "windows-x64": "Windows"}
         for target, label, filename in TARGETS.values():
             if target not in platforms or target not in targets:
                 continue
             version = native.get(target) or alpha[target]
             channel = "" if target in native else " (alpha)"
             description = label + channel
-            caption = "Download for Mac" if target == "darwin-arm64" else description
+            caption, detail = {
+                "darwin-arm64": ("Download for Mac", "Apple silicon · .dmg"),
+                "linux-x64": ("Download for Linux", "x86-64 · .tar.gz"),
+                "windows-x64": ("Download for Windows", "Windows 11 · x64 · Beta"),
+            }[target]
             title = f' title="{description}"' if caption != description else ""
-            downloads.append(
-                f'<a data-platform="{platforms[target]}" href="/browser/releases/{version}/{filename}"{title}>'
-                f'<svg aria-hidden="true" viewBox="0 0 24 24"><use href="#download"/></svg>{caption}</a>'
+            notice = ' aria-describedby="windows-beta-note"' if target == "windows-x64" else ""
+            link = (
+                f'<a data-platform="{platforms[target]}" href="https://squishy.software/browser/releases/{version}/{filename}"{title}{notice}>'
+                f'<svg aria-hidden="true" viewBox="0 0 24 24"><use href="#download"/></svg>'
+                f'<span>{caption}<small>{detail}{channel}</small></span></a>'
             )
+            if target == "windows-x64":
+                link = (f'<div class="windows-beta">{link}'
+                        f'<small id="windows-beta-note"><strong>{detail}</strong>'
+                        'This build is unsigned. Windows may display an unknown publisher warning.</small></div>')
+            downloads.append(link)
         script = "".join(read_template(name) for name in ("copy.js", "sky.js", "clouds.js", "browser-demo.js"))
         home = (page("home.html")
                 .replace("/* DEMO */", read_template("browser-demo.css"))

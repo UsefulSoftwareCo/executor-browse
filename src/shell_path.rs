@@ -128,7 +128,7 @@ fn update(path: &Path, line: &str, install: bool) -> Result<()> {
         }
         if original.contains(MARKER) {
             println!(
-                "Leaving the edited Squishy entry in {} untouched. Check PATH manually.",
+                "Leaving the edited Executor Browse entry in {} untouched. Check PATH manually.",
                 path.display()
             );
             return Ok(());

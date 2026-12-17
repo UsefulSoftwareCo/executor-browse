@@ -538,7 +538,7 @@ void SquishyShellHost::Dispatch(ShellWebContents* source,
           RequiredCapability(method, params);
       capability && !HasCapability(*capability)) {
     std::move(callback).Run(Error(base::StrCat(
-        {"Capability '", *capability, "' is not enabled in Malleable config"})));
+        {"Capability '", *capability, "' is not enabled in Executor Browse config"})));
     return;
   }
   handler->Run(params, std::move(callback));
@@ -619,7 +619,7 @@ void SquishyShellHost::TopUpChromePool() {
 }
 
 void SquishyShellHost::Emit(std::string_view tag, base::DictValue fields) {
-  VLOG(1) << "Squishy shell event " << tag;
+  VLOG(1) << "Executor Browse shell event " << tag;
   base::DictValue event;
   event.Set("_tag", tag);
   event.Merge(std::move(fields));
@@ -931,7 +931,7 @@ void SquishyShellHost::OnShellFailed(ShellWebContents* source,
   if (retry_timer_.IsRunning()) {
     return;
   }
-  LOG(WARNING) << "Squishy shell " << shell_url_.spec()
+  LOG(WARNING) << "Executor Browse shell " << shell_url_.spec()
                << " failed: " << reason;
   const base::TimeTicks now = base::TimeTicks::Now();
   std::erase_if(failures_, [now](base::TimeTicks failed) {
@@ -1015,7 +1015,7 @@ void SquishyShellHost::FallBack() {
   }
   if (ShellAssets::Get().bundled.empty() && source_ == ShellSource::kPrimary &&
       fallback_shell_url_.is_valid() && fallback_shell_url_ != shell_url_) {
-    LOG(ERROR) << "Squishy shell " << shell_url_.spec()
+    LOG(ERROR) << "Executor Browse shell " << shell_url_.spec()
                << " failed twice within " << kFailureWindow
                << ": switching to --" << switches::kSquishyShellFallback
                << " " << fallback_shell_url_.spec();
@@ -1023,7 +1023,7 @@ void SquishyShellHost::FallBack() {
     LoadShell(fallback_shell_url_);
     return;
   }
-  LOG(ERROR) << "Squishy shell " << shell_url_.spec()
+  LOG(ERROR) << "Executor Browse shell " << shell_url_.spec()
              << " failed twice within " << kFailureWindow
              << ": switching to stock Chromium UI (window.reloadShell or "
                 "Ctrl/Cmd+Alt+Shift+R tries "
@@ -1059,7 +1059,7 @@ void SquishyShellHost::ReloadShell() {
     return;
   }
   // After a fallback: the window's own shell again, from scratch.
-  LOG(WARNING) << "Squishy shell: loading " << primary_shell_url_.spec()
+  LOG(WARNING) << "Executor Browse shell: loading " << primary_shell_url_.spec()
                << " again";
   const bool was_stock = source_ == ShellSource::kStock;
   source_ = ShellSource::kPrimary;

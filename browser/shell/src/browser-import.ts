@@ -399,7 +399,7 @@ function selectionNotes(h: H, state: typeof State.cases.Selection.Type) {
     (cookies || tabs) &&
     h.p(
       cookies &&
-        "Squishy copies signed-in sessions from " +
+        "Executor Browse copies signed-in sessions from " +
           state.source.name +
           ". Your computer may ask to allow access.",
       cookies && tabs && " ",
@@ -458,7 +458,7 @@ function content(h: H, state: State) {
         actions: undefined,
       }),
       Unavailable: () => ({
-        body: h.p.attr("role", "alert").children("Squishy couldn’t list browser profiles."),
+        body: h.p.attr("role", "alert").children("Executor Browse couldn’t list browser profiles."),
         actions: [cancel(), retry()],
       }),
       Sources: ({ sources }) => ({
@@ -481,7 +481,7 @@ function content(h: H, state: State) {
           profile(h, source),
           h.p
             .attr("role", "alert")
-            .children("Squishy couldn’t read this profile. Close the other browser and try again."),
+            .children("Executor Browse couldn’t read this profile. Close the other browser and try again."),
         ],
         actions: [
           back(),
@@ -510,7 +510,7 @@ function content(h: H, state: State) {
           profile(h, source),
           progress(h, "Importing your selection…"),
           h.p(
-            "Keep this window open to see the results. If you quit, Squishy may finish saving items in the background.",
+            "Keep this window open to see the results. If you quit, Executor Browse may finish saving items in the background.",
           ),
         ],
         actions: undefined,

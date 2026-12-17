@@ -69,7 +69,7 @@ constexpr char kScriptTemplate[] = R"JS((() => {
           }
           const send = globalThis[SEND];
           if (typeof send !== "function") {
-            reject(new Error("The Squishy shell host is not connected"));
+            reject(new Error("The Executor Browse shell host is not connected"));
             return;
           }
           const id = nextId++;
@@ -118,7 +118,7 @@ std::string ShellBridge::BuildScript(const url::Origin& trusted_origin) {
 bool ShellBridge::Attach() {
   agent_host_ = content::DevToolsAgentHost::GetOrCreateFor(web_contents_);
   if (!agent_host_ || !agent_host_->AttachClient(this)) {
-    LOG(ERROR) << "Squishy shell: cannot attach the bridge session";
+    LOG(ERROR) << "Executor Browse shell: cannot attach the bridge session";
     agent_host_ = nullptr;
     return false;
   }
@@ -211,7 +211,7 @@ void ShellBridge::DispatchProtocolMessage(
     // A reply to one of our commands.
     const int id = dict.FindInt("id").value_or(-1);
     if (const base::DictValue* error = dict.FindDict("error")) {
-      LOG(WARNING) << "Squishy shell bridge: command " << id
+      LOG(WARNING) << "Executor Browse shell bridge: command " << id
                    << " failed: " << error->DebugString();
       return;
     }
@@ -264,7 +264,7 @@ void ShellBridge::OnContextCreated(const base::DictValue& params) {
   const std::string* frame_id = aux->FindString("frameId");
   const bool is_default = aux->FindBool("isDefault").value_or(false);
   content::RenderFrameHost* main_frame = web_contents_->GetPrimaryMainFrame();
-  VLOG(1) << "Squishy shell bridge: context " << *id << " " << *origin
+  VLOG(1) << "Executor Browse shell bridge: context " << *id << " " << *origin
           << " default=" << is_default;
   if (!is_default || !frame_id || !main_frame ||
       *frame_id != main_frame->GetDevToolsFrameToken().ToString() ||

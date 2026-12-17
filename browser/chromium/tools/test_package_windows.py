@@ -1,9 +1,12 @@
 # Copyright 2026 The Malleable Authors
 # Use of this source code is governed by the MIT license in the LICENSE file.
 
+import struct
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 from zipfile import ZipFile
 
 from package_windows import REQUIRED, package
@@ -15,8 +18,9 @@ class WindowsPackageTest(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
+        self.write(self.root / "Cargo.toml", b'[package]\nversion = "1.2.3"')
         self.build = self.root / "src/out/Win"
-        self.archive = self.root / "Squishy Browser.zip"
+        self.archive = self.root / "Executor Browse.zip"
         self.flags = self.build / "gen/tools/v8_context_snapshot/buildflags.h"
         self.write(
             self.flags, b"#define BUILDFLAG_INTERNAL_USE_V8_CONTEXT_SNAPSHOT() (1)\n"
@@ -24,10 +28,21 @@ class WindowsPackageTest(unittest.TestCase):
         self.write(self.build / "v8_context_snapshot.bin")
         self.write(self.root / "browser/chromium/chromium_version.txt", b"156.0.1.2\n")
         self.write(self.build / "156.0.1.2.manifest")
-        for name in REQUIRED:
+        self.icon = self.root / "browser/chromium/branding/chromium.ico"
+        frames = b"large-icon" + b"small-icon"
+        self.write(
+            self.icon,
+            struct.pack("<HHH", 0, 1, 2)
+            + struct.pack("<8xII", 10, 38)
+            + struct.pack("<8xII", 10, 48)
+            + frames,
+        )
+        for name in (*REQUIRED, "sq.exe"):
             content = b"fixture"
             if name.endswith((".dll", ".exe")):
                 content = b"MZ" + bytes(58) + b"\x40\0\0\0PE\0\0\x64\x86"
+            if name in ("chrome.exe", "chrome.dll"):
+                content += frames
             self.write(self.build / name, content)
         self.write(
             self.build / "args.gn",
@@ -42,6 +57,7 @@ class WindowsPackageTest(unittest.TestCase):
             "src/LICENSE",
             "browser/chromium/series",
             "browser/chromium/windows-start.txt",
+            "browser/chromium/software.squishy.sq.json",
             "browser/chromium/LICENSE",
             "release/browser/licenses/NOTICE",
             "release/browser/licenses/LICENSE.ungoogled-chromium",
@@ -78,16 +94,18 @@ class WindowsPackageTest(unittest.TestCase):
         self.write(self.shell / "device.json")
         self.write(self.shell / "assets/stale.js")
         self.write(self.shell / "assets/ui.js.map")
-        package(self.build, self.archive, self.root)
+        package(self.build, self.archive, self.root, sidecar=self.build / "sq.exe")
         with ZipFile(self.archive) as archive:
             names = set(archive.namelist())
             self.assertIsNone(archive.testzip())
         self.assertEqual(
             names,
             {
-                "Squishy Browser/" + name
+                "Executor Browse/" + name
                 for name in (
                     *REQUIRED,
+                    "sq.exe",
+                    "software.squishy.sq.json",
                     "156.0.1.2.manifest",
                     "v8_context_snapshot.bin",
                     "resources/shell/index.html",
@@ -118,7 +136,7 @@ class WindowsPackageTest(unittest.TestCase):
             + b'<link rel="modulepreload" crossorigin href="./assets/vendor-split.js">',
         )
         self.write(self.shell / "assets/previous.js")
-        resources = self.root / "Squishy Browser.app/Contents/Resources"
+        resources = self.root / "Executor Browse.app/Contents/Resources"
         stage(self.root, resources)
         staged = {
             path.relative_to(resources).as_posix(): path.read_bytes()
@@ -128,8 +146,8 @@ class WindowsPackageTest(unittest.TestCase):
         self.assertNotIn("shell/assets/previous.js", staged)
         self.assertEqual(staged["shell/assets/vendor-split.js"], vendor.read_bytes())
         self.assertIn("shell/assets/reload-worker-hash.js", staged)
-        package(self.build, self.archive, self.root)
-        prefix = "Squishy Browser/resources/"
+        package(self.build, self.archive, self.root, sidecar=self.build / "sq.exe")
+        prefix = "Executor Browse/resources/"
         with ZipFile(self.archive) as archive:
             self.assertEqual(
                 staged,
@@ -157,16 +175,126 @@ class WindowsPackageTest(unittest.TestCase):
             with self.subTest(html=html):
                 self.write(index, html)
                 with self.assertRaises(error):
-                    package(self.build, self.archive, self.root)
+                    package(self.build, self.archive, self.root, sidecar=self.build / "sq.exe")
                 with self.assertRaises(error):
                     stage(self.root, resources)
                 self.assertFalse(resources.exists())
                 self.assertFalse(self.archive.exists())
 
+    def test_requires_x64_sidecar_and_preserves_previous_zip_on_failure(self):
+        self.archive.write_bytes(b"previous")
+        image = self.build / "sq.exe"
+        valid = image.read_bytes()
+        image.unlink()
+        with self.assertRaises(FileNotFoundError):
+            package(self.build, self.archive, self.root, sidecar=self.build / "sq.exe")
+        image.write_bytes(valid.replace(b"PE\0\0\x64\x86", b"PE\0\0\x64\xaa"))
+        with self.assertRaisesRegex(ValueError, "x64"):
+            package(self.build, self.archive, self.root, sidecar=self.build / "sq.exe")
+        self.assertEqual(self.archive.read_bytes(), b"previous")
+        invalid = self.root / "sidecar"
+        self.write(invalid, b"not a PE image")
+        with self.assertRaisesRegex(ValueError, "x64"):
+            package(self.build, self.archive, self.root, sidecar=invalid)
+        release = self.root / "release/sq.exe"
+        self.write(release, valid)
+        package(self.build, self.archive, self.root, sidecar=release)
+        with ZipFile(self.archive) as archive:
+            self.assertEqual(archive.read("Executor Browse/sq.exe"), valid)
+
+    def test_rejects_missing_or_malformed_signing_identity(self):
+        for certificate in ("", " ", "0" * 39, "x" * 40):
+            with self.subTest(certificate=certificate):
+                with self.assertRaisesRegex(ValueError, "thumbprint"):
+                    package(
+                        self.build, self.archive, self.root,
+                        sidecar=self.build / "sq.exe", certificate=certificate,
+                    )
+                self.assertFalse(self.archive.exists())
+
+    def test_signing_failure_keeps_previous_artifacts_and_inputs(self):
+        installer = self.root / "Setup.exe"
+        self.write(self.archive, b"old zip")
+        self.write(installer, b"old setup")
+        source = self.build / "chrome.dll"
+        original = source.read_bytes()
+
+        def sign_then_fail(command, **options):
+            self.assertEqual(command[:2], ["signtool.exe", "sign"])
+            self.assertIn("/tr", command)
+            self.assertTrue(options["check"])
+            self.assertNotEqual(command[-1], source)
+            command[-1].write_bytes(b"partially signed")
+            raise subprocess.CalledProcessError(1, command)
+
+        with patch("package_windows.subprocess.run", side_effect=sign_then_fail):
+            with self.assertRaises(subprocess.CalledProcessError):
+                package(
+                    self.build, self.archive, self.root, sidecar=self.build / "sq.exe",
+                    installer=installer, certificate="0" * 40,
+                )
+        self.assertEqual(source.read_bytes(), original)
+        self.assertEqual(self.archive.read_bytes(), b"old zip")
+        self.assertEqual(installer.read_bytes(), b"old setup")
+
+    def test_setup_failure_does_not_publish_the_new_zip(self):
+        installer = self.root / "Setup.exe"
+        self.write(self.archive, b"old zip")
+        failure = subprocess.CalledProcessError(1, "makensis")
+        with patch("package_windows.subprocess.run", side_effect=failure) as run:
+            with self.assertRaises(subprocess.CalledProcessError):
+                package(
+                    self.build, self.archive, self.root,
+                    sidecar=self.build / "sq.exe", installer=installer,
+                )
+            self.assertIn("-DVERSION=1.2.3", run.call_args.args[0])
+            self.assertTrue(run.call_args.kwargs["check"])
+        self.assertEqual(self.archive.read_bytes(), b"old zip")
+        self.assertFalse(installer.exists())
+
+    def test_setup_can_advance_independently_of_the_shipped_sidecar(self):
+        installer = self.root / "Setup.exe"
+        sidecar = self.build / "sq.exe"
+
+        def build_setup(command, **options):
+            self.assertIn("-DVERSION=1.2.4", command)
+            output = next(arg[9:] for arg in command if str(arg).startswith("-DOUTPUT="))
+            Path(output).write_bytes(b"setup")
+
+        with patch("package_windows.subprocess.run", side_effect=build_setup):
+            package(
+                self.build, self.archive, self.root, sidecar=sidecar,
+                installer=installer, installer_version="1.2.4",
+            )
+        self.assertEqual(installer.read_bytes(), b"setup")
+        with ZipFile(self.archive) as archive:
+            self.assertEqual(archive.read("Executor Browse/sq.exe"), sidecar.read_bytes())
+        with self.assertRaisesRegex(ValueError, "requires an installer"):
+            package(self.build, self.archive, self.root, sidecar=sidecar, installer_version="1.2.4")
+        with self.assertRaisesRegex(ValueError, "X.Y.Z"):
+            package(
+                self.build, self.archive, self.root, sidecar=sidecar,
+                installer=installer, installer_version="1.2.4-beta",
+            )
+
+    def test_stale_embedded_icons_block_packaging(self):
+        for name in ("chrome.exe", "chrome.dll"):
+            with self.subTest(name=name):
+                image = self.build / name
+                original = image.read_bytes()
+                image.write_bytes(original.replace(b"small-icon", b"old-icon"))
+                with self.assertRaisesRegex(ValueError, f"Stale product icon in {name}"):
+                    package(self.build, self.archive, self.root, sidecar=self.build / "sq.exe")
+                self.assertFalse(self.archive.exists())
+                image.write_bytes(original)
+        self.write(self.icon, self.icon.read_bytes()[:-1])
+        with self.assertRaisesRegex(ValueError, "Invalid Chromium icon frame"):
+            package(self.build, self.archive, self.root, sidecar=self.build / "sq.exe")
+
     def test_requires_versioned_assembly_manifest(self):
         (self.build / "156.0.1.2.manifest").rename(self.build / "155.0.1.2.manifest")
         with self.assertRaises(FileNotFoundError):
-            package(self.build, self.archive, self.root)
+            package(self.build, self.archive, self.root, sidecar=self.build / "sq.exe")
         self.assertFalse(self.archive.exists())
 
     def test_cross_build_selects_only_the_compiled_snapshot(self):
@@ -174,31 +302,31 @@ class WindowsPackageTest(unittest.TestCase):
             self.flags, b"#define BUILDFLAG_INTERNAL_USE_V8_CONTEXT_SNAPSHOT() (0)\n"
         )
         with self.assertRaises(FileNotFoundError):
-            package(self.build, self.archive, self.root)
+            package(self.build, self.archive, self.root, sidecar=self.build / "sq.exe")
         self.write(self.build / "snapshot_blob.bin")
-        package(self.build, self.archive, self.root)
+        package(self.build, self.archive, self.root, sidecar=self.build / "sq.exe")
         with ZipFile(self.archive) as archive:
-            self.assertIn("Squishy Browser/snapshot_blob.bin", archive.namelist())
+            self.assertIn("Executor Browse/snapshot_blob.bin", archive.namelist())
             self.assertNotIn(
-                "Squishy Browser/v8_context_snapshot.bin", archive.namelist()
+                "Executor Browse/v8_context_snapshot.bin", archive.namelist()
             )
 
     def test_rejects_wrong_cpu_and_incomplete_bundle(self):
         image = self.build / "chrome.exe"
         valid = image.read_bytes()
-        image.write_bytes(valid[:-2] + b"\x64\xaa")
+        image.write_bytes(valid.replace(b"PE\0\0\x64\x86", b"PE\0\0\x64\xaa"))
         with self.assertRaisesRegex(ValueError, "x64"):
-            package(self.build, self.archive, self.root)
+            package(self.build, self.archive, self.root, sidecar=self.build / "sq.exe")
         image.write_bytes(valid)
         (self.shell / "licenses.md").unlink()
         with self.assertRaises(FileNotFoundError):
-            package(self.build, self.archive, self.root)
+            package(self.build, self.archive, self.root, sidecar=self.build / "sq.exe")
         self.assertFalse(self.archive.exists())
 
     def test_rejects_linked_assets(self):
         (self.root / "browser/shell/dist/linked").symlink_to(self.root / "src/LICENSE")
         with self.assertRaisesRegex(ValueError, "link"):
-            package(self.build, self.archive, self.root)
+            package(self.build, self.archive, self.root, sidecar=self.build / "sq.exe")
 
     def test_requires_all_referenced_assets(self):
         resources = self.root / "stage"
@@ -213,7 +341,7 @@ class WindowsPackageTest(unittest.TestCase):
                 data = path.read_bytes()
                 path.unlink()
                 with self.assertRaises(FileNotFoundError):
-                    package(self.build, self.archive, self.root)
+                    package(self.build, self.archive, self.root, sidecar=self.build / "sq.exe")
                 with self.assertRaises(FileNotFoundError):
                     stage(self.root, resources)
                 self.assertFalse(resources.exists())
@@ -234,7 +362,7 @@ class WindowsPackageTest(unittest.TestCase):
             with self.subTest(html=html):
                 self.write(index, html)
                 with self.assertRaises(ValueError):
-                    package(self.build, self.archive, self.root)
+                    package(self.build, self.archive, self.root, sidecar=self.build / "sq.exe")
                 self.assertFalse(self.archive.exists())
 
 

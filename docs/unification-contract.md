@@ -1,4 +1,4 @@
-# Squishy Unification Contract (v1)
+# Executor Browse Unification Contract (v1)
 
 The local protocol connects the Rust companion, Chromium client and Chrome extension. This document describes the v1 design. See the [development guide](development.md) for the current implementation.
 
@@ -8,8 +8,8 @@ The local protocol connects the Rust companion, Chromium client and Chrome exten
 
 - **Rust `sq` daemon (`squishy`):** Owns encrypted storage, multi-identity vaults, per-site bundle versioning & conflict stashing, item-level bookmarks/history sync, `iroh` P2P transport & selective peer pairing, daemon-side cooperative flush/handoff leases, headless/headed Chromium runner, and unified CLI + MCP (stdio + HTTP).
 - **Client A — Chrome Extension (`squishy/extension`):** Speaks the authenticated local protocol (`/v1/client/ws` + `/v1/*`) to local `sq`. Maps `1 Chrome profile -> 1 vault_id`.
-- **Client B — Squishy Browser Native Client (`browser/chromium/.../malleable_sync` + `SquishyHostController`):** Keeps native Chromium hooks (StoragePartitions/Spaces, native cookies/localStorage/IndexedDB, bidirectional bookmarks/history, 52 Executor silent-agent patches). Spawns/supervises the bundled Rust `sq` sidecar, points `malleable_sync` at `/v1/client/ws`, proxies `browser/shell` `hosting.*` / `agentAccess.*` RPCs to `sq`, and deletes the old embedded Effect-TS hub (`apps/browser` host worker) + LAN/TLS host plumbing (`host_peers`, `peer_tls`, `worker_transport`, `host_database`).
-- **Client C — Squishy for iPhone** embeds the Rust daemon as a static library. Each vault instance gets a persistent WebKit store. See [the iPhone client](../browser/ios/README.md) for its supported collections.
+- **Client B — Executor Browse Native Client (`browser/chromium/.../malleable_sync` + `SquishyHostController`):** Keeps native Chromium hooks (StoragePartitions/Spaces, native cookies/localStorage/IndexedDB, bidirectional bookmarks/history, 52 Executor silent-agent patches). Spawns/supervises the bundled Rust `sq` sidecar, points `malleable_sync` at `/v1/client/ws`, proxies `browser/shell` `hosting.*` / `agentAccess.*` RPCs to `sq`, and deletes the old embedded Effect-TS hub (`apps/browser` host worker) + LAN/TLS host plumbing (`host_peers`, `peer_tls`, `worker_transport`, `host_database`).
+- **Client C — Executor Browse for iPhone** embeds the Rust daemon as a static library. Each vault instance gets a persistent WebKit store. See [the iPhone client](../browser/ios/README.md) for its supported collections.
 
 ## 2. Multi-Tenant Identity & Isolation Model
 
@@ -25,8 +25,8 @@ The local protocol connects the Rust companion, Chromium client and Chrome exten
   - Unselected vaults never leave the originating device.
 - **Browser mappings:**
   - **Chrome / Arc / Helium:** `1 Chrome profile -> 1 vault_id` (explicit user choice on opt-in).
-  - **Squishy Browser:** Rebindable `contextId (StoragePartition) -> vault_id` mapping table (`context_bindings`), plus versioned `Space -> contextId` metadata (`space_metadata`) synced per profile/vault so Spaces and contexts never drift.
-  - **Squishy Headless:** Isolated profile per vault (`<data_dir>/profiles/<vault_id>`).
+  - **Executor Browse:** Rebindable `contextId (StoragePartition) -> vault_id` mapping table (`context_bindings`), plus versioned `Space -> contextId` metadata (`space_metadata`) synced per profile/vault so Spaces and contexts never drift.
+  - **Headless Chromium:** Isolated profile per vault (`<data_dir>/profiles/<vault_id>`).
 
 ## 3. Sync Semantics & Conflict Rules
 
@@ -45,7 +45,7 @@ The local protocol connects the Rust companion, Chromium client and Chrome exten
 
 ### B. Bidirectional Bookmarks & History
 - Scoped per `vault_id`.
-- Item-level HLC + tombstones (`bookmarks_items`, `history_items`, `item_tombstones`) so additions, edits, visits, and deletions merge cleanly offline across Chrome, Squishy Browser, and headless without resurrecting deleted entries.
+- Item-level HLC + tombstones (`bookmarks_items`, `history_items`, `item_tombstones`) so additions, edits, visits, and deletions merge cleanly offline across Chrome, Executor Browse, and headless without resurrecting deleted entries.
 - Clients MUST apply echo guards so remote writes are not re-emitted as local mutations.
 
 ## 4. Unified Authenticated Local Protocol (`/v1/...`)
@@ -53,7 +53,7 @@ The local protocol connects the Rust companion, Chromium client and Chrome exten
 - **Transport:** Loopback only (`127.0.0.1` / `::1`, default port `7543`, configurable via `--port` / `SQ_PORT`).
 - **Authentication:** Bearer token required on all `/v1/*` and `/mcp` endpoints (`Authorization: Bearer <token>` or `?token=<token>` on WebSocket upgrade).
   - Standalone `sq serve` generates `<data_dir>/local.token` (`0600`).
-  - Sidecar mode (`sq serve --sidecar --control-token-file <path>` or `SQ_CONTROL_TOKEN`) uses the token supplied by Squishy Browser.
+  - Sidecar mode (`sq serve --sidecar --control-token-file <path>` or `SQ_CONTROL_TOKEN`) uses the token supplied by Executor Browse.
   - Extension local pairing: `GET /v1/health` (unauthenticated, returns only `{ ok: true, protocolVersion: 1, authRequired: true }` — zero user data) + user-initiated token copy/paste or native-messaging/file handoff in extension setup.
 
 ### Client WebSocket: `GET /v1/client/ws`
@@ -128,6 +128,8 @@ Must match `browser/shell-protocol/src/protocol.ts` shapes so `browser/shell` ke
 - `GET / POST / PATCH / DELETE /v1/vaults` (create/list/rename/bind/delete vaults + `context_bindings`)
 - `GET /v1/conflicts`, `POST /v1/conflicts/:id/restore`, `POST /v1/conflicts/:id/dismiss`
 
+Enable sync on the inviting device before requesting a code. Only call `hosting/connect` after the user chooses to join and sync with the other device. A successful join turns on sync persistently. A rejected or invalid ticket leaves the sync setting unchanged.
+
 Omitting `vaultIds` when pairing shares all current Identities. An empty list is invalid. A fresh pairing replaces both peers’ prior grants. Connected peers exchange updates and commands only for the Identities both still share. While disconnected, the local grant list remains visible.
 
 Restore and dismiss accept an optional `vaultId` in the query string or JSON body. It must match the conflict’s Identity. Conflicting selectors fail with HTTP 400. A second decision on the same conflict fails with HTTP 409.
@@ -154,9 +156,9 @@ Rebinding a context requires access to its current and new Identities. Each MCP 
 12. `browser_origins` — `{ vault?, query? }`
 13. `browser_conflicts` — `{ vault?, action?: "list"|"restore"|"dismiss", conflictId? }`
 
-Target `"auto"` routing order: attached live `native` Squishy Browser → attached `extension` (if `tab-commands` supported) → vault's headless Chromium (`<data_dir>/profiles/<vault_id>`).
+Target `"auto"` routing order: attached live `native` Executor Browse → attached `extension` (if `tab-commands` supported) → vault's headless Chromium (`<data_dir>/profiles/<vault_id>`).
 
-When a paired device targets a packaged Squishy Browser, tab commands require its native client for the requested Identity. While it reconnects, the caller receives an unavailable error and can retry. Standalone companions keep automatic routing. `browser_fetch` can use the synced cookie jar without opening a tab.
+When a paired device targets the packaged Executor Browse app, tab commands require its native client for the requested Identity. While it reconnects, the caller receives an unavailable error and can retry. Standalone companions keep automatic routing. `browser_fetch` can use the synced cookie jar without opening a tab.
 
 Paired commands return `target: "peer"` and `deviceId`. The `peerTarget` field identifies the route chosen by that device (`native`, `extension` or `headless`). Closing Chrome or pausing the extension can leave a standalone companion connected with only its headless browser available. Tab IDs belong to the browser that issued them. List tabs again when the route changes, or reconnect the original browser to use its tabs.
 

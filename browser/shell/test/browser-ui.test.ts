@@ -888,15 +888,27 @@ it.effect(
       ).pipe(Layer.provideMerge(TestHost.layer()));
 
       yield* Effect.gen(function* () {
-        const { base, overlay, toolbar, pageClick } = yield* mount;
+        const { base, overlay, toolbar, pageClick, click } = yield* mount;
         const badge = label("Review agent access");
         expect(base.all(badge)).toHaveLength(0);
+        yield* toolbar("More");
+        yield* click(text("Executor Browse Settings"));
+        yield* pageClick(label("Advanced"));
+        yield* toolbar("More");
+        yield* click(text("Executor Browse Settings"));
+        expect(base.all(byClass("settings-index"))).toHaveLength(1);
+        yield* pageClick(label("Sync"));
+        yield* pageClick(text("Enter pairing code"));
         access = { clients: [], pending: [{ requestId: "one", clientName: "Editor", requestedAt: 1 }] };
         const changed = () => bridge.emit(Shell.Event.cases.AgentAccessChanged.make({}));
         changed();
         yield* TestHost.settle;
         expect(Locator.textOf(base.get(badge))).toBe("1");
+        expect(base.all(label("Pairing code"))).toHaveLength(1);
+        expect(base.get(badge).attrs?.["aria-haspopup"]).toBeUndefined();
         yield* toolbar("Review agent access");
+        expect(base.all(label("Pairing code"))).toHaveLength(0);
+        expect(base.model()?.tabs?.filter(tab => tab.url === "about:blank#squishy-settings")).toHaveLength(1);
         expect(overlay.text()).not.toContain("Editor");
         expect(base.all(byClass("settings-page"))).toHaveLength(1);
         expect(base.text()).toContain("Editor");
@@ -904,6 +916,7 @@ it.effect(
         yield* pageClick(text("Review request"));
         expect(base.get(text("Approve")).attrs?.disabled).toBeUndefined();
         yield* pageClick(text("Approve"));
+        yield* pageClick(label("Agents"));
         yield* pageClick(text("Manage"));
         expect(base.text()).toContain("Interactive");
         expect(base.text()).toContain("Last used");
@@ -1006,17 +1019,18 @@ it.effect("Agent Access copies CLI help without issuing a token", () =>
     yield* Effect.gen(function* () {
       const { base, toolbar, click, pageClick } = yield* mount;
       yield* toolbar("More");
-      yield* click(text("Squishy Settings"));
+      yield* click(text("Executor Browse Settings"));
+      yield* pageClick(label("Agents"));
 
       yield* pageClick(text("Set up sq"));
 
-      for (const word of ["Command line (sq)", "sq tools", "sq skill", "SQ_TOKEN", "sq tabs"]) {
+      for (const word of ["Command line (sq)", '["mcp","--port","7520"]', "secret manager", "SQ_TOKEN", "stdio"]) {
         expect(base.text()).toContain(word);
       }
 
       expect(base.text()).not.toContain("SQ_MCP_URL");
-      yield* pageClick(label("Copy CLI command"));
-      expect(writeText).toHaveBeenCalledExactlyOnceWith("sq tools");
+      yield* pageClick(label("Copy MCP arguments"));
+      expect(writeText).toHaveBeenCalledExactlyOnceWith('["mcp","--port","7520"]');
       expect(params("agentAccess.createHeadlessToken")).toEqual([]);
     }).pipe(Effect.provide(layer));
   }),
@@ -1040,7 +1054,8 @@ it.effect(
         const { base, overlay, toolbar, click, pageClick } = yield* mount;
         const initial = [...workspace.saves];
         yield* toolbar("More");
-        yield* click(text("Squishy Settings"));
+        yield* click(text("Executor Browse Settings"));
+        yield* pageClick(label("Agents"));
         expect(base.all(text("View steps"))).toHaveLength(0);
         expect(base.text()).toContain("http://127.0.0.1:7520/mcp");
 
@@ -1053,17 +1068,18 @@ it.effect(
         yield* shortcut("tab1");
         expect(base.all(byClass("settings-page"))).toHaveLength(0);
         yield* toolbar("More");
-        yield* click(text("Squishy Settings"));
+        yield* click(text("Executor Browse Settings"));
         expect(base.all(byClass("settings-page"))).toHaveLength(1);
         expect(params("tabs.create")).toEqual(created);
         expect(
           Option.getOrUndefined(Array.findFirst(base.model()?.tabs ?? [], (tab) => tab.active))?.id,
         ).toBe(settings?.id);
+        yield* pageClick(label("Agents"));
         yield* pageClick(text("Manage"));
         Locator.fire(base.get(label("Agent or script name")), "input", { value: "  Backup  " });
         yield* TestHost.settle;
         yield* pageClick(text("Create token"));
-        expect(params("agentAccess.createHeadlessToken")).toEqual([{ name: "Backup" }]);
+        expect(params("agentAccess.createHeadlessToken")).toEqual([{ name: "Backup", vaultIds: ["personal"] }]);
         expect(base.text()).toContain("won’t be shown again");
         const token = Locator.textOf(base.get(Locator.and(Locator.tag("code"), Locator.text("preview-"))));
         expect(token).toMatch(/^preview-/);
@@ -1073,9 +1089,10 @@ it.effect(
         yield* pageClick(label("Close Settings"));
         expect(base.text()).not.toContain(token);
         yield* shortcut("spotlight");
-        Locator.fire(overlay.get(label("Spotlight search")), "input", { value: "squishy" });
+        Locator.fire(overlay.get(label("Spotlight search")), "input", { value: "executor browse" });
         yield* TestHost.settle;
         yield* click(Locator.attr("id", "spotlight-option-0"));
+        yield* pageClick(label("Agents"));
         yield* pageClick(text("Manage"));
         expect(base.text()).toContain("Backup");
         expect(base.text()).not.toContain(token);
@@ -1103,9 +1120,9 @@ it.effect(
       yield* Effect.gen(function* () {
         const { base, toolbar, click, pageClick } = yield* mount;
         yield* toolbar("More");
-        yield* click(text("Squishy Settings"));
+        yield* click(text("Executor Browse Settings"));
 
-        yield* pageClick(text("Set up sq"));
+        yield* pageClick(label("Sync"));
 
         const toggle = () =>
           Locator.fire(base.get(label("Sync on this device")), "click", { pointerType: "mouse" });
@@ -1135,8 +1152,6 @@ it.effect(
         yield* TestHost.settle;
 
         for (const word of [
-          "http://127.0.0.1:8101/mcp",
-          "SQ_MCP_URL",
           "node-host",
           "laptop",
           "runner",
@@ -1150,6 +1165,13 @@ it.effect(
           expect(base.text()).toContain(word);
         }
 
+        yield* pageClick(text("All settings"));
+        yield* pageClick(label("Agents"));
+        yield* pageClick(text("Set up sq"));
+        expect(base.text()).toContain("http://127.0.0.1:8101/mcp");
+        expect(base.text()).toContain('["mcp","--port","8101"]');
+        yield* pageClick(text("All settings"));
+        yield* pageClick(label("Sync"));
         yield* pageClick(text("Create pairing code"));
         expect(params("hosting.pair")).toEqual([{}]);
         expect(base.text()).toContain("Expires in five minutes");
@@ -1176,7 +1198,7 @@ it.effect(
         yield* pageClick(text("Pause until restart"));
         expect(params("hosting.stop")).toEqual([{}]);
         expect(base.text()).toContain("Paused");
-        expect(base.text()).toContain("Sync will resume when you restart Squishy.");
+        expect(base.text()).toContain("Sync will resume when you restart Executor Browse.");
         expect(base.all(label("Pairing code"))).toHaveLength(0);
         expect(base.text()).toContain("Local MCP remains available.");
         expect(base.text()).not.toContain("Stop Hosting");
@@ -1186,16 +1208,20 @@ it.effect(
         toggle();
         yield* TestHost.settle;
         expect(params("hosting.setEnabled")).toEqual([{ enabled: true }, { enabled: false }]);
+        yield* pageClick(text("All settings"));
+        yield* pageClick(label("Advanced"));
         expect(base.text()).toContain("Dev Preview");
         Locator.fire(base.get(label("Built UI directory")), "input", { value: "/home/test/dist" });
         yield* TestHost.settle;
         yield* pageClick(text("Apply"));
         expect(params("shell.setUiOverride")).toEqual([{ dir: "/home/test/dist" }]);
         expect(base.text()).toContain("Custom Local Build");
+        expect(base.text()).not.toContain("squishy-shell://");
         expect(base.text()).toContain("/home/test/dist");
         yield* pageClick(text("Recover Stock UI"));
         expect(params("shell.resetToStockUi")).toEqual([{}]);
         expect(base.text()).toContain("Stock Signed UI");
+        expect(base.text()).not.toContain("squishy-shell://");
       }).pipe(Effect.provide(layer));
     }),
 );
@@ -1205,9 +1231,10 @@ it.effect("preview settings can assign the sidebar’s Default Space to an ident
     const { layer, params } = yield* fixture;
 
     yield* Effect.gen(function* () {
-      const { base, toolbar, click } = yield* mount;
+      const { base, toolbar, click, pageClick } = yield* mount;
       yield* toolbar("More");
-      yield* click(text("Squishy Settings"));
+      yield* click(text("Executor Browse Settings"));
+      yield* pageClick(label("Identities"));
       Locator.fire(base.get(label("Add Space to Personal")), "change", { value: "default" });
       yield* TestHost.settle;
       expect(params("vaults.bindContext")).toEqual([{ vaultId: "personal", contextId: "default" }]);
@@ -1223,9 +1250,15 @@ it.effect("remote sync distinguishes local, paired and reconnecting and never ho
     yield* Effect.gen(function* () {
       const { base, toolbar, click, pageClick } = yield* mount;
       yield* toolbar("More");
-      yield* click(text("Squishy Settings"));
+      yield* click(text("Executor Browse Settings"));
+      yield* pageClick(label("Sync"));
       expect(base.all(text("Off"))).toHaveLength(1);
 
+      expect(base.text()).toContain("How do sign-ins sync?");
+      expect(base.text()).toContain("no central copy");
+      expect(base.text()).toContain("server administrator");
+      expect(base.text()).toContain("Revoke agent access separately");
+      expect(params("hosting.setEnabled")).toEqual([]);
       yield* pageClick(text("Enter pairing code"));
       expect(base.text()).toContain("sq serve --no-browser");
       expect(base.text()).toContain("sq pair");
@@ -1275,7 +1308,8 @@ it.effect("a saved host replaces the pairing error while the remote worker start
     yield* Effect.gen(function* () {
       const { base, toolbar, click, pageClick } = yield* mount;
       yield* toolbar("More");
-      yield* click(text("Squishy Settings"));
+      yield* click(text("Executor Browse Settings"));
+      yield* pageClick(label("Sync"));
 
       yield* pageClick(text("Enter pairing code"));
       const host = "node-office";

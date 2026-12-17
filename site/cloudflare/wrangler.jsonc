@@ -5,7 +5,9 @@
   "compatibility_date": "2026-12-01",
   "workers_dev": true,
   "preview_urls": false,
+  "services": [{ "binding": "MARKETING", "service": "executor-next-marketing-v2" }],
   "routes": [
+    { "pattern": "executor.sh/browse*", "zone_name": "executor.sh" },
     { "pattern": "squishy.software/*", "zone_name": "squishy.software" },
     { "pattern": "browser.squishy.software/*", "zone_name": "squishy.software" },
     { "pattern": "git.squishy.software/*", "zone_name": "squishy.software" },

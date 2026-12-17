@@ -101,7 +101,7 @@ squishy_shell::SquishyShellHost* FrontHost() {
 
 namespace {
 
-// The app menu reads Squishy Browser: its title and the product name in its
+// The app menu reads Executor Browse: its title and the product name in its
 // items (About, Hide, Quit, ...).
 void BrandAppMenu(NSMenu* main_menu) {
   NSMenuItem* app_item =
@@ -112,15 +112,15 @@ void BrandAppMenu(NSMenu* main_menu) {
   }
   NSString* product = base::apple::ObjCCast<NSString>([NSBundle.mainBundle
       objectForInfoDictionaryKey:@"CFBundleName"]);
-  app_item.title = @"Squishy Browser";
-  app_menu.title = @"Squishy Browser";
-  if (product.length == 0 || [product isEqualToString:@"Squishy Browser"]) {
+  app_item.title = @"Executor Browse";
+  app_menu.title = @"Executor Browse";
+  if (product.length == 0 || [product isEqualToString:@"Executor Browse"]) {
     return;
   }
   for (NSMenuItem* item in app_menu.itemArray) {
     if ([item.title containsString:product]) {
       item.title = [item.title stringByReplacingOccurrencesOfString:product
-                                                         withString:@"Squishy Browser"];
+                                                         withString:@"Executor Browse"];
     }
   }
 }
@@ -136,14 +136,14 @@ void InstallSquishyShellMenu() {
   if (!main_menu) {
     return;
   }
-  // Once: the shell's own menu is the one titled Squishy after the app menu.
+  // Once: the shell's own menu is the one titled Shell after the app menu.
   for (NSInteger i = 1; i < main_menu.numberOfItems; ++i) {
-    if ([[main_menu itemAtIndex:i].title isEqualToString:@"Squishy"]) {
+    if ([[main_menu itemAtIndex:i].title isEqualToString:@"Shell"]) {
       return;
     }
   }
   BrandAppMenu(main_menu);
-  NSMenu* menu = [[NSMenu alloc] initWithTitle:@"Squishy"];
+  NSMenu* menu = [[NSMenu alloc] initWithTitle:@"Shell"];
   NSMenuItem* reload = [[NSMenuItem alloc] initWithTitle:@"Reload Shell"
                                                   action:@selector(reloadShell:)
                                            keyEquivalent:@"r"];
@@ -175,7 +175,7 @@ void InstallSquishyShellMenu() {
   os_mode.target = target;
   [menu addItem:os_mode];
 
-  NSMenuItem* item = [[NSMenuItem alloc] initWithTitle:@"Squishy"
+  NSMenuItem* item = [[NSMenuItem alloc] initWithTitle:@"Shell"
                                                 action:nil
                                          keyEquivalent:@""];
   item.submenu = menu;

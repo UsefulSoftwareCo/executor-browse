@@ -2579,10 +2579,14 @@ async fn mcp_http_and_stdio_enforce_vault_scoped_tokens() -> Result<()> {
         assert!(headers.contains_key("mcp-session-id"));
         assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
         assert_eq!(init["result"]["serverInfo"]["name"], "squishy");
+        assert!(init["result"]["instructions"].as_str().unwrap().starts_with("Executor Browse "));
         let (status, _, _) = mcp_call(&api, &agent, json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).await?;
         assert_eq!(status, StatusCode::ACCEPTED);
         let (_, _, list) = mcp_call(&api, &agent, json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).await?;
-        let names: Vec<&str> = list["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+        let tools = list["result"]["tools"].as_array().unwrap();
+        let open = tools.iter().find(|tool| tool["name"] == "browser_open_tab").unwrap();
+        assert!(open["inputSchema"]["properties"]["target"]["description"].as_str().unwrap().contains("Executor Browse"));
+        let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
         assert_eq!(
             names,
             vec!["browser_status", "browser_contexts", "browser_devices", "browser_open_tab", "browser_list_tabs",

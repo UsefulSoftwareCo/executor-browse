@@ -30,7 +30,7 @@ function toolbarHealth(state) {
     paused: ["Ⅱ", "#60606D", "Sync paused"],
     connecting: ["…", "#696177", "Connecting…"],
     reconnecting: ["…", "#696177", "Reconnecting…"],
-    offline: ["×", "#C03647", "Can’t reach Squishy on this computer"],
+    offline: ["×", "#C03647", "Can’t reach the companion on this computer"],
     error: ["!", "#C03647", "Sync issue · Open Settings → Advanced"],
     warning: ["!", "#A85B00", "Some site data needs attention"],
     waiting: ["×", "#C03647", "No other device online · Open Devices for help"],
@@ -49,5 +49,5 @@ function toolbarHealth(state) {
       color = "#7054BA";
     }
   }
-  return { text, color, title: "Squishy · " + detail };
+  return { text, color, title: "Executor Browse · " + detail };
 }

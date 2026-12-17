@@ -67,7 +67,7 @@ it("search names internal pages consistently before and after closing them", () 
 
   for (const [id, label] of [
     ["0", "New Tab"],
-    ["1", "Squishy Settings"],
+    ["1", "Executor Browse Settings"],
   ]) {
     const results = tabSearch(label, tabs, closed, []);
     expect(results.keys).toEqual(["open:" + id, "closed:" + id]);

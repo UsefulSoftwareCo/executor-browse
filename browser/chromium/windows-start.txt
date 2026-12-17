@@ -1,84 +1,64 @@
-Squishy Browser for Windows
+Executor Browse for Windows 11 x64
 
-This is an experimental portable x64 build. Extract the entire ZIP to a
-folder owned by your Windows account. Keep the files together. Double-click
-chrome.exe from a signed-in desktop as a standard user. The first tab has
-shortcuts for connecting an agent and syncing devices.
+Start here
 
-Check the browser
+If you used Setup, open Executor Browse from Start. Setup installs for
+your account only. If you downloaded the portable ZIP, extract the whole
+folder to a private folder on a local drive, then open chrome.exe. Keep
+the files together. Both versions use the same default profile.
 
-Open PowerShell in the folder that contains chrome.exe. Pipe the output so
-PowerShell waits for the browser's response.
+Use your signed-in Windows account. Windows Data Protection (DPAPI) needs
+access to your user profile to unlock saved data. Google Safe Browsing is
+off in this build. Keep the Chromium sandbox enabled.
 
-    .\chrome.exe --help | Out-Host
-    $status = .\chrome.exe host status | ConvertFrom-Json
-    $status | Select-Object transportReady, mcpPort, deviceId, cookieEncryptionAvailable
+Use PowerShell
 
-Wait for transportReady to be true. The running field tracks remote hosting
-and stays false for a local browser. If cookieEncryptionAvailable is false,
-sign-ins may disappear on restart. Key-only SSH logins can lack access to
-Windows Data Protection. Quit Squishy and start it from the signed-in desktop.
+For a Setup installation, open PowerShell and run
 
-For headless use, close the desktop browser first. Run the first command
-below in a desktop PowerShell window. Use the second in another window.
+    cd "$env:LOCALAPPDATA\Programs\Squishy Browser\Application"
 
-    .\chrome.exe run --headless | Out-Host
-    $status = .\chrome.exe host status --headless | ConvertFrom-Json
+For the ZIP, open PowerShell in the extracted folder beside chrome.exe.
+With Executor Browse running, try
 
-Connect an agent
+    .\sq.exe doctor
+    .\sq.exe status
+    .\sq.exe identities
+    .\sq.exe tabs
 
-Choose Connect an agent in a new profile or open Settings > Agent Access.
-Copy the MCP URL and add it as a Streamable HTTP server in the agent. The
-default is http://127.0.0.1:7520/mcp. Keep it on loopback. Review the client
-and callback address before approving a connection you initiated. Access
-includes signed-in accounts and connected devices.
+The browser runs sq.exe for you. For headless use, quit the desktop
+browser first, then run the following in one PowerShell window. Use a
+second window for the sq.exe commands above.
 
-For an unattended agent, get the owner's approval first. This command
-creates a full-access bearer token for a running headless browser.
+    .\chrome.exe --headless | Out-Host
 
-    $issued = .\chrome.exe mcp token create --headless --name terminal | ConvertFrom-Json
+Connect an agent or the Chrome extension
 
-Send $issued.token directly to the client's secret manager. It is shown only
-once. Keep it out of command arguments, logs and chat. Save $issued.clientId
-to revoke access. For a desktop browser omit --headless on all commands.
+For a trusted local MCP client, use the full path to sq.exe as the command
+and mcp as the only argument. Keep Executor Browse running. This grants
+full local browser access. For a separate agent, use Settings to manage
+access to the HTTP MCP endpoint at http://127.0.0.1:7520/mcp. Keep it
+on loopback. Keep all tokens private and revoke access when finished.
 
-After initialization, call browser_devices. To identify this browser, find
-the entry whose endpointId equals "device:" + $status.deviceId. Check its
-role. Pass the full endpointId to browser_list_tabs and browser_open_tab.
-Use the returned endpointId and targetId for browser_snapshot, browser_action
-and browser_close_tab. Close only tabs you created. Inspect the current state
-before retrying an interrupted action. This build supports MCP directly.
-The optional sq terminal client runs on macOS and Linux.
+Setup registers the companion for the official Executor Browse extension
+for Chrome and the unpacked download. Open Executor Browse first, then
+connect from the extension. The portable ZIP does not register a host.
 
-To retire the temporary client in the same PowerShell session, run
+Pair a second device
 
-    .\chrome.exe mcp token revoke $issued.clientId --headless | Out-Host
-    Remove-Variable issued
+Pair only devices you trust. Shared identities include signed-in sites,
+site data and browser control. On one device, turn on sync in Settings,
+then run .\sq.exe pair. On the other, run .\sq.exe join and paste the
+private one-time code at the prompt. A successful join turns on sync.
+The code expires in 15 minutes. Check .\sq.exe peers on both.
+To end sync, use .\sq.exe revoke DEVICE_ID. Data already shared remains
+on both devices.
 
-Sync devices
+Update or remove
 
-Local agents work without pairing. Pair only trusted profiles with the
-owner's permission. Pairing shares browser control, signed-in sessions,
-site data, bookmarks and history. It can replace local site data.
-
-Use a trusted LAN or private VPN and the same MCP port on both devices.
-Squishy encrypts sync with TLS. In Settings > Hosting & Sync on one device,
-enable hosting and create a pairing code. On the other device leave hosting
-off, choose Connect to a host and paste the private link or QR screenshot.
-You can also enter the host's private IPv4 address and code. Verify the
-address and choose Connect and sync within five minutes. Check both
-devices in browser_devices.
-
-Squishy reconnects automatically after an outage. To remove a pairing,
-revoke the device on the host and disconnect on the client. Each keeps
-its local data. Restoring hosting on a disconnected client can overwrite
-current site data and let previously paired devices reconnect. Back up the
-profile and review saved devices before confirming a restore.
-
-Updates and removal
-
-This portable build has no automatic updater. Quit Squishy before switching
-versions. Verify the source and checksum of the new ZIP and extract it into
-a fresh folder. The default profile and host data live separately under
-%LOCALAPPDATA%\squishy-browser\desktop. Removing the extracted folder keeps
-that data. Back it up before an upgrade.
+Quit Executor Browse and any running sq.exe commands. Verify the new
+download, then rerun Setup. For a ZIP, extract to a new folder. There
+is no automatic Windows updater. To uninstall, choose Settings > Apps >
+Installed apps > Executor Browse > Uninstall, or delete the extracted
+ZIP folder. Your profile stays in %LOCALAPPDATA%\squishy-browser\desktop.
+Keep a backup before updating. The protected keys are tied to this PC
+and your Windows account.

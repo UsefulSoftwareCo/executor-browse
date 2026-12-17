@@ -1,7 +1,7 @@
 import { keyHints } from "./shortcuts.ts";
 import { Array, Iterable, Schema as S, String as Str } from "effect";
 import type { Shell } from "@squishy/shell";
-import { closedTabDetail, isSearch, tabDetail, tabTitle, toUrl } from "./tabs.ts";
+import { closedTabDetail, isSearch, settingsPageTitle, tabDetail, tabTitle, toUrl } from "./tabs.ts";
 import type { WorkspaceSpace } from "./workspace.ts";
 
 export const ShellCommand = S.Literals([
@@ -30,7 +30,7 @@ export type Action = typeof Action.Type;
 
 export const commands: ReadonlyArray<readonly [ShellCommand, string, string]> = [
   ["settings", "Browser Settings", "chrome://settings"],
-  ["squishySettings", "Squishy Settings", "Agent access, hosting, sync and UI recovery"],
+  ["squishySettings", settingsPageTitle, "Agent access, hosting, sync and UI recovery"],
   ["manageExtensions", "Manage Extensions", "chrome://extensions"],
   [
     "toggleBookmarksBar",

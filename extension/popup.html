@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="color-scheme" content="light dark" />
-    <title>Squishy</title>
+    <title>Executor Browse</title>
     <link rel="stylesheet" href="shared.css" />
     <link rel="stylesheet" href="popup.css" />
     <script src="health.js" defer></script>
@@ -64,7 +64,7 @@
     <main>
       <section id="setup" hidden>
         <header class="top">
-          <div class="word grow">Squishy</div>
+          <div class="word grow">Executor Browse</div>
           <button class="popout" data-onboarding>
             Open in tab <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-open" /></svg>
           </button>
@@ -78,7 +78,7 @@
       <section id="home" hidden>
         <div class="hero" id="hero">
           <header class="top">
-            <div class="word grow">Squishy</div>
+            <div class="word grow">Executor Browse</div>
             <button class="tap" id="pause" title="Pause sync" aria-label="Pause sync" disabled>
               <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-pause" /></svg>
             </button>
@@ -86,9 +86,7 @@
               <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-gear" /></svg>
             </button>
           </header>
-          <svg class="mochi" viewBox="0 0 165 125" aria-hidden="true">
-            <use href="icons/mochi.svg#face" />
-          </svg>
+          <img class="mark" src="icons/mark.svg" alt="" />
           <div class="info" role="status">
             <div class="statusText">
               <h1 id="status">Connecting…</h1>
@@ -166,7 +164,7 @@
       </section>
       <section id="reload" hidden>
         <header class="top">
-          <div class="word grow">Squishy</div>
+          <div class="word grow">Executor Browse</div>
           <button class="tap" data-go="settings" aria-label="Settings">
             <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-gear" /></svg>
           </button>
@@ -379,7 +377,7 @@
       </section>
       <section id="exceptions" hidden>
         <p class="help" id="allowSharing" hidden>
-          If you allow sync, Squishy can share visits and bookmarks saved while the site was excluded.
+          If you allow sync, Executor Browse can share visits and bookmarks saved while the site was excluded.
         </p>
         <div class="list" id="exclusions"></div>
         <p class="help">

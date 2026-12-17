@@ -25,6 +25,7 @@ import {
   activeTab,
   displayUrl,
   isBlankUrl,
+  settingsPageTitle,
   settingsUrl,
   spaceList,
   spaceOf,
@@ -155,7 +156,7 @@ function omnibox(h: H, live: Live, tab: Option.Option<Shell.Tab>) {
           Option.match(resting, {
             onNone: () =>
               Option.exists(tab, (item) => item.url === settingsUrl)
-                ? [icon(h, "appearance"), h.span("Squishy Settings")]
+                ? [icon(h, "appearance"), h.span(settingsPageTitle)]
                 : [icon(h, "search"), h.span.class("placeholder").children("Search or enter address")],
             onSome: (item) => h.span.children(displayUrl(item.url)),
           }),
@@ -430,18 +431,19 @@ function topToolbar(h: H, m: Model, live: Live, tab: Option.Option<Shell.Tab>) {
     h.div
       .class("tools", "no-drag")
       .children(
+        h.div.class("agent-slot").children(
+          live.pendingAgents > 0 &&
+            h.button
+              .class("agent-notice")
+              .attr("aria-label", "Review agent access")
+              .attr("title", "Pending agent requests")
+              .on("click", Msg.OpenRequests())
+              .children(icon(h, "lock"), String(live.pendingAgents)),
+        ),
         iconButton(h, "puzzle", "Extensions", showExtensions)
           .ref(extensionsButton)
           .attr("aria-haspopup", "dialog"),
         m.split !== null && iconButton(h, "split", "Exit Split", Msg.ExitSplit()),
-        live.pendingAgents > 0 &&
-          h.button
-            .class("agent-notice")
-            .attr("aria-label", "Review agent access")
-            .attr("title", "Pending agent requests")
-            .attr("aria-haspopup", "dialog")
-            .on("click", Msg.OpenSettings())
-            .children(icon(h, "lock"), String(live.pendingAgents)),
         toolbarActions(h, live.downloads, Option.getOrUndefined(tab)?.id),
       ),
     controls && windowControls(h, state),
@@ -763,7 +765,9 @@ export function browserView(h: H, m: Model, live: Live) {
                 ? SettingsPage(h, {
                     key: item.id,
                     props: {
-                      syncFirst: m.syncFirst === true,
+                      initialSection: m.settingsOpen?.section === "requests" ? "home" : m.settingsOpen?.section ?? "home",
+                      focusRequests: m.settingsOpen?.section === "requests",
+                      openRevision: m.settingsOpen?.revision,
                       previewSpaces: m.native ? undefined : spaceList(live.tabs, m.spaces),
                       canImport: m.preferences === "ready" && live.incognito === false,
                     },

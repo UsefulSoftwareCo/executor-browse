@@ -146,7 +146,7 @@ it.effect("pre-checks every available category and limits selection to available
     }
 
     expect(page.text()).toContain("Clear all");
-    expect(page.text()).toContain("Squishy copies signed-in sessions from Google Chrome");
+    expect(page.text()).toContain("Executor Browse copies signed-in sessions from Google Chrome");
     expect(page.text()).not.toContain("Sign in to sites again");
     expect(page.text()).not.toContain("stay in");
     expect(page.text()).not.toContain("Review access once");
@@ -431,7 +431,7 @@ it.effect("selects every available category by default, including cookies and un
     expect(page.get(label("Browsing history")).attrs?.["aria-checked"]).toBe("false");
     expect(page.get(label("Autofill addresses")).attrs?.["aria-checked"]).toBe("true");
     expect(page.get(label("Cookies & signed-in sessions")).attrs?.["aria-checked"]).toBe("true");
-    expect(page.text()).toContain("Squishy copies signed-in sessions from Google Chrome");
+    expect(page.text()).toContain("Executor Browse copies signed-in sessions from Google Chrome");
     expect(page.text()).toContain("Websites may load");
     yield* click(text("Clear all"));
     expect(page.get(text("Import")).attrs?.disabled).toBeDefined();

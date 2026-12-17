@@ -22,7 +22,8 @@
   margin-top: -6px;
 }
 .setup-row,
-.setup-body {
+.setup-body,
+.token-create {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 12px;
@@ -34,13 +35,13 @@
 .settings-row .setup-copy {
   margin-inline-start: auto;
 }
-.settings-page section .setup-copy {
+.settings-page section .setup-copy:not(.primary) {
   width: 36px;
   height: 36px;
   padding: 0;
   justify-content: center;
 }
-.setup-copy.copied {
+.setup-copy.copied:not(.primary) {
   color: light-dark(#167457, #74dfb6);
 }
 @media (prefers-reduced-motion: no-preference) {
@@ -56,7 +57,158 @@
   min-width: min(144px, 100%);
 }
 .setup-detail {
+  white-space: pre-line;
   font-size: 13px;
   line-height: 1.6;
   user-select: text;
+}
+
+.settings-page .agent-heading,
+.setup-group > .setup-row > .settings-row,
+.agent-repair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 192px;
+}
+.agent-task small {
+  min-height: 2lh;
+}
+.agent-task .request-name {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.settings-page section .agent-task button {
+  width: 100%;
+  min-height: 40px;
+}
+.agent-repair {
+  gap: 10px;
+  align-items: start;
+}
+.agent-repair summary {
+  padding-block: 8px;
+}
+.agent-repair:has(details[open]) details {
+  grid-column: 1 / -1;
+  grid-row: 1;
+}
+.agent-repair:has(details[open]) > button {
+  grid-column: 2;
+  grid-row: 1;
+  z-index: 1;
+}
+.agent-help summary {
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 550;
+}
+.agent-help[open] > :not(summary) {
+  margin-block-start: 10px;
+}
+.agent-help .setup-row {
+  padding: 0;
+  border: 0;
+}
+@container (max-width: 560px) {
+  .setup-group > .setup-row > .settings-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .agent-repair {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+}
+@container (max-width: 375px) {
+  .settings-page .agent-heading,
+  .agent-repair {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+  }
+  .agent-repair:has(details[open]) > button {
+    grid-column: auto;
+    grid-row: auto;
+  }
+  .agent-task small {
+    min-height: 3lh;
+  }
+}
+
+.settings-index {
+  display: grid;
+  background: var(--card);
+  border: 1px solid var(--hairline);
+  border-radius: 15px;
+  padding: 0 16px;
+}
+.settings-index button {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  min-height: 66px;
+  padding: 12px 4px;
+  text-align: start;
+}
+.settings-index button + button {
+  border-block-start: 1px solid var(--hairline);
+}
+.settings-index button b {
+  margin-inline-end: auto;
+  font-weight: 550;
+  font-size: 15px;
+}
+.settings-index button small {
+  text-align: start;
+  flex: 0 0 190px;
+  font-variant-numeric: tabular-nums;
+}
+.settings-index button:hover b,
+.settings-back:hover {
+  text-decoration: underline;
+}
+.settings-index svg:first-child {
+  color: light-dark(#6640be, #c1a6ff);
+  width: 21px;
+  height: 21px;
+  flex: none;
+}
+.settings-index svg:last-child,
+.settings-back svg {
+  color: var(--muted);
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+.settings-back {
+  display: inline-flex;
+  justify-self: start;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  color: var(--fg);
+  font-size: 14px;
+  font-weight: 500;
+}
+.settings-page summary:focus-visible,
+.settings-index button:focus-visible,
+.settings-back:focus-visible,
+.agent-help summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 8px;
+}
+@container (max-width: 450px) {
+  .settings-index button {
+    display: grid;
+    grid-template-columns: 22px 1fr 16px;
+    gap: 2px 12px;
+  }
+  .settings-index button small {
+    grid-column: 2;
+    min-height: 1lh;
+    text-align: start;
+  }
+  .settings-index svg:last-child {
+    grid-column: 3;
+    grid-row: 1 / 3;
+  }
 }

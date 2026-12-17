@@ -4,6 +4,8 @@ mod native_host;
 mod release;
 mod service;
 mod shell_path;
+#[cfg(windows)]
+mod windows;
 
 use std::{
     io::{BufRead, IsTerminal, Read},
@@ -33,7 +35,8 @@ use squishy::{
 #[command(
     name = "sq",
     version,
-    about = "Squishy: encrypted multi-identity browser sync daemon, P2P mesh, remote browser CLI and MCP server"
+    about = "Executor Browse syncs browser identities over encrypted peer-to-peer connections and lets you control browsers through the CLI or MCP.",
+    after_help = "Learn more at https://executor.sh/browse\nPrivacy policy at https://executor.sh/browse/privacy"
 )]
 struct Cli {
     /// Loopback port of the daemon.
@@ -95,7 +98,7 @@ enum Cmd {
         #[arg(long)]
         from: Option<PathBuf>,
     },
-    /// Remove Squishy-managed CLI and MCP entries, keeping browser data.
+    /// Remove the Executor Browse CLI and its MCP entries. Keep browser data.
     Uninstall,
     /// Diagnose the local installation, MCP entries, service and browser.
     Doctor,
@@ -113,7 +116,7 @@ enum Cmd {
         /// Headed Chromium (needs DISPLAY/WAYLAND_DISPLAY on Linux; also SQUISHY_HEADED=1).
         #[arg(long)]
         headed: bool,
-        /// Run as the bundled sidecar of Squishy Browser (requires a supplied control token).
+        /// Run as the Executor Browse sidecar (requires a control token).
         #[arg(long)]
         sidecar: bool,
         /// File holding the control bearer token (also SQ_CONTROL_TOKEN).
@@ -241,7 +244,7 @@ enum Cmd {
     },
     /// Stdio MCP server for agents (bridges to the daemon's authenticated /mcp endpoint).
     Mcp,
-    /// Chrome Native Messaging host for the Squishy extension (launched by the browser).
+    /// Chrome Native Messaging host for the Executor Browse extension (launched by the browser).
     #[command(hide = true)]
     NativeHost {
         /// Caller details Chrome appends (extension origin, `--parent-window=` on Windows).
@@ -343,7 +346,7 @@ fn resolve_control_token(dir: &Path, file: Option<PathBuf>, sidecar: bool) -> Re
     }
     ensure!(
         !sidecar,
-        "--sidecar requires --control-token-file or SQ_CONTROL_TOKEN from Squishy Browser"
+        "--sidecar requires --control-token-file or SQ_CONTROL_TOKEN from Executor Browse"
     );
     let path = dir.join("local.token");
     if path.exists() {
@@ -462,7 +465,7 @@ async fn serve(opts: ServeOptions) -> Result<()> {
     let opts = ServeOptions { headed, ..opts };
     let listener = TcpListener::bind(("127.0.0.1", opts.port))
         .await
-        .context("Could not bind the local Squishy port")?;
+        .context("Could not bind the local Executor Browse port")?;
     let addr = listener.local_addr()?;
     let instance = match opts.managed {
         Some(headless) => Some(service::Instance::acquire(
@@ -546,7 +549,7 @@ impl Client {
     async fn send(&self, req: reqwest::RequestBuilder) -> Result<Value> {
         let resp = req.bearer_auth(&self.token).send().await.with_context(|| {
             format!(
-                "Cannot reach Squishy at {}. Start `sq serve` first.",
+                "Cannot reach Executor Browse at {}. Start `sq serve` first.",
                 self.base
             )
         })?;
@@ -597,6 +600,14 @@ impl Client {
     }
 }
 
+fn token_path(dir: &Path) -> PathBuf {
+    #[cfg(windows)]
+    if windows::bundled() {
+        return dir.join("control.token");
+    }
+    dir.join("local.token")
+}
+
 /// Bearer token for CLI and MCP calls: `--token`/`SQ_TOKEN`, then `local.token` in `--data-dir`,
 /// the managed service's data directory when it serves `port`, or the default data directory.
 fn client_token(cli_token: Option<String>, data_dir: Option<PathBuf>, port: u16) -> Result<String> {
@@ -610,7 +621,15 @@ fn client_token(cli_token: Option<String>, data_dir: Option<PathBuf>, port: u16)
             .filter(|(managed_port, _, _)| *managed_port == port)
             .map(|(_, _, dir)| dir)
     };
-    let path = resolve_data_dir(data_dir.or_else(managed))?.join("local.token");
+    let dir = resolve_data_dir(data_dir.or_else(managed))?;
+    let path = token_path(&dir);
+    #[cfg(windows)]
+    if windows::bundled() && !path.is_file() {
+        bail!(
+            "Open Executor Browse first. No companion token at {}",
+            path.display()
+        );
+    }
     std::fs::read_to_string(&path)
         .map(|t| t.trim().to_string())
         .with_context(|| {
@@ -722,6 +741,9 @@ fn local_client(port: u16, token: String) -> Result<Client> {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    #[cfg(windows)]
+    let cli = windows::parse()?;
+    #[cfg(not(windows))]
     let cli = Cli::parse();
     match cli.command {
         Cmd::Install {
@@ -754,7 +776,7 @@ async fn main() -> Result<()> {
             return join(&local_client(cli.port, token)?, &ticket)
                 .await
                 .context(
-                    "Squishy is installed and running, but pairing did not finish. Get a fresh code with sq pair on the other device, then run ~/.local/bin/sq join here.",
+                    "Executor Browse is installed and running, but pairing did not finish. Get a fresh code with sq pair on the other device, then run ~/.local/bin/sq join here.",
                 );
         }
         Cmd::NativeHost { caller: _ } => {
@@ -778,6 +800,7 @@ async fn main() -> Result<()> {
                 .map(drop);
         }
         Cmd::Background { headless } => {
+            #[cfg(unix)]
             rustix::process::setsid()?;
             // Headless servers prelaunch Chromium and load synced cookies into it. Desktops
             // leave the browser off: sync only stores data, and `sq open` or MCP launches
@@ -1018,6 +1041,19 @@ mod tests {
     use clap::CommandFactory;
 
     use super::*;
+
+    #[test]
+    fn help_identifies_executor_browse_and_keeps_the_sq_command() {
+        let mut cmd = Cli::command();
+        let help = cmd.render_long_help().to_string();
+        assert!(help.starts_with("Executor Browse "), "{help}");
+        assert!(help.contains("Usage: sq "), "{help}");
+        assert!(help.contains("https://executor.sh/browse\n"), "{help}");
+        assert!(
+            help.contains("https://executor.sh/browse/privacy"),
+            "{help}"
+        );
+    }
 
     /// Help text names identities everywhere; `vaults` / `--vault` parse as hidden aliases.
     #[test]

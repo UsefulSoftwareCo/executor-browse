@@ -30,8 +30,14 @@ diff -qr malleable-browser root/opt/squishy-browser
 (cd root/opt/squishy-browser && sha256sum --check --quiet SHA256SUMS)
 (cd root && md5sum --check --quiet DEBIAN/md5sums)
 [[ root/usr/bin/squishy -ef root/opt/squishy-browser/squishy && -x root/usr/bin/squishy ]]
+grep -Fxq 'Description: Executor Browse' root/DEBIAN/control
+grep -Fxq 'Homepage: https://executor.sh/browse' root/DEBIAN/control
+grep -Fxq 'Name=Executor Browse' root/usr/share/applications/squishy-browser.desktop
+grep -Fxq 'Icon=squishy-browser' root/usr/share/applications/squishy-browser.desktop
 grep -Fxq 'Exec=/usr/bin/squishy run %U' root/usr/share/applications/squishy-browser.desktop
 [[ -s root/usr/share/icons/hicolor/scalable/apps/squishy-browser.svg ]]
+cmp "$release/../../browser/shell/public/mark.svg" root/usr/share/icons/hicolor/scalable/apps/squishy-browser.svg
+cmp malleable-browser/resources/shell/mark.svg root/usr/share/icons/hicolor/scalable/apps/squishy-browser.svg
 grep -Fq 'profile squishy-browser /opt/squishy-browser/chrome ' root/usr/share/squishy-browser.apparmor
 if [[ -f /etc/apparmor.d/abi/4.0 && -x /sbin/apparmor_parser ]]; then
   /sbin/apparmor_parser --skip-kernel-load --skip-cache root/usr/share/squishy-browser.apparmor

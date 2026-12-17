@@ -48,9 +48,9 @@ export SQUISHY_VERSION=0.12.3
 ( source "$packager" --app "$work/Fixture.app" --out "$work" --identity - --entitlements-dir "$entitlements" )
 hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$work/mount" "$work/Malleable.dmg"
 mounted=true
-[[ $(diskutil info -plist "$work/mount" | plutil -extract VolumeName raw -) == "Squishy Browser" ]]
+[[ $(diskutil info -plist "$work/mount" | plutil -extract VolumeName raw -) == "Executor Browse" ]]
 [[ $(readlink "$work/mount/Applications") == /Applications ]]
-bundle="$work/mount/Squishy Browser.app"
+bundle="$work/mount/Executor Browse.app"
 codesign --verify --deep --strict "$bundle"
 for name in LICENSE LICENSE.chromium LICENSE.ungoogled-chromium LICENSE.sparkle NOTICE; do
   test -s "$bundle/Contents/Resources/Licenses/$name"
@@ -71,7 +71,8 @@ def check(bundle, expected=None):
     assert actual == wanted, (bundle, actual, wanted)
 
 info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
-assert info["CFBundleExecutable"] == "Squishy Browser"
+assert info["CFBundleIdentifier"] == "dev.malleable.browser"
+assert info["CFBundleExecutable"] == info["CFBundleName"] == info["CFBundleDisplayName"] == "Executor Browse"
 assert info["CFBundleVersion"] == info["CFBundleShortVersionString"] == os.environ["SQUISHY_VERSION"]
 assert info["SUFeedURL"] == "https://squishy.software/browser/appcast.xml"
 assert info["SUPublicEDKey"] == os.environ["SPARKLE_PUBLIC_ED_KEY"]
@@ -81,7 +82,7 @@ for name in ("SUEnableAutomaticChecks", "SURequireSignedFeed", "SURequireFeedBun
 assert info["SUSignedFeedFailureExpirationInterval"] == 0
 assert info["SUAllowsKeyRotationBeforeExtraction"] is False
 assert info["SUAllowsPackageUpdates"] is False
-executable = app / "Contents/MacOS/Squishy Browser"
+executable = app / "Contents/MacOS/Executor Browse"
 assert list(executable.parent.iterdir()) == [executable]
 subprocess.run(["codesign", "--verify", "--strict", executable], check=True)
 check(executable, directory / "app-entitlements.plist")
@@ -92,6 +93,9 @@ assert b"sq click" in help_text
 resources = app / "Contents/Resources"
 for name in ("shell/index.html",):
     assert (resources / name).stat().st_size > 0, name
+branding = Path(sys.argv[3]).resolve().parents[2] / "browser/chromium/branding"
+for icon in ("app.icns", "Assets.car"):
+    assert (resources / icon).read_bytes() == (branding / icon).read_bytes(), icon
 assert not (resources / "host").exists()
 assert os.access(sq, os.X_OK)
 check(sq, sq_entitlements)
@@ -117,6 +121,7 @@ for helper in helpers.glob("*.app"):
     else:
         check(helper)
 PY
+python3 -B "$(dirname "$0")/smoke_macos_sidecar.py" "$bundle"
 hdiutil detach "$work/mount"
 mounted=false
 CFFIXED_USER_HOME="$work" python3 -B "$(dirname "$0")/test-sparkle.py" "$work"

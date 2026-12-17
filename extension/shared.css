@@ -363,10 +363,6 @@ legend {
   }
 }
 
-.mochi {
-  background: url("icons/mochi.svg") center / contain no-repeat;
-}
-
 .visuallyHidden {
   position: absolute;
   width: 1px;

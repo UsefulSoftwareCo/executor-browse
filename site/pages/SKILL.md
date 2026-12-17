@@ -1,19 +1,21 @@
 ---
 name: squishy-browser
-description: Install or verify Squishy Browser, Squishy for Chrome or Squishy Headless. Pair selected Identities and connect an approved agent through sq or MCP.
+description: Install or verify Executor Browse on desktop, in Chrome or on a headless server. Pair selected Identities and connect an approved agent through sq or MCP.
 ---
 
-# Set up Squishy
+# Set up Executor Browse
 
-Choose the requested setup. Default to a local Squishy Browser desktop. Confirm the machine and owner before installing. Ask separately before importing data, configuring an agent, sharing an Identity, changing a service or restoring data. Keep tokens, tickets, browsing data and private URLs out of chat and logs.
+Choose the requested setup. Default to the local desktop app. Confirm the machine and owner before installing. Ask separately before importing data, configuring an agent, sharing an Identity, changing a service or restoring data. Keep tokens, tickets, browsing data and private URLs out of chat and logs.
 
-- **Squishy Browser** runs on Apple silicon and Linux x86-64. Use the signed browser downloads below. Unified packages already include and supervise `sq`. Skip the companion installer. Google Safe Browsing is off.
-- **Squishy for Chrome** keeps Chrome, Arc, Helium or Brave. Sync uses the local `sq` companion and matching Chrome extension on the same computer.
-- **Squishy Headless** runs Chromium on the machine where your agent works. Start with a separate browser profile. Pair only if needed.
+- **Executor Browse** — Choose a compatible build from the verified download catalog below. Unified packages already include and supervise `sq`. Skip the companion installer. Google Safe Browsing is off.
+- **Executor Browse for Chrome** works with Chrome, Arc, Helium or Brave. Sync uses the local `sq` companion and matching Chrome extension on the same computer.
+- **Headless Chromium** runs on the machine where your agent works. Start with a separate browser profile. Pair only if needed.
+
+Squishy is now **Executor Browse**. Keep existing profiles, pairings and `sq` commands. Download URLs, signed catalogs and some filenames still use the old name.
 
 ## Install the `sq` companion
 
-Check for an existing Squishy installation first. Run its absolute path with `--help` to rule out unrelated programs named `sq`. On macOS (Apple silicon or Intel) and Linux (x64 or ARM64), install Chromium and use Bash for the [installer](https://squishy.software/sq/install).
+Check for an existing `sq` installation first. Run its absolute path with `--help` to rule out unrelated programs named `sq`. On macOS (Apple silicon or Intel) and Linux (x64 or ARM64), install Chromium and use Bash for the [installer](https://squishy.software/sq/install).
 
 ```sh
 curl -fsSL https://squishy.software/sq/install | bash
@@ -33,29 +35,29 @@ Verify `sq --help` lists `identities`, `pair`, `join`, `tokens` and `conflicts` 
 
 ### Start a unified browser
 
-- **Squishy Browser** — Start the installed app, check the bundled executable and use Settings to manage Identities, pairing and Agent Access. Use the app’s configured loopback port and a scoped agent token. Leave the app’s private control token alone.
+- **Executor Browse** — Start the installed app, check the bundled executable and use Settings to manage Identities, pairing and Agent Access. Use the app’s configured loopback port and a scoped agent token. Leave the app’s private control token alone.
 - **Chrome companion** — Install `sq` above or run `sq serve --no-browser` locally. Check `sq status` from a second terminal. See the extension steps below.
 - **Headless** — Install Chromium on the server, then install with `--headless` or run `sq serve` as an unprivileged user. Check `sq status` and test a disposable tab. Check that the service stays available after logout and explain how to stop it.
 
-The unified daemon uses loopback port 7543 by default (7520 when bundled inside Squishy Browser). Match `SQ_PORT` and `SQ_DATA_DIR` across its commands if customized. Keep the local API private.
+The unified daemon uses loopback port 7543 by default (7520 when bundled inside Executor Browse). Match `SQ_PORT` and `SQ_DATA_DIR` across its commands if customized. Keep the local API private.
 
-### Squishy for Chrome
+### Executor Browse for Chrome
 
-While the Chrome Web Store listing is under review, use the [extension ZIP](https://squishy.software/chrome/squishy-chrome-extension.zip). Use a dedicated profile and review the [privacy policy](https://squishy.software/privacy) with the owner first. Cookies and site storage may unlock accounts and private messages. Sync can replace local site data and forward changes to other authorized peers.
+While the Chrome Web Store listing is under review, use the [extension ZIP](https://executor.sh/browse/executor-browse.zip). Use a dedicated profile and review the [privacy policy](https://executor.sh/browse/privacy) with the owner first. Cookies and site storage may unlock accounts and private messages. Sync can replace local site data and forward changes to other authorized peers.
 
 1. Install the companion on the same machine. Download and unzip the extension into a permanent folder.
 2. Open `chrome://extensions`, enable **Developer mode**, click **Load unpacked** and select the folder containing `manifest.json`.
-3. Click **Squishy** to connect through Native Messaging. If prompted for a token, run `sq install --extension-id ID` with the ID Chrome shows for the unpacked Squishy extension, then click **Check connection**. Keep the control token private.
+3. Click **Executor Browse** to connect through Native Messaging. If prompted for a token, run `sq install --extension-id ID` with the ID Chrome shows for the unpacked extension, then click **Check connection**. Keep the control token private.
 4. Require the consent screen. Have the owner choose an Identity. Before selecting **Enable Sync**, open **Exclude sites or start paused** to enter any excluded host names, separated by commas or newlines. Each entry covers its subdomains. Choose **Start paused** to keep the browser disconnected until the owner resumes sync. Without that choice, the first upload starts immediately. **Decline** leaves sync off. Confirm the expected Identity and, after resuming, the client with `sq status`. Excluding sites or removing the extension leaves existing companion and peer copies intact.
 
 For an unpacked ZIP update, check the installed ID in `chrome://extensions` first.
 
-- If the ID is `fpgplhakaeodbmdpikmmnfakohejdmlj`, replace the files in the same folder and click **Reload** on Squishy’s card. Restarting Chrome alone can leave the previous background worker running. Check the linked Identity, exclusions and pause state.
+- If the ID is `fpgplhakaeodbmdpikmmnfakohejdmlj`, replace the files in the same folder and click **Reload** on the extension’s card. Restarting Chrome alone can leave the previous background worker running. Check the linked Identity, exclusions and pause state.
 - For a different unpacked ID, record the Identity, exclusions and pause state locally. Keep the old folder and disable the old copy. Extract the new ZIP into a separate folder and load it there. Chrome treats it as a new extension. Select the same Identity, re-enter exclusions and restore the pause choice **before enabling sync**. Leave the old copy disabled. If you need to switch back, disable the new copy first.
 
 ### Share one Identity
 
-Each Identity has its own key to encrypt sync data at rest. Use separate Chrome profiles for Personal and Work. Assign a Squishy Browser Space to the corresponding Identity. Headless uses an isolated profile per Identity. Check `sq identities` before creating one. For example, if Work is missing and requested, use `sq identities create Work --id work`.
+Each Identity has its own key to encrypt sync data at rest. Use separate Chrome profiles for Personal and Work. In Executor Browse, assign each Space to the corresponding Identity. Headless uses an isolated profile per Identity. Check `sq identities` before creating one. For example, if Work is missing and requested, use `sq identities create Work --id work`.
 
 1. Verify both devices and review existing peers with `sq peers`. Share only where the site and account owner permit it. On the device holding Work, have the owner run `sq pair --share work` privately. Omitting `--share` grants all Identities.
 2. Transfer only the single-use `sq-pair:...` ticket through a private channel. On an installed device, use the pairing UI or run `sq join` and enter the ticket at the prompt. The ticket in `sq join TICKET` or `--join` may appear in shell history and process listings. Use the prompt on shared machines. Never ask the owner to paste the ticket into chat.
@@ -85,9 +87,11 @@ Use the same Identity and target with the returned `tabId` for `browser_snapshot
 
 **Stop here for Chrome or Headless.** Report what was installed, tested and authorized, and how to stop it.
 
-## Choose one Squishy Browser build
+## Choose one Executor Browse build
 
-Check the OS and CPU. Use `darwin-arm64` for Apple silicon and `linux-x64` for Linux x86-64. There is no native Windows release. Stop if the requested platform, version or feature is unavailable.
+Check the OS and CPU. Use `darwin-arm64` for Apple silicon and `linux-x64` for Linux x86-64. Stop if the requested platform, version or feature is unavailable.
+
+<!-- WINDOWS -->
 
 Prefer [native releases](https://squishy.software/browser/native-releases.json) from 0.2.0 onward. Check the bundled executable’s capabilities before using unified features. [Alpha releases](https://squishy.software/browser/releases.json) use a different setup. An earlier alpha Linux server needs the matching browser and hub.
 

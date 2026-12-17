@@ -337,13 +337,13 @@ const Config* Get() {
     }
     std::string json;
     if (!base::ReadFileToString(path, &json)) {
-      LOG(ERROR) << "Malleable config " << path << " cannot be read";
+      LOG(ERROR) << "Executor Browse config " << path << " cannot be read";
       return std::optional<Config>();
     }
     std::string error;
     std::optional<Config> parsed = ParseConfig(json, path, &error);
     if (!parsed) {
-      LOG(ERROR) << "Malleable config " << path << " ignored: " << error;
+      LOG(ERROR) << "Executor Browse config " << path << " ignored: " << error;
     }
     return parsed;
   }());
@@ -369,6 +369,7 @@ std::optional<RecoveryKey>& LocalRecoveryKey() {
   return key;
 }
 RecoveryKey DeriveKey(std::string_view secret) {
+  // This label must stay stable to recover data written by earlier versions.
   constexpr std::string_view purpose = "Squishy Browser sync recovery v1";
   return crypto::kdf::Hkdf<32>(crypto::hash::kSha256,
                                base::as_byte_span(secret), {},

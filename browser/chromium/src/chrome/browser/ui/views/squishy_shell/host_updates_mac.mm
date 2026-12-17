@@ -30,14 +30,14 @@ void StartBrowserUpdates() {
   NSBundle* framework = [NSBundle bundleWithURL:url];
   NSError* error = nil;
   if (![framework loadAndReturnError:&error]) {
-    NSLog(@"Cannot load Squishy Browser updates: %@", error);
+    NSLog(@"Cannot load Executor Browse updates: %@", error);
     return;
   }
   Class updater = [framework classNamed:@"SPUStandardUpdaterController"];
   controller = [[updater alloc] initWithUpdaterDelegate:nil
                                     userDriverDelegate:nil];
   if (!controller) {
-    NSLog(@"Cannot start Squishy Browser updates");
+    NSLog(@"Cannot start Executor Browse updates");
     return;
   }
 

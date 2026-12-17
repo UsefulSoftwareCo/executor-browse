@@ -1,14 +1,14 @@
-# Malleable's Chromium: vanilla 156.0.8078.47
+# Executor Browse on Chromium: vanilla 156.0.8078.47
 
-Malleable is built from **upstream Chromium 156.0.8078.47** with no Helium code
-(`chrome --version` prints `Squishy Browser 156.0.8078.47`). This directory is the
+Executor Browse is built from **upstream Chromium 156.0.8078.47** with no Helium code
+(`chrome --version` prints `Executor Browse 156.0.8078.47`). This directory is the
 single source of truth for that build. See the [Windows x64 build and verification guide](windows.md) for the experimental Windows port.
 
 - `chromium_version.txt`: the Chromium version the stack applies to.
 - `series` lists 88 patches, applied in order with `patch -p1 -F0`.
 - `patches/`: the patches. `squishy-shell.patch` and `squishy-sync.patch`
   hold only the hooks into Chromium's own files.
-- `src/`: Malleable's first-party sources, as plain files at their Chromium
+- `src/`: Executor Browse's first-party sources, as plain files at their Chromium
   paths. They are copied over the tree after the series:
   - `chrome/browser/ui/views/squishy_shell/`: the shell
     (`--malleable-shell`), macOS (AppKit window chrome) and Linux
@@ -46,9 +46,13 @@ single source of truth for that build. See the [Windows x64 build and verificati
   non-official Linux config.
 - `design/`: the shell and context-partition designs.
 
-To change Malleable's own code, edit `src/` and rebuild. To change a hook,
+To change Executor Browse's own code, edit `src/` and rebuild. To change a hook,
 edit the patch, then rerun `tools/apply-and-verify.sh <vanilla> --dry-run`:
 every patch must still apply at `-F0`.
+
+The branding patch sets display names independently of storage and registration.
+Keep the macOS bundle ID and Keychain item, desktop profile paths, Windows
+registration keys and sync recovery label stable across product renames.
 
 ## Source
 
@@ -68,15 +72,16 @@ The source is the imput.net split tarballs of Chromium 156.0.8078.47:
 
 | Group                                                                                              | Patches | Lines  | License                             |
 | -------------------------------------------------------------------------------------------------- | ------- | ------ | ----------------------------------- |
-| `malleable-branding.patch` (generated)                                                             | 1       | 3,085  | new, Malleable                      |
+| `malleable-branding.patch` (generated)                                                             | 1       | 3,086  | new, Malleable                      |
 | `context-partition`                                                                                | 1       | 2,171  | Malleable (see "Licensing")         |
-| `squishy-shell` and `squishy-sync` hooks                                                       | 2       | 2,970  | Malleable (see "Licensing")         |
-| `squishy-runtime`, `squishy-traffic-lights`, `squishy-windows`, `squishy-mac-fullscreen`           | 4       | 692    | Malleable (see "Licensing")         |
+| `squishy-shell` and `squishy-sync` hooks                                                       | 2       | 2,979  | Malleable (see "Licensing")         |
+| `squishy-runtime`, `squishy-traffic-lights`, `squishy-windows`, `squishy-mac-fullscreen`           | 4       | 697    | Malleable (see "Licensing")         |
+| `squishy-short-dialogs` and `squishy-linux-profile-shutdown`                                       | 2       | 355    | Malleable (see "Licensing")         |
 | ungoogled-chromium: de-Google, MV2, build fixes                                                    | 17      | 15,800 | BSD-3-Clause                        |
 | `upstream-fixes/`, `inox-patchset/`, `iridium-browser/`, `debian/` (shipped by ungoogled-chromium) | 9       | 702    | BSD-3-Clause                        |
-| `executor/`: Executor CDP domain and silent-agent behaviour                                        | 52      | 19,711 | Executor-authored (see "Licensing") |
+| `executor/`: Executor CDP domain and silent-agent behaviour                                        | 52      | 19,725 | Executor-authored (see "Licensing") |
 
-The patcher reports current line and source file counts. Squishy also vendors
+The patcher reports current line and source file counts. Executor Browse also vendors
 [cpp-httplib](src/third_party/cpp_httplib/README.chromium) under MIT.
 
 ### The hooks (`squishy-shell.patch`, `squishy-sync.patch`)
@@ -146,7 +151,7 @@ SaveNowIfScheduled()` moves to public) starts a scheduled write now
     Before, `Bookmarks` was not written in 25 s; now it is written within
     1 s.
 
-## Malleable's config file
+## Executor Browse's config file
 
 Chromium reads the same `config.json` as `packages/config`, so a bare launch of
 the app gets the launcher's switches (`malleable_config`):
@@ -193,7 +198,7 @@ config) opts a trusted shell into the powerful parts of
 `window.__malleableShell`:
 
 - A call without its capability answers
-  `Capability '<name>' is not enabled in Malleable config`.
+  `Capability '<name>' is not enabled in Executor Browse config`.
 - Unknown names are logged and ignored.
 
 | Capability          | Gates                                                                                        | Without it                       |
@@ -229,7 +234,7 @@ A broken shell never leaves a window unusable:
   again. Without a fallback, or when the fallback fails twice too, the window
   goes to stock Chromium UI. Each switch is logged (`LOG(ERROR)`).
 - **Back:** `window.reloadShell`, Ctrl+Alt+Shift+R (Cmd on macOS) and
-  Malleable ▸ Reload Shell load the window's own shell again (and turn the
+  Shell ▸ Reload Shell load the window's own shell again (and turn the
   shell UI back on after a stock fallback).
 - `window.getState` reports `shellUrl` and `shellSource` (`primary`,
   `fallback` or `stock`).
@@ -249,7 +254,7 @@ macOS; only `window_input_mac.mm` / `window_input_aura.cc` (a
 | `-webkit-app-region: drag`                | AppKit window drag                            | `HTCAPTION`, which the desktop window tree host hands to the window manager |
 | a titlebar's drag areas (`PaneDragDelta`) | the views `DragHandle`                        | a pre-target handler on the titlebar's `aura::Window`                       |
 | `shortcuts.register {global: true}`       | system hotkeys                                | `Global shortcuts are not supported on Linux yet`                           |
-| recovery accelerator                      | Cmd+Alt+Shift+R and the Malleable menu        | Ctrl+Alt+Shift+R (no app menu bar)                                          |
+| recovery accelerator                      | Cmd+Alt+Shift+R and the Shell menu            | Ctrl+Alt+Shift+R (no app menu bar)                                          |
 
 `window.setBounds`, `minimize`, `setFullscreen`, `setAlwaysOnTop`,
 `getState`, `create` and `list` use `views::Widget` and `display::Screen` on
@@ -393,7 +398,7 @@ Which patches need `agent-sessions`:
     - `browser_tabstrip.h` is included `// nogncheck`: only
       `//chrome/browser/ui:ui` has it, and that target depends on
       `//chrome/browser`, which depends on the shell.
-  - `chrome --version` prints `Squishy Browser 156.0.8078.47`.
+  - `chrome --version` prints `Executor Browse 156.0.8078.47`.
 - **macOS guardrail:**
   - `syntax-check-mac-only.sh` compiles 38/38 translation units with Linux
     flags.
@@ -480,7 +485,7 @@ generated branding patch still apply. The stack includes no Helium code.
 
 ## Native browser host
 
-A packaged Squishy Browser ships the Rust `sq` daemon and runs it as its
+A packaged Executor Browse ships the Rust `sq` daemon and runs it as its
 sidecar (`sq serve --sidecar`) on a loopback port.
 `SquishyHostController` starts and supervises it, hands it a per-session
 control token through a 0600 file, and points the sync client at its
@@ -610,7 +615,7 @@ were split into `src/` and their hooks:
 - `3a62be6`: OS Mode windows cover the notch band (`allowsFrameOverMenuBar`).
   Its private LaunchServices rename (`_LSSetApplicationInformationItem`) is
   not ported: `malleable-branding.patch` already names the bundle
-  `Squishy Browser`.
+  `Executor Browse`.
 - `f39dc29`: `page_eval` (`browser_eval` and `browser_snapshot` over
   `/v1/sync`).
 - `da7928c`: `indexeddb_sync` and its IndexedDB hooks.

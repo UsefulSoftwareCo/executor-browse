@@ -1,4 +1,4 @@
-"""Compare a Squishy deployment with a local public release, without credentials."""
+"""Compare an Executor Browse deployment with a local public release, without credentials."""
 
 import argparse
 from base64 import b64encode
@@ -24,7 +24,7 @@ SITE = "squishy.software"
 BROWSER = "browser." + SITE
 GIT = "git." + SITE
 ALIASES = [SITE + "/browser", "did:web:" + BROWSER]
-TYPES = {".html": "text/html", ".png": "image/png", ".json": "application/json", ".md": "text/markdown",
+TYPES = {".exe": "application/octet-stream", ".html": "text/html", ".png": "image/png", ".json": "application/json", ".md": "text/markdown",
          ".xml": "application/xml", ".deb": "application/vnd.debian.binary-package",
          ".zip": "application/zip", ".gz": "application/gzip", ".dmg": "application/x-apple-diskimage"}
 
@@ -166,13 +166,20 @@ def main():
     primary, *aliases = [alias + suffix for alias in ALIASES for suffix in ("", ".git")]
     head = target.git(primary, browser)
     subprocess.run(["node", SITE_ROOT / "tangled/src/verify.ts", head, identity, gateway or ""], check=True, timeout=90)
+    target.exact("executor.sh", "/browse", "text/html", (site / "index.html").read_bytes())
+    target.exact("executor.sh", "/browse?utm_source=launch", "text/html", (site / "index.html").read_bytes())
+    target.exact("executor.sh", "/browse/privacy", "text/html", (site / "privacy.html").read_bytes())
+    target.exact("executor.sh", "/browse/SKILL.md", "text/markdown", (browser / "SKILL.md").read_bytes())
+    target.exact("executor.sh", "/browse/preview.png", "image/png", (browser / "squishy.png").read_bytes())
+    target.exact("executor.sh", "/browse/executor-browse.zip", "application/zip",
+                 (site / "chrome/squishy-chrome-extension.zip").read_bytes())
     target.exact(SITE, "/privacy", "text/html", (site / "privacy.html").read_bytes())
     target.exact(SITE, "/browser/", "text/html", (browser / "index.html").read_bytes())
     for file in sorted(site.rglob("*")):
         if file.is_file():
             relative = file.relative_to(site).as_posix()
             path = "/" if relative == "index.html" else "/" + quote(relative)
-            if file.suffix in (".gz", ".dmg", ".deb", ".zip"):
+            if file.suffix in (".gz", ".dmg", ".deb", ".zip", ".exe"):
                 target.archive(path, file)
             else:
                 target.exact(SITE, path, TYPES.get(file.suffix, "application/octet-stream"), file.read_bytes())

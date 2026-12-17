@@ -16,7 +16,7 @@ struct Home: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 0) {
-                horizon
+                masthead
                 Group {
                     if fresh {
                         introduction
@@ -87,32 +87,29 @@ struct Home: View {
         }
     }
 
-    private var horizon: some View {
-        let height = min(
-            365,
-            max(
-                duo.topRightExclusionRect.maxY + 26, 188,
-                duo.viewportSize.height * (fresh && !typeSize.isAccessibilitySize ? 0.42 : 0.31)))
-        // On phones with a Dynamic Island, leave sky behind the status bar and
-        // Space switcher so neither can obscure the center of the illustration.
-        let sky = duo.hasTopRightCutout ? 0 : duo.topBarInset
-        let skyColor = Color(hex: scheme == .dark ? "#11152d" : "#b7d5fc")
-        return
-            skyColor
-            .frame(height: height)
-            .overlay(alignment: .bottom) {
-                Image("Horizon").resizable().scaledToFill()
-                    .frame(height: height - sky)
-                    .clipped()
-                    .overlay(alignment: .top) {
-                        if sky > 0 {
-                            LinearGradient(colors: [skyColor, .clear], startPoint: .top, endPoint: .bottom)
-                                .frame(height: 24)
-                        }
+    private var masthead: some View {
+        let size: CGFloat = fresh && !typeSize.isAccessibilitySize ? 104 : 68
+        return Color(hex: scheme == .dark ? "#1c1b19" : "#f3efe7")
+            .overlay {
+                Canvas { context, bounds in
+                    var grid = Path()
+                    for x in stride(from: 0, through: bounds.width, by: 20) {
+                        grid.move(to: CGPoint(x: x, y: 0))
+                        grid.addLine(to: CGPoint(x: x, y: bounds.height))
                     }
+                    for y in stride(from: 0, through: bounds.height, by: 20) {
+                        grid.move(to: CGPoint(x: 0, y: y))
+                        grid.addLine(to: CGPoint(x: bounds.width, y: y))
+                    }
+                    context.stroke(grid, with: .color(.primary.opacity(0.08)), lineWidth: 0.5)
+                }
+            }
+            .overlay {
+                Image("ExecutorMark").resizable().scaledToFit().frame(width: size)
+                    .padding(.top, duo.topBarInset + 26)
                     .accessibilityHidden(true)
             }
-            .clipped()
+            .frame(height: max(duo.topRightExclusionRect.maxY + 26, duo.topBarInset + size + 130))
             .overlay(alignment: .top) {
                 HStack(spacing: 12) {
                     Menu {
@@ -145,12 +142,12 @@ struct Home: View {
     private var introduction: some View {
         let first = engine.spaces.count == 1 && engine.hosting?.pairedDevices.isEmpty != false
         return VStack(alignment: .leading, spacing: 14) {
-            Text(first ? "Welcome to Squishy" : space.name)
+            Text(first ? "Executor Browse" : space.name)
                 .font(.system(.title, design: .rounded, weight: .bold))
                 .accessibilityAddTraits(.isHeader)
             let layout = wide ? AnyLayout(HStackLayout(spacing: 40)) : AnyLayout(VStackLayout(spacing: 0))
             layout {
-                homeLink("Pair a device", "Sync tabs, favorites and sign-ins.", "qrcode.viewfinder", .pairing)
+                homeLink("Pair a device", "Sync history, favorites and sign-ins.", "qrcode.viewfinder", .pairing)
                 if !wide { Divider().padding(.leading, 60) }
                 if engine.spaces.count == 1 {
                     homeLink("New Space", "Keep your accounts separate.", "square.stack.3d.up", .newSpace)

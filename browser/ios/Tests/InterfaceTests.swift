@@ -5,6 +5,12 @@ import XCTest
 @testable import Squishy
 
 final class InterfaceTests: XCTestCase {
+    func testAppBranding() {
+        XCTAssertEqual(Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String, "Executor Browse")
+        XCTAssertEqual(Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String, "Executor Browse")
+        XCTAssertNotNil(UIImage(named: "ExecutorMark"))
+    }
+
     func testHorizontalSwipesRespectDirectionAndIgnoreVerticalScrolling() {
         let left = CGSize(width: -90, height: 10)
         let right = CGSize(width: 90, height: -10)
@@ -107,6 +113,46 @@ final class InterfaceTests: XCTestCase {
             }
         }
         try await space.retire()
+    }
+
+    @MainActor
+    func testDuoToolbarCollapseKeepsStatusBarVisible() async throws {
+        let id = UUID().uuidString
+        let root = URL.temporaryDirectory.appending(path: id)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: id))
+        let engine = SyncEngine(directory: root, defaults: defaults)
+        await engine.activate()
+        addTeardownBlock { @MainActor in
+            await engine.suspend()
+            for space in engine.spaces { try await space.retire() }
+            defaults.removePersistentDomain(forName: id)
+            try FileManager.default.removeItem(at: root)
+        }
+        let space = try XCTUnwrap(engine.current)
+        let duo = DuoCutoutGeometry(
+            viewportSize: CGSize(width: 669, height: 951),
+            safeAreaInsets: EdgeInsets(top: 82, leading: 0, bottom: 34, trailing: 0),
+            topRightExclusionRect: .zero, hasTopRightCutout: false, isWideDisplay: true,
+            source: "test", isDuo: true)
+        engine.updateDuoGeometry(duo)
+        engine.open(try XCTUnwrap(URL(string: "https://scroll.invalid/")), in: space)
+        let tab = try XCTUnwrap(space.current)
+        let web = try XCTUnwrap(tab.view)
+        let host = UIHostingController(rootView: BrowserView(engine: engine))
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true }
+        for compact in [false, true, false] {
+            tab.collapsed = compact
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            if #available(iOS 27, *) {
+                XCTAssertEqual(web.obscuredContentInsets.top, compact ? 46 : 84)
+            }
+            XCTAssertFalse(host.prefersStatusBarHidden)
+        }
     }
 
     func testUnfoldedDuoCollapsesBothRowsWithoutMovingTheScrollOrigin() {

@@ -1,6 +1,6 @@
-# Squishy Software distribution
+# Executor Browse distribution
 
-[The browser page](https://squishy.software/browser/) and its
+[The browser page](https://executor.sh/browse) and its
 [read-only Git catalog](https://git.squishy.software/squishy.software/browser)
 carry the same install instructions and release catalogs. The catalog has a separate
 history. Never mirror the private workspace into it.

@@ -1161,6 +1161,8 @@ pub struct P2pNode {
     caps: Arc<Vec<String>>,
     active: ActivePeerMap,
     enabled: Arc<AtomicBool>,
+    // An explicit stop or settings change supersedes a join still on the wire.
+    hosting_revision: Arc<Mutex<u64>>,
     handler: Arc<std::sync::Mutex<Option<Arc<dyn P2pHandler>>>>,
     /// Node-level block scheduler: survives sessions, so reconnects resume.
     transfers: Arc<std::sync::Mutex<Transfers>>,
@@ -1275,6 +1277,7 @@ impl P2pNode {
             caps: Arc::new(caps),
             active: Arc::new(Mutex::new(HashMap::new())),
             enabled: Arc::new(AtomicBool::new(enabled)),
+            hosting_revision: Arc::default(),
             handler: Arc::default(),
             transfers: Arc::new(std::sync::Mutex::new(Transfers::new())),
             manifests: Arc::new(std::sync::Mutex::new(ManifestAssembler::new())),
@@ -1350,10 +1353,13 @@ impl P2pNode {
 
     /// Persistently enables/disables P2P hosting. Disabling closes every live session.
     pub async fn set_enabled(&self, enabled: bool) -> Result<()> {
+        let mut revision = self.hosting_revision.lock().await;
         self.store
             .set_setting("hosting_enabled", enabled.to_string())
             .await?;
+        *revision += 1;
         self.enabled.store(enabled, Ordering::SeqCst);
+        drop(revision);
         if !enabled {
             self.close_all(CloseReason::HostingDisabled).await;
         }
@@ -1362,7 +1368,10 @@ impl P2pNode {
 
     /// Stops P2P activity until re-enabled (not persisted across restarts).
     pub async fn stop(&self) {
+        let mut revision = self.hosting_revision.lock().await;
+        *revision += 1;
         self.enabled.store(false, Ordering::SeqCst);
+        drop(revision);
         self.close_all(CloseReason::HostingDisabled).await;
     }
 
@@ -1723,6 +1732,10 @@ impl P2pNode {
         &self,
         vault_ids: Option<Vec<String>>,
     ) -> Result<(String, String, Vec<String>)> {
+        ensure!(
+            self.is_enabled(),
+            crate::sync::bad_request("Turn on sync before creating a pairing code")
+        );
         let vault_ids = match vault_ids {
             Some(ids) => {
                 ensure!(
@@ -1772,6 +1785,7 @@ impl P2pNode {
 
     pub async fn join_pair_ticket(&self, raw: &str) -> Result<PeerRecord> {
         let ticket = Self::parse_ticket(raw)?;
+        let revision = *self.hosting_revision.lock().await;
         ensure!(
             ticket.node_id != self.node_id(),
             "Cannot pair a node with itself"
@@ -1823,7 +1837,16 @@ impl P2pNode {
             addr_json: serde_json::to_string(&peer_addr)?,
             role: peer_role,
         };
+        let current = self.hosting_revision.lock().await;
+        ensure!(
+            revision == *current && !*self.engine.stop.borrow(),
+            "Sync settings changed while pairing. Request a new code to try again."
+        );
         self.store.join_pairing(peer, ticket.secret, vaults).await?;
+        if !*self.engine.stop.borrow() {
+            self.enabled.store(true, Ordering::SeqCst);
+        }
+        drop(current);
         self.refresh_grants().await;
         let peer = self
             .store
@@ -5569,6 +5592,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sidecar_enables_sync_only_after_a_successful_join() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let a = loopback_peer(&dir.path().join("a"), "a").await?;
+        let path = dir.path().join("desktop");
+        let (key, id) = load_or_create_node_identity(&path)?;
+        let store = SyncStore::open(&path, id)?;
+        let b = P2pNode::bind(key, store.clone(), "desktop".into(), true, true).await?;
+        assert!(!b.is_enabled());
+        assert!(b.create_pair_ticket(None).await.is_err());
+        assert!(b.join_pair_ticket("invalid").await.is_err());
+        assert!(!b.is_enabled());
+        assert_eq!(store.setting("hosting_enabled").await?, None);
+
+        let (code, _, _) = a.create_pair_ticket(None).await?;
+        let mut received = store.subscribe_ops();
+        b.join_pair_ticket(&code).await?;
+        assert!(b.is_enabled());
+        assert!(store.hosting_enabled(true).await?);
+        write_cookie(&a.store, "joined.test").await?;
+        timeout(Duration::from_secs(10), received.recv()).await??;
+        assert!(b.is_connected(&a.node_id()).await);
+
+        b.set_enabled(false).await?;
+        assert!(b.join_pair_ticket(&code).await.is_err());
+        assert!(!b.is_enabled());
+        assert!(!store.hosting_enabled(true).await?);
+        a.shutdown().await;
+        b.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn sidecar_peer_command_does_not_open_headless_while_native_reconnects() -> Result<()> {
         use crate::browser::BrowserManager;
         use crate::protocol::{AppState, Hub, PeerServices};
@@ -5602,7 +5657,7 @@ mod tests {
                 .await;
             let (status, message) = crate::sync::api_err(result.unwrap_err());
             assert_eq!(status, axum::http::StatusCode::SERVICE_UNAVAILABLE);
-            assert!(message.contains("Squishy Browser"), "{message}");
+            assert!(message.contains("Executor Browse"), "{message}");
             assert!(browser.statuses().await.is_empty());
         }
         browser.shutdown().await;

@@ -22,6 +22,13 @@
 #include "base/no_destructor.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
+#if BUILDFLAG(IS_MAC)
+#include "base/base_paths.h"
+#include "base/scoped_environment_variable_override.h"
+#include "base/test/scoped_path_override.h"
+#include "chrome/browser/ui/views/squishy_shell/host_startup.h"
+#endif
+
 namespace squishy_shell::sidecar {
 namespace {
 
@@ -86,7 +93,7 @@ TEST(SquishySidecar, FindsTheBundledBinary) {
   const base::FilePath resources = Abs("/A.app/Contents/Resources/sq");
   const base::FilePath beside = exe.AppendASCII("sq");
 #elif BUILDFLAG(IS_WIN)
-  const base::FilePath exe = Abs("/Squishy");
+  const base::FilePath exe = Abs("/Executor Browse");
   const base::FilePath resources = exe.AppendASCII("resources\\sq.exe");
   const base::FilePath beside = exe.AppendASCII("sq.exe");
 #else
@@ -115,6 +122,54 @@ TEST(SquishySidecar, FindsTheBundledBinary) {
   // A packaged build is one that ships sq, whatever a switch says.
   EXPECT_EQ(beside, FindBundledBinary(exe, &FakeExists));
 }
+
+#if BUILDFLAG(IS_MAC)
+TEST(SquishySidecar, MacDesktopKeepsChromiumProfileSelection) {
+  base::ScopedTempDir temp;
+  ASSERT_TRUE(temp.CreateUniqueTempDir());
+  const auto contents = temp.GetPath().AppendASCII("A.app/Contents");
+  const auto exe = contents.AppendASCII("MacOS");
+  ASSERT_TRUE(base::CreateDirectory(exe));
+  ASSERT_TRUE(base::CreateDirectory(contents.AppendASCII("Helpers")));
+  ASSERT_TRUE(base::WriteFile(contents.AppendASCII("Helpers/sq"), "sq"));
+  base::ScopedPathOverride executable_dir(base::DIR_EXE, exe);
+  const auto service = temp.GetPath().AppendASCII("service");
+  base::ScopedEnvironmentVariableOverride profile("SQUISHY_PROFILE",
+                                                   service.value());
+
+  base::CommandLine desktop(base::CommandLine::NO_PROGRAM);
+  EXPECT_FALSE(PrepareHostStartup(desktop));
+  EXPECT_FALSE(desktop.HasSwitch("user-data-dir"));
+
+  const auto custom = temp.GetPath().AppendASCII("custom");
+  desktop.AppendSwitchPath("user-data-dir", custom);
+  EXPECT_FALSE(PrepareHostStartup(desktop));
+  EXPECT_EQ(custom, desktop.GetSwitchValuePath("user-data-dir"));
+
+  base::CommandLine headless(base::CommandLine::NO_PROGRAM);
+  headless.AppendSwitch("headless");
+  EXPECT_FALSE(PrepareHostStartup(headless));
+  EXPECT_EQ(service, headless.GetSwitchValuePath("user-data-dir"));
+
+  desktop.AppendSwitch("malleable-sync-url");
+  EXPECT_EQ(1, PrepareHostStartup(desktop));
+}
+
+TEST(SquishySidecar, FindsInstalledMacHelperWithoutOverrides) {
+  const auto contents = Abs("/Applications/Executor Browse.app/Contents");
+  const auto exe = contents.AppendASCII("MacOS");
+  const auto helper = contents.AppendASCII("Helpers/sq");
+  FakeEnvironment env;
+  base::CommandLine command(base::CommandLine::NO_PROGRAM);
+  Files() = {helper};
+  EXPECT_EQ(helper, FindBundledBinary(exe, &FakeExists));
+  EXPECT_EQ(helper, FindBinary(command, env, exe, &FakeExists));
+
+  Files().insert(exe.AppendASCII("sq"));
+  Files().insert(contents.AppendASCII("Resources/sq"));
+  EXPECT_EQ(helper, FindBundledBinary(exe, &FakeExists));
+}
+#endif
 
 TEST(SquishySidecar, PortAndDataDir) {
   FakeEnvironment env;
@@ -399,7 +454,8 @@ TEST(SquishySidecar, PublicRepliesOnlyCarryProtocolFields) {
     "pairedDevices": [{"deviceId": "d", "address": "iroh", "key": "leak"}],
     "connectedDevices": [
       {"deviceId": "d", "role": "headless", "online": true, "token": "x"},
-      {"deviceId": "e", "role": "admin", "online": true}]})"));
+      {"deviceId": "e", "role": "admin", "online": true}]})"))
+                               .value();
   EXPECT_FALSE(status.contains("secretKey"));
   // iroh pairing has no LAN host: its addresses never reach the shell.
   EXPECT_FALSE(status.contains("localAddresses"));
@@ -417,7 +473,8 @@ TEST(SquishySidecar, PublicRepliesOnlyCarryProtocolFields) {
                  "createdAt": 1, "token": "leak", "vaultIds": ["*"]}],
     "pending": [{"requestId": "r", "clientName": "x", "requestedAt": 2,
                  "codeVerifier": "leak"}],
-    "total": 1, "hasMore": false})"));
+    "total": 1, "hasMore": false})"))
+                                .value();
   const auto& client = (*clients.FindList("clients"))[0].GetDict();
   EXPECT_FALSE(client.contains("token"));
   EXPECT_EQ("c", *client.FindString("id"));
@@ -426,10 +483,12 @@ TEST(SquishySidecar, PublicRepliesOnlyCarryProtocolFields) {
   EXPECT_EQ(1, clients.FindInt("total"));
 
   // Only its creation returns the one-time token.
-  base::DictValue token = PublicReply(
-      "agentAccess.createHeadlessToken",
-      Json(R"({"clientId": "c", "name": "n", "token": "t", "createdAt": 3,
-               "vaultIds": ["work"], "hash": "leak"})"));
+  base::DictValue token =
+      PublicReply(
+          "agentAccess.createHeadlessToken",
+          Json(R"({"clientId": "c", "name": "n", "token": "t", "createdAt": 3,
+               "vaultIds": ["work"], "hash": "leak"})"))
+          .value();
   EXPECT_EQ("t", *token.FindString("token"));
   EXPECT_FALSE(token.contains("hash"));
   EXPECT_EQ(Json(R"({"ok": true})"), PublicReply("agentAccess.revokeClient",
@@ -440,7 +499,8 @@ TEST(SquishySidecar, PublicRepliesOnlyCarryProtocolFields) {
 
   base::DictValue vaults = PublicReply("vaults.list", Json(R"({
     "vaults": [{"vaultId": "work", "instanceId": "chosen", "name": "Work", "dek": "leak"}],
-    "bindings": [{"contextId": "default", "vaultId": "work"}]})"));
+    "bindings": [{"contextId": "default", "vaultId": "work"}]})"))
+                               .value();
   EXPECT_FALSE((*vaults.FindList("vaults"))[0].GetDict().contains("dek"));
   EXPECT_EQ("chosen", *(*vaults.FindList("vaults"))[0].GetDict().FindString(
                            "instanceId"));
@@ -450,10 +510,90 @@ TEST(SquishySidecar, PublicRepliesOnlyCarryProtocolFields) {
   EXPECT_EQ(1u, vaults.FindList("bindings")->size());
   base::DictValue conflicts = PublicReply("conflicts.list", Json(R"({
     "conflicts": [{"conflictId": "k", "siteKey": "github.com",
-                   "winnerEpoch": 3, "loserEpoch": 2, "cookies": []}]})"));
+                   "winnerEpoch": 3, "loserEpoch": 2, "cookies": []}]})"))
+                                  .value();
   const auto& conflict = (*conflicts.FindList("conflicts"))[0].GetDict();
   EXPECT_FALSE(conflict.contains("cookies"));
   EXPECT_EQ(3, conflict.FindInt("winnerEpoch"));
+}
+
+TEST(SquishySidecar, PendingScopesArePublicOnlyAsCompleteLists) {
+  const auto result = PublicReply("agentAccess.listClients", Json(R"({
+    "pending": [
+      {"requestId":"one", "clientName":"Editor", "requestedAt":1, "expiresAt":2,
+       "redirectUri":"http://localhost/cb", "vaultIds":["work","home-2"],
+       "pollSecret":"private", "token":"private", "scope":"full"},
+      {"requestId":"all", "vaultIds":["*"]},
+      {"requestId":"old"},
+      {"requestId":"bad", "vaultIds":["work", {"key":"private"}]},
+      {"requestId":"invalid", "vaultIds":["work", "bad id"]},
+      {"requestId":"empty", "vaultIds":[]},
+      {"requestId":"wrong", "vaultIds":"work"}
+    ]})"));
+  ASSERT_TRUE(result.has_value());
+  EXPECT_EQ(Json(R"({"clients":[], "pending":[
+      {"requestId":"one", "clientName":"Editor", "requestedAt":1, "expiresAt":2,
+       "redirectUri":"http://localhost/cb", "vaultIds":["work","home-2"]},
+      {"requestId":"all", "vaultIds":["*"]},
+      {"requestId":"old"}, {"requestId":"bad"}, {"requestId":"invalid"},
+      {"requestId":"empty"}, {"requestId":"wrong"}
+    ]})"),
+            *result);
+}
+
+TEST(SquishySidecar, CreateReturnsOnlyPublicFieldsOfNestedVault) {
+  EXPECT_EQ(Json(R"({
+    "vaultId":"work","instanceId":"chosen","name":"Work","color":"#4f46e5",
+    "createdAt":1797527502738,"isDefault":false})"),
+            PublicReply("vaults.create", Json(R"({
+    "ok":true,"vaultId":"wrong","token":"leak",
+    "vault":{"vaultId":"work","instanceId":"chosen","name":"Work",
+             "color":"#4f46e5","createdAt":1797527502738,"isDefault":false,
+             "updatedAt":1797527502738,"contextIds":[],"keyId":"private",
+             "dek":"leak","token":"leak"}})")));
+}
+
+TEST(SquishySidecar, RejectsMalformedCreateReplies) {
+  const auto vault =
+      Json(R"({"vaultId":"work","name":"Work","color":"#4f46e5"})");
+  auto reply = Json(R"({"ok":true})");
+  reply.Set("vault", vault.Clone());
+  EXPECT_EQ(vault, PublicReply("vaults.create", reply));
+
+  auto rejects = [](const base::DictValue& response) {
+    auto result = PublicReply("vaults.create", response);
+    ASSERT_FALSE(result.has_value());
+    EXPECT_EQ(
+        "Could not verify the new Identity. Check the list before retrying.",
+        result.error());
+  };
+  rejects(vault);
+  rejects(Json(R"({"ok":true})"));
+  rejects(Json(R"({"ok":true,"vault":[]})"));
+  for (const char* key : {"vaultId", "name", "color"}) {
+    SCOPED_TRACE(key);
+    auto invalid = reply.Clone();
+    invalid.FindDict("vault")->Remove(key);
+    rejects(invalid);
+    invalid.FindDict("vault")->Set(key, "");
+    rejects(invalid);
+  }
+  for (const char* key :
+       {"vaultId", "name", "color", "instanceId", "createdAt", "isDefault"}) {
+    SCOPED_TRACE(key);
+    auto invalid = reply.Clone();
+    invalid.FindDict("vault")->Set(key, base::DictValue().Set("token", "leak"));
+    rejects(invalid);
+  }
+  auto invalid_instance = reply.Clone();
+  invalid_instance.FindDict("vault")->Set("instanceId", "");
+  rejects(invalid_instance);
+  reply.Remove("ok");
+  rejects(reply);
+  reply.Set("ok", false);
+  rejects(reply);
+  reply.Set("ok", "true");
+  rejects(reply);
 }
 
 TEST(SquishySidecar, PublicErrors) {

@@ -253,7 +253,7 @@ test("all three sky volumes evolve, pause in hidden tabs and respect reduced mot
   await page.emulateMedia({ reducedMotion: "reduce" });
   await waitFrames();
   await paused();
-  await page.locator("#pip-toy").click({ trial: true, timeout: 2000 });
+  await page.locator("#tab-youtube").click({ trial: true, timeout: 2000 });
 });
 
 test("mobile twilight keeps header and lead text readable through the ink change", async t => {

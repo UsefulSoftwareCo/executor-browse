@@ -1,6 +1,6 @@
-## Verify a Squishy Browser download
+## Verify an Executor Browse download
 
-These signed catalogs cover Squishy Browser. The standalone companion has its own installer and checksum manifest. Never substitute an alpha hub for a unified companion.
+The signed catalogs for Executor Browse identify the product as `Squishy Browser`. The standalone companion has its own installer and checksum manifest. Never substitute an alpha hub for a unified companion.
 
 Initial installation trusts this HTTPS guide and its public key. Use Python 3.9+ with `cryptography`. If needed, run `python3 -m venv .venv && . .venv/bin/activate && python3 -m pip install cryptography` in your private download directory.
 
@@ -58,17 +58,18 @@ item, name = matches[0], files[target]
 path = f"releases/{version}/{name}"
 if item["url"] != path or type(item["bytes"]) is not int or item["bytes"] <= 0:
     sys.exit("Invalid release entry")
-with get(path) as response, tempfile.NamedTemporaryFile(dir=".") as out:
-    digest = hashlib.sha256()
-    while chunk := response.read(1048576):
-        if out.tell() + len(chunk) > item["bytes"]:
-            sys.exit("Download too large")
-        digest.update(chunk)
-        out.write(chunk)
-    if out.tell() != item["bytes"] or digest.hexdigest() != item["sha256"]:
-        sys.exit("Size or SHA-256 mismatch")
-    out.flush()
-    os.link(out.name, name)
+with tempfile.TemporaryDirectory(dir=".") as directory:
+    temp = os.path.join(directory, "download")
+    with get(path) as response, open(temp, "xb") as out:
+        digest = hashlib.sha256()
+        while chunk := response.read(1048576):
+            if out.tell() + len(chunk) > item["bytes"]:
+                sys.exit("Download too large")
+            digest.update(chunk)
+            out.write(chunk)
+        if out.tell() != item["bytes"] or digest.hexdigest() != item["sha256"]:
+            sys.exit("Size or SHA-256 mismatch")
+    os.link(temp, name)
 print("Verified", version, name)
 ```
 

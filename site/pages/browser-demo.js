@@ -4,20 +4,20 @@
   const all = (selector) => [...study.querySelectorAll(selector)];
   const icon = (id) => '<svg aria-hidden="true" viewBox="0 0 24 24"><use href="#' + id + '"/></svg>';
   const sites = { amazon: "Amazon", reddit: "Reddit", youtube: "YouTube", home: "New tab" };
-  const domain = (key) => (key === "home" ? "squishy.software" : key + ".com");
-  const mark = (key) =>
-    key === "home" ? '<svg viewBox="0 0 48 48"><use href="#pip"/></svg>' : icon(key + "-mark");
+  const domain = (key) => (key === "home" ? "executor.sh/browse" : key + ".com");
+  const mark = (key) => icon(key === "home" ? "executor-mark" : key + "-mark");
   const defaults = ["amazon", "reddit", "youtube"];
   const tabs = [...defaults];
+  let visits = [...defaults];
   const choices = defaults
     .map((k) => '<button data-open="' + k + '">' + mark(k) + sites[k] + "</button>")
     .join("");
   $(".shortcuts").innerHTML = choices;
   const colors = [
-    ["Lavender", "#b997ff", 0],
-    ["Rose", "#ffa5cc", 60],
-    ["Sky", "#8ec8ff", -45],
-    ["Mint", "#77dcc6", -112],
+    ["Lavender", "#b997ff"],
+    ["Rose", "#ffa5cc"],
+    ["Sky", "#8ec8ff"],
+    ["Mint", "#77dcc6"],
   ];
   $(".colors").innerHTML = colors
     .map(
@@ -60,7 +60,7 @@
     text.classList.add("flash");
   }
   function shop() {
-    $("#devices").style.setProperty("--toy", (active === "amazon" ? colors[color][2] : 0) + "deg");
+    $("#devices").style.setProperty("--sticker-edge", colors[color][1]);
     all("[data-color]").forEach((el, i) => el.setAttribute("aria-pressed", i === color));
     const total = cart.reduce((a, b) => a + b, 0);
     $(".qty").textContent = total;
@@ -85,7 +85,6 @@
     seek.style.setProperty("--pos", seconds * 5 + "%");
     $(".timecode").textContent = clock + " / 0:20";
     $(".phone-action time").textContent = clock;
-    $("#devices").style.setProperty("--jump", -11 * Math.abs(Math.sin(seconds * 1.6)) + "%");
     for (const canvas of skies) {
       canvas.dataset.progress = Math.min(1, t);
       canvas.dataset.elevation = 1 + 42 * Math.sin(Math.PI * t);
@@ -126,7 +125,6 @@
   });
   function leaveFilm() {
     play(false);
-    $("#devices").style.removeProperty("--jump");
     for (const canvas of skies) {
       for (const key of ["elevation", "progress", "filmTime"]) delete canvas.dataset[key];
       canvas.dispatchEvent(new Event("filmframe"));
@@ -161,7 +159,7 @@
           "</button></div>",
       )
       .join("");
-    $(".linux-tabs").innerHTML = tabs
+    $(".linux-history").innerHTML = visits
       .map(
         (k) =>
           '<button class="' +
@@ -183,13 +181,13 @@
     const [brand, title, actions] = {
       amazon: [
         $(".amz-logo").outerHTML,
-        "Pip the Squishy Stress Toy",
+        "Executor Logo Sticker",
         '<button class="add" data-action="add"></button>',
       ],
       reddit: [mark("reddit") + "reddit", $(".post strong").textContent, $(".post-actions").innerHTML],
       youtube: [
         mark("youtube") + "YouTube",
-        "A day with Pip",
+        "A day in the sky",
         '<button data-action="play" aria-label="Play film">' + icon("play") + "<time></time> / 0:20</button>",
       ],
       home: ["", "", ""],
@@ -205,12 +203,13 @@
     }
     log("3 devices in sync");
   }
-  function open(key, record = true) {
+  function open(key, navigation = "visit") {
     if (!Object.hasOwn(sites, key)) return;
     hide();
     if (active === "youtube" && key !== active) leaveFilm();
     if (!tabs.includes(key)) tabs.push(key);
-    if (record && key !== active) trail.splice(++index, Infinity, key);
+    if (navigation !== "close" && key !== "home") visits = [key, ...visits.filter((site) => site !== key)];
+    if (navigation !== "traverse" && key !== active) trail.splice(++index, Infinity, key);
     active = key;
     render();
     if (location.protocol === "https:" && (active !== "amazon" || Object.hasOwn(sites, location.hash.slice(1))))
@@ -219,12 +218,12 @@
   function close(key) {
     const i = tabs.indexOf(key);
     tabs.splice(i, 1);
-    open(active === key ? tabs[Math.min(i, tabs.length - 1)] || "home" : active);
+    open(active === key ? tabs[Math.min(i, tabs.length - 1)] || "home" : active, "close");
     $(".current [role=tab]").focus({ preventScroll: true });
   }
   function cartPanel() {
     const items = cart
-      .map((n, i) => (n ? "<p>" + n + " × " + colors[i][0] + " Pip · $" + (14.99 * n).toFixed(2) + "</p>" : ""))
+      .map((n, i) => (n ? "<p>" + n + " × " + colors[i][0] + " sticker · $" + (14.99 * n).toFixed(2) + "</p>" : ""))
       .join("");
     show(
       "Demo cart",
@@ -240,8 +239,8 @@
       open(key);
       if (isTab) $(".current [role=tab]").focus({ preventScroll: true });
     } else if (remove) close(remove);
-    else if (b.matches(".back")) open(trail[--index], false);
-    else if (b.matches(".forward")) open(trail[++index], false);
+    else if (b.matches(".back")) open(trail[--index], "traverse");
+    else if (b.matches(".forward")) open(trail[++index], "traverse");
     else if (b.matches(".plus")) open("home");
     else if (b.matches(".reload")) {
       if (active === "youtube") {
@@ -252,11 +251,7 @@
       log("Tab refreshed");
     } else if (b.matches(".dismiss")) hide();
     else if (b.matches(".address,.phone-tabs")) show("Open a demo tab", choices);
-    else if (b.matches(".synced"))
-      show(
-        "3 devices in sync",
-        ["Laptop", "Phone", "Linux box"].map((x) => "<p>" + x + " · " + domain(active) + "</p>").join(""),
-      );
+    else if (b.matches(".synced")) show("Synced history", "<p>Laptop</p><p>Phone</p><p>Linux box</p>");
     else if (tone !== undefined) {
       color = Number(tone);
       shop();
@@ -273,15 +268,15 @@
       log("Cart emptied");
     } else if (action === "search")
       show(
-        "Results for “squishy”",
-        '<button data-open="amazon">' + mark("home") + "Pip the Squishy Stress Toy · $14.99</button>",
+        "Results for “executor”",
+        '<button data-open="amazon">' + mark("home") + "Executor Logo Sticker · $14.99</button>",
       );
     else if (action === "vote") {
       voted = !voted;
       vote();
       log(voted ? "Upvoted" : "Vote removed");
     } else if (action === "comments")
-      show("2 comments", "<p>Can I squish it?</p><p>Yep! Grab Pip and give it a stretch.</p>");
+      show("2 comments", "<p>Does it sync tabs too?</p><p>Yes! Try switching tabs above.</p>");
     else if (action === "play") play(!playing);
   });
   document.addEventListener("pointerdown", (e) => {

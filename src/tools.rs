@@ -1,6 +1,6 @@
 //! The canonical browser tools, shared by MCP (stdio + HTTP), `POST /v1/tools/{name}` (CLI)
 //! and peer commands. Every call is authorized against the caller's identity scope, then routed:
-//! `auto` → attached native Squishy Browser → attached extension (with `tab-commands`) → the
+//! `auto` → attached native Executor Browse → attached extension (with `tab-commands`) → the
 //! identity's isolated headless Chromium; or an explicit `native` / `extension` / `headless` /
 //! `<clientId>` / `<peer name or nodeId>` target.
 
@@ -38,7 +38,7 @@ fn canonical(name: &str) -> &str {
 }
 
 /// Arguments naming the identity a call operates on, in precedence order. `vault` / `vaultId` are
-/// the original names; Squishy Browser's sidecar and older agents still send them.
+/// the original names; Executor Browse's sidecar and older agents still send them.
 const IDENTITY_KEYS: [&str; 4] = ["identity", "identityId", "vault", "vaultId"];
 const IDENTITY_PROP: &str = r#"{ "type": "string", "description": "Identity id; defaults to the daemon's default identity" }"#;
 const VAULT_PROP: &str =
@@ -46,7 +46,7 @@ const VAULT_PROP: &str =
 const IDENTITY_ID_PROP: &str = r#"{ "type": "string", "description": "Identity id" }"#;
 const VAULT_ID_PROP: &str =
     r#"{ "type": "string", "description": "Deprecated alias for `identityId`" }"#;
-const TARGET_PROP: &str = r#"{ "type": "string", "description": "\"auto\" (default: live Squishy Browser, then extension, then headless), \"native\", \"extension\", \"headless\", a client id, or a paired device name or node id. Local keywords are case-insensitive. Use the full node id for a device with a reserved or ambiguous name." }"#;
+const TARGET_PROP: &str = r#"{ "type": "string", "description": "\"auto\" (default: Executor Browse, then the extension, then headless Chromium), \"native\", \"extension\", \"headless\", a client id, or a paired device name or node id. Local keywords are case-insensitive. Use the full node id for a device with a reserved or ambiguous name." }"#;
 const TAB_PROP: &str = r#"{ "type": "string", "description": "Tab id. Required when multiple native web tabs are open in the selected Space." }"#;
 
 fn schema(props: &[(&str, &str)], required: &[&str]) -> Value {
@@ -64,7 +64,7 @@ pub fn tool_definitions() -> Value {
     json!([
         {
             "name": "browser_status",
-            "description": "Daemon health, P2P state, attached browser clients, identities, headless browsers and sync counts.",
+            "description": "Check the Executor Browse daemon, peer connections, attached browsers, identities, headless browsers and sync counts.",
             "inputSchema": schema(&[], &[]),
         },
         {
@@ -245,7 +245,7 @@ async fn route(
             .map(Route::Client)
             .ok_or_else(|| {
                 unavailable(format!(
-                    "No live Squishy Browser client is attached for identity '{vault}'"
+                    "No live Executor Browse client is attached for identity '{vault}'"
                 ))
             }),
         "extension" => hub

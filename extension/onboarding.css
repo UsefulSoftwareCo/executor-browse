@@ -22,9 +22,9 @@ h1 {
   font-size: 26px;
   letter-spacing: -0.85px;
 }
-.mochi {
-  width: 82px;
-  margin-left: -12px;
+.mark {
+  width: 44px;
+  height: 44px;
 }
 a {
   color: var(--act);
@@ -442,9 +442,9 @@ textarea {
   h1 {
     font-size: 18px;
   }
-  .mochi {
-    width: 48px;
-    margin-left: 0;
+  .mark {
+    width: 32px;
+    height: 32px;
   }
   nav {
     display: grid;

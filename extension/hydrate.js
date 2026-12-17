@@ -586,7 +586,7 @@
       }
     }
     failed ||= lingering;
-    const reason = failed ? "Rollback incomplete. Recover the saved original from Squishy." : error.message;
+    const reason = failed ? "Rollback incomplete. Recover the saved original from Executor Browse." : error.message;
     await request("hydrationComplete", { ok: false, error: reason, rolledBack: !failed });
     return { ok: false, error: reason };
   } finally {

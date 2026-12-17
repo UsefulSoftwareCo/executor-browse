@@ -95,12 +95,12 @@ base::expected<void, std::string> RetryDownload(
   net::NetworkTrafficAnnotationTag traffic_annotation =
       net::DefineNetworkTrafficAnnotation("squishy_shell_download_retry", R"(
         semantics {
-          sender: "Squishy shell downloads"
+          sender: "Executor Browse shell downloads"
           description:
             "Downloads a file again after its download was interrupted or "
             "cancelled and cannot be resumed."
           trigger:
-            "The user selects Retry on a failed download in the Malleable "
+            "The user selects Retry on a failed download in the Executor Browse "
             "shell's downloads list."
           data: "None"
           destination: WEBSITE

@@ -430,6 +430,8 @@ export const AgentRequest = S.Struct({
   requestedAt: S.Finite,
   expiresAt: S.optionalKey(S.Finite),
   redirectUri: S.optionalKey(S.String),
+  /** Only ["*"] confirms all Identities. Older hosts may omit the requested scope. */
+  vaultIds: S.optionalKey(S.Array(S.String)),
 });
 
 const clientOffset = S.Natural.check(S.isLessThanOrEqualTo(2_147_483_647));

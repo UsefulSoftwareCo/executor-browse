@@ -367,7 +367,7 @@ export function previewSettings(seed: PreviewSettings, emit: (event: ShellEvent)
 
       pending.delete(requestId);
 
-      return { ok: true, clientId: addClient(request.clientName, "interactive").clientId };
+      return { ok: true, clientId: addClient(request.clientName, "interactive", request.vaultIds).clientId };
     },
     "agentAccess.denyRequest": ({ requestId }) =>
       pending.delete(requestId) ? accessChanged() : { ok: false },

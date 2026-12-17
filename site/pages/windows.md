@@ -1,0 +1,3 @@
+**Windows 11 x64 beta** (`windows-x64`) — Setup is unsigned. Windows may display an unknown publisher warning. Ask before installing. Check the installer against the signed catalog and compare its SHA-256 with the website using `Get-FileHash .\Squishy-Browser-Setup.exe` in PowerShell. Keep Windows security protections enabled. If policy blocks unsigned software, wait for a signed release.
+
+Install as a standard user and launch Executor Browse from Start. Older builds appear as Squishy Browser. Setup includes the companion. Skip the standalone installer. To update, quit the browser and run the newer verified installer. If background sync is active, use Settings → Sync → Pause until restart before quitting.

@@ -90,7 +90,7 @@ with http.server.HTTPServer(("127.0.0.1", 0), Release) as server, tempfile.Tempo
             else:
                 proc = subprocess.run(cmd, input=script, env=env, capture_output=True, timeout=10)
                 if fails:
-                    assert proc.returncode > 0 and proc.stderr, proc
+                    assert proc.returncode > 0 and b"Executor Browse installer:" in proc.stderr, proc
                 else:
                     assert proc.returncode == status, proc
             assert not list(tmp.iterdir()), list(tmp.iterdir())
@@ -167,5 +167,5 @@ with http.server.HTTPServer(("127.0.0.1", 0), Release) as server, tempfile.Tempo
     files[sums] = manifest.replace(digest.encode(), hashlib.sha256(b"").hexdigest().encode())
     run(fails=True)
     server.shutdown()
-print("Squishy bootstrap tests passed")
+print("Executor Browse bootstrap tests passed")
 PY

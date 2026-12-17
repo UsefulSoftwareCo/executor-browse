@@ -17,8 +17,8 @@ const label = (name: string) => Locator.attr("aria-label", name);
 
 const text = (name: string) => Locator.text(name, { exact: true });
 
-const settings = Effect.gen(function* () {
-  const page = yield* TestHost.mount(SettingsPage, {});
+const settings = (initialSection: "agents" | "sync" | "identities") => Effect.gen(function* () {
+  const page = yield* TestHost.mount(SettingsPage, { initialSection });
   yield* TestHost.settle;
 
   const click = (selector: Locator.Locator) =>
@@ -68,7 +68,7 @@ it.effect("access pages include approved clients past the first hundred, even af
     });
 
     yield* bridge.install;
-    const { page, click } = yield* settings;
+    const { page, click } = yield* settings("agents");
     yield* click(text("Manage"));
     expect(page.all(label("Revoke Tool 100"))).toHaveLength(0);
     yield* click(label("Next clients"));
@@ -93,7 +93,7 @@ it.effect("an approved client waiting for code exchange expires before a later p
     });
 
     yield* bridge.install;
-    const { page, click } = yield* settings;
+    const { page, click } = yield* settings("agents");
     yield* click(text("Manage"));
     expect(page.text()).toContain("Waiting for sign-in");
     expired = true;
@@ -118,7 +118,7 @@ it.effect("missing cookie encryption warns about sign-ins while local MCP is rea
       }),
     }).install;
 
-    const { page } = yield* settings;
+    const { page } = yield* settings("agents");
     expect(page.text()).toContain("You may lose sign-ins on restart");
     expect(page.all(text("View steps"))).toHaveLength(0);
     expect(page.text()).toContain("signed-in desktop");
@@ -145,7 +145,7 @@ it.effect("copy uses the configured MCP URL and never creates a token", () =>
     });
 
     yield* bridge.install;
-    const { page, click } = yield* settings;
+    const { page, click } = yield* settings("agents");
     expect(page.text()).not.toContain("lose sign-ins");
     yield* click(label("Copy MCP URL"));
     expect(writeText).toHaveBeenCalledExactlyOnceWith("http://127.0.0.1:8137/mcp");
@@ -177,9 +177,9 @@ it.effect("both setup rows use the current endpoint and copy prompts without gra
     const status = { ...stopped, mcpPort: 8137, transportReady: true };
     const bridge = recordingBridge({ "hosting.getStatus": () => status });
     yield* bridge.install;
-    const { page, click } = yield* settings;
+    const { page, click } = yield* settings("agents");
 
-    for (const title of ["Connect an agent", "MCP server URL", "Local MCP ready", "Access & tokens"]) {
+    for (const title of ["Connect an agent", "MCP server URL", "Ready on this device", "Agent access"]) {
       expect(page.text()).toContain(title);
     }
 
@@ -191,6 +191,21 @@ it.effect("both setup rows use the current endpoint and copy prompts without gra
     const prompt = writeText.mock.calls[0][0];
     expect(prompt).toContain("http://127.0.0.1:8137/mcp");
     expect(prompt).toContain("wait for me to approve");
+    expect(prompt).toContain("title “Example Domain”");
+    expect(prompt).toContain("target “native”");
+    expect(page.text()).toContain("Paste it into your agent");
+    expect(prompt).toMatchInlineSnapshot(
+      `
+      "Connect to Executor Browse on this computer. Ask which Identity I want to use. Confirm Settings → Agents shows Ready on this device. Use http://127.0.0.1:8137/mcp. If unavailable, help me reopen Executor Browse and choose Check again. Don’t start another service.
+      Add that URL as an HTTP MCP server named “squishy”. If my client supports Executor Browse access requests, request only that Identity. Have me choose Review request and verify the client, request ID and Identity. Stop if the scope is unclear or broader than requested. For a matching request, wait for me to approve. Stop if I decline.
+      If this client needs a token or gets a 401 without a pending request, don’t wait for a dialog. Guide me to Settings → Agents → Manage. I’ll name the agent, select only the approved Identity, then choose Create token. I’ll save it privately as the HTTP bearer token in my client’s secret manager. Never ask for secrets in chat, read the control token or log credentials. Stop if secure setup is unsupported.
+      Reload MCP and list the available tools. Use the approved Identity and target “native” throughout. Open https://example.com/ in a new tab with browser_open_tab, omitting tabId. If no new tabId is returned, stop without guessing. Use browser_snapshot on that ID to verify the title “Example Domain” and the example.com host. Close only that tab with browser_close_tab even if verification fails. Report the browser, title and whether the tab closed. Never claim success just because the server was saved."
+    `,
+    );
+    expect(page.text()).toContain("Review request");
+    expect(page.text()).toContain("401");
+    expect(page.text()).toContain("secret manager");
+    expect(page.text()).toContain("Example Domain");
     expect(prompt).toContain("list the available tools");
     expect(prompt).not.toContain("without opening any tabs");
     expect(page.text()).not.toContain(prompt);
@@ -208,12 +223,17 @@ it.effect("both setup rows use the current endpoint and copy prompts without gra
     yield* click(label("Copy CLI prompt"));
     const cliPrompt = writeText.mock.calls[2][0];
     expect(cliPrompt).toContain(url);
-    expect(cliPrompt).toContain("add it to my PATH");
+    expect(cliPrompt).toContain("mcp --port 9100");
+    expect(cliPrompt).toContain("SQ_TOKEN");
+    expect(cliPrompt).not.toContain("add it to my PATH");
+    expect(cliPrompt).toContain("Example Domain");
     expect(cliPrompt).not.toContain("ask before changing my PATH");
     expect(cliPrompt).not.toContain("Stop if a token is required");
-    yield* click(label("Copy CLI command"));
-    expect(writeText).toHaveBeenLastCalledWith("export SQ_MCP_URL=" + url + " && sq tools");
+    yield* click(label("Copy MCP arguments"));
+    expect(writeText).toHaveBeenLastCalledWith('["mcp","--port","9100"]');
 
+    yield* click(text("All settings"));
+    yield* click(label("Sync"));
     yield* click(label("Copy Sync prompt"));
     const syncPrompt = writeText.mock.calls[4][0];
     expect(syncPrompt).toContain("creating a pairing code");
@@ -236,7 +256,7 @@ it.effect("clipboard denial reveals the requested prompt for manual copying", ()
     vi.stubGlobal("navigator", { clipboard: { writeText } });
     yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllGlobals()));
     yield* recordingBridge({}).install;
-    const { page, click } = yield* settings;
+    const { page, click } = yield* settings("agents");
 
     yield* click(label("Copy Agent prompt"));
     expect(page.text()).toContain(writeText.mock.calls[0][0]);
@@ -245,6 +265,8 @@ it.effect("clipboard denial reveals the requested prompt for manual copying", ()
     expect(page.text()).toContain(writeText.mock.calls[1][0]);
     expect(page.text()).not.toContain(writeText.mock.calls[0][0]);
 
+    yield* click(text("All settings"));
+    yield* click(label("Sync"));
     yield* click(label("Copy Sync prompt"));
     expect(page.text()).toContain(writeText.mock.calls[2][0]);
     expect(page.text()).not.toContain(writeText.mock.calls[1][0]);
@@ -252,31 +274,36 @@ it.effect("clipboard denial reveals the requested prompt for manual copying", ()
   }).pipe(Effect.provide(layer)),
 );
 
-it.effect("Windows offers the same sq setup with sq.exe and a PowerShell command", () =>
+it.effect("Windows names the bundled executable and uses the configured MCP port", () =>
   Effect.gen(function* () {
     const writeText = vi.fn((_text: string) => Promise.resolve());
     vi.stubGlobal("navigator", { platform: "Win32", clipboard: { writeText } });
     yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllGlobals()));
     yield* recordingBridge({ "hosting.getStatus": () => ({ ...stopped, mcpPort: 8137 }) }).install;
-    const { page, click } = yield* settings;
+    const { page, click } = yield* settings("agents");
     yield* click(text("Set up sq"));
     expect(page.text()).not.toContain("On Windows, use the MCP connection");
-    expect(page.text()).toContain("sq.exe in the Squishy install folder");
+    expect(page.text()).toContain("sq.exe in the Executor Browse install folder");
     yield* click(label("Copy CLI prompt"));
     expect(writeText.mock.calls[0][0]).toContain("sq.exe");
-    yield* click(label("Copy CLI command"));
-    expect(writeText).toHaveBeenLastCalledWith('$env:SQ_MCP_URL="http://127.0.0.1:8137/mcp"; sq tools');
+    yield* click(label("Copy MCP arguments"));
+    expect(writeText).toHaveBeenLastCalledWith('["mcp","--port","8137"]');
   }).pipe(Effect.provide(layer)),
 );
 
 it.effect("sync onboarding opens hosting controls directly", () =>
   Effect.gen(function* () {
-    yield* recordingBridge({}).install;
-    const page = yield* TestHost.mount(SettingsPage, { syncFirst: true });
-    yield* TestHost.settle;
+    const bridge = recordingBridge({});
+    yield* bridge.install;
+    const { page, click } = yield* settings("sync");
     expect(page.all(text("Enter pairing code"))).toHaveLength(1);
+    expect(page.get(text("Create pairing code")).attrs?.disabled).toBeDefined();
+    expect(page.get(label("Share identity Personal")).attrs?.disabled).toBeDefined();
+    yield* click(text("Create pairing code"));
+    expect(Array.some(bridge.calls, ({ method }) => method === "hosting.pair")).toBe(false);
     expect(Locator.textOf(page.all(Locator.tag("h3"))[0])).toBe("Sync");
-    expect(page.all(label("Copy Agent prompt"))).toHaveLength(1);
+    expect(page.all(label("Copy Agent prompt"))).toHaveLength(0);
+    expect(page.all(label("Copy Sync prompt"))).toHaveLength(1);
   }).pipe(Effect.provide(layer)),
 );
 
@@ -289,7 +316,7 @@ it.effect("pairing validates the ticket before dispatch, keeps it for a typo and
     });
 
     yield* recordingBridge({ "hosting.connect": connect }).install;
-    const { page, click, enter } = yield* settings;
+    const { page, click, enter } = yield* settings("sync");
     yield* click(text("Enter pairing code"));
     expect(page.text()).toContain("replace local site data");
     expect(page.text()).toContain("share changes you made while disconnected");
@@ -340,7 +367,7 @@ it.effect("a rejected host can be disconnected after confirmation without changi
 
     const bridge = recordingBridge({ "hosting.getStatus": () => status, "hosting.disconnect": disconnect });
     yield* bridge.install;
-    const { page, click } = yield* settings;
+    const { page, click } = yield* settings("sync");
     expect(page.text()).toContain("Access denied");
     expect(page.text()).not.toContain("Reconnecting");
     yield* click(label("Disconnect 100.70.71.72"));
@@ -375,7 +402,7 @@ it.effect("hosting after disconnect requires reviewing saved data before restora
     });
 
     yield* bridge.install;
-    const { page, click } = yield* settings;
+    const { page, click } = yield* settings("sync");
     expect(page.all(label("Sync on this device"))).toHaveLength(0);
     expect(page.all(label("Revoke office"))).toHaveLength(1);
     yield* click(label("Restore sync"));
@@ -415,7 +442,7 @@ it.effect("saved peers can be revoked when offline and hosting is disabled", () 
       }),
       "hosting.revoke": revoke,
     }).install;
-    const { page, click } = yield* settings;
+    const { page, click } = yield* settings("sync");
     expect(page.text()).toContain("Offline");
     yield* click(label("Revoke laptop.1"));
     expect(revoke).not.toHaveBeenCalled();
@@ -439,7 +466,7 @@ it.effect("a review is ready immediately and only approves the request still pen
     });
 
     yield* bridge.install;
-    const { page, click } = yield* settings;
+    const { page, click } = yield* settings("agents");
     pending = [next];
     bridge.emit(Shell.Event.cases.AgentAccessChanged.make({}));
     yield* TestHost.settle;
@@ -458,7 +485,7 @@ it.effect("a review is ready immediately and only approves the request still pen
     yield* click(text("Review request"));
     yield* click(text("Approve"));
     expect(approve).toHaveBeenCalledExactlyOnceWith({ requestId: first.requestId });
-    expect(page.text()).toContain("Squishy Settings");
+    expect(page.text()).toContain("Executor Browse Settings");
   }).pipe(Effect.provide(layer)),
 );
 
@@ -481,7 +508,7 @@ it.effect("setup failures show the real cause without the bridge prefix", () =>
       "hosting.setEnabled": enable,
     }).install;
 
-    const { page } = yield* settings;
+    const { page } = yield* settings("sync");
 
     const enableHosting = Effect.sync(() =>
       Locator.fire(page.get(label("Sync on this device")), "click", { pointerType: "mouse" }),
@@ -505,7 +532,7 @@ it.effect("connection failures pass through the cause but never echo the pairing
     });
 
     yield* recordingBridge({ "hosting.connect": connect }).install;
-    const { page, click, enter } = yield* settings;
+    const { page, click, enter } = yield* settings("sync");
     yield* click(text("Enter pairing code"));
     yield* enter("Pairing code", testTicket);
     yield* click(text("Connect and sync"));
@@ -528,7 +555,7 @@ const stopped = { ...active, enabled: false, running: false };
 
 const pairedDevices = [{ deviceId: "laptop", address: "100.64.0.2" }];
 
-it.effect("sync shows one switch, copies the full device ID and keeps prompts with agents", () =>
+it.effect("sync shows one switch, copies the full device ID and keeps sync help with pairing", () =>
   Effect.gen(function* () {
     const nodeId = "12345678" + Str.repeat("a", 52) + "abcd";
     const writeText = vi.fn(() => Promise.resolve());
@@ -536,7 +563,7 @@ it.effect("sync shows one switch, copies the full device ID and keeps prompts wi
     yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllGlobals()));
     const bridge = recordingBridge({ "hosting.getStatus": () => ({ ...active, nodeId }) });
     yield* bridge.install;
-    const { page, click } = yield* settings;
+    const { page, click } = yield* settings("sync");
     expect(page.all(Locator.attr("role", "switch"))).toHaveLength(1);
     expect(page.get(label("Sync on this device")).attrs?.["aria-checked"]).toBe("true");
     expect(page.text()).toContain("12345678…abcd");
@@ -546,7 +573,7 @@ it.effect("sync shows one switch, copies the full device ID and keeps prompts wi
     }
 
     expect(
-      page.all(Locator.inside(Locator.className("setup-group"), label("Copy Sync prompt"))),
+      page.all(Locator.inside(Locator.className("sync-section"), label("Copy Sync prompt"))),
     ).toHaveLength(1);
     yield* click(label("Copy device ID"));
     expect(writeText).toHaveBeenCalledExactlyOnceWith(nodeId);
@@ -577,7 +604,7 @@ it.effect("using another device’s code waits for sync to turn off and keeps th
       "hosting.setEnabled": disable,
       "hosting.connect": connect,
     }).install;
-    const { page, click, enter } = yield* settings;
+    const { page, click, enter } = yield* settings("sync");
     yield* click(text("Enter pairing code"));
     yield* enter("Pairing code", testTicket);
     expect(page.get(text("Connect and sync")).attrs?.disabled).toBeDefined();
@@ -605,7 +632,7 @@ it.effect("a host shares the same single-use ticket as a QR and text and hides b
       "hosting.pair": () => ({ code: testTicket, pairingCodeId }),
     }).install;
 
-    const { page, click } = yield* settings;
+    const { page, click } = yield* settings("sync");
     yield* click(text("Create pairing code"));
     expect(page.get(image).attrs?.src).toBe(
       encodeQR(testTicket, "data-url", { ecc: "medium", border: 4, scale: 4 }),
@@ -626,7 +653,7 @@ it.effect("a saved pairing without a verified host identity needs a fresh code",
     yield* recordingBridge({
       "hosting.getStatus": () => ({ ...stopped, remoteHost: "192.168.0.2", repairRequired: true }),
     }).install;
-    const { page } = yield* settings;
+    const { page } = yield* settings("sync");
     expect(page.text()).toContain("Revoke this device on the other computer, disconnect here and pair again");
     expect(page.text()).not.toContain("Reconnecting");
     expect(page.all(label("Disconnect 192.168.0.2"))).toHaveLength(1);
@@ -641,7 +668,7 @@ it.effect("restoring hosting sends only the pairing revision", () =>
       "hosting.getStatus": () => ({ ...stopped, restoreRequired: true }),
       "hosting.restore": restore,
     }).install;
-    const { page, click } = yield* settings;
+    const { page, click } = yield* settings("sync");
     expect(page.all(label("Host address"))).toHaveLength(0);
     yield* click(label("Restore sync"));
     yield* click(text("Confirm restore"));
@@ -653,7 +680,7 @@ it.effect("enabling hosting sends no host address", () =>
   Effect.gen(function* () {
     const enable = vi.fn(() => ({ ok: true }));
     yield* recordingBridge({ "hosting.getStatus": () => stopped, "hosting.setEnabled": enable }).install;
-    const { page } = yield* settings;
+    const { page } = yield* settings("sync");
     expect(page.all(label("Host address"))).toHaveLength(0);
     Locator.fire(page.get(label("Sync on this device")), "click", { pointerType: "mouse" });
     yield* TestHost.settle;
@@ -703,7 +730,7 @@ for (const [action, open, method, before, after] of [
         const change = vi.fn(() => ({ ok: true }));
         const bridge = recordingBridge({ "hosting.getStatus": () => status, [method]: change });
         yield* bridge.install;
-        const { page, click } = yield* settings;
+        const { page, click } = yield* settings("sync");
         yield* click(label(open));
         const at = bridge.calls.length;
         status = after;
@@ -729,7 +756,7 @@ it.effect("a replacement that arrives during the final status read cancels the m
     });
 
     yield* bridge.install;
-    const { page, click } = yield* settings;
+    const { page, click } = yield* settings("sync");
     yield* click(label("Revoke laptop"));
     wait = true;
     yield* click(text("Confirm revoke"));
@@ -753,7 +780,7 @@ it.effect("changing or removing a peer cancels its confirmation even when the de
     const revoke = vi.fn(() => ({ ok: true }));
     const bridge = recordingBridge({ "hosting.getStatus": () => status, "hosting.revoke": revoke });
     yield* bridge.install;
-    const { page, click } = yield* settings;
+    const { page, click } = yield* settings("sync");
 
     const change = (next: Shell.HostingStatus) => {
       status = next;
@@ -785,7 +812,7 @@ it.effect("a changed host cannot inherit a pending disconnect", () =>
     const disconnect = vi.fn(() => ({ ok: true }));
     const bridge = recordingBridge({ "hosting.getStatus": () => status, "hosting.disconnect": disconnect });
     yield* bridge.install;
-    const { page, click } = yield* settings;
+    const { page, click } = yield* settings("sync");
     yield* click(label("Disconnect 100.64.0.2"));
     expect(page.all(text("Confirm disconnect"))).toHaveLength(1);
 
@@ -817,7 +844,7 @@ it.effect("a used code cannot reappear when its creation reply is delayed", () =
     });
 
     yield* bridge.install;
-    const { page, click } = yield* settings;
+    const { page, click } = yield* settings("sync");
     yield* click(text("Create pairing code"));
 
     yield* Effect.forEach(
@@ -850,7 +877,7 @@ it.effect("replacing the active code in another window hides the old value immed
     });
 
     yield* bridge.install;
-    const { page, click } = yield* settings;
+    const { page, click } = yield* settings("sync");
     yield* click(text("Create pairing code"));
     expect(page.text()).toContain(issued.code);
     status = { ...status, pairingCodeId: "second" };
@@ -874,7 +901,7 @@ it.effect("an idle status before creation does not hide a subsequently issued va
     });
 
     yield* bridge.install;
-    const { page, click } = yield* settings;
+    const { page, click } = yield* settings("sync");
     yield* click(text("Create pairing code"));
     bridge.emit(Shell.Event.cases.HostingStatusChanged.make({ status }));
     yield* TestHost.settle;
@@ -894,7 +921,7 @@ it.effect("a restoration prompt closes if the saved device list changes", () =>
     const restore = vi.fn(() => ({ ok: true }));
     const bridge = recordingBridge({ "hosting.getStatus": () => status, "hosting.restore": restore });
     yield* bridge.install;
-    const { page, click } = yield* settings;
+    const { page, click } = yield* settings("sync");
     yield* click(label("Restore sync"));
     expect(page.all(text("Confirm restore"))).toHaveLength(1);
     status = { ...saved, pairedDevices: [{ deviceId: "laptop", address: "100.64.0.2" }] };
@@ -931,7 +958,7 @@ it.effect("a status read finishing after replacement cannot revive the previous 
     });
 
     yield* bridge.install;
-    const { page, click } = yield* settings;
+    const { page, click } = yield* settings("sync");
     yield* click(text("Create pairing code"));
     expect(reading).toBe(true);
     bridge.emit(Shell.Event.cases.HostingStatusChanged.make({ status: current }));
@@ -943,19 +970,61 @@ it.effect("a status read finishing after replacement cannot revive the previous 
   }).pipe(Effect.provide(layer)),
 );
 
-it.effect("agent connection rows still render when hosting status is unavailable", () =>
+it.effect("a failed companion check offers recovery without suggesting a guessed port", () =>
   Effect.gen(function* () {
+    let online = false;
     const bridge = recordingBridge({
-      "hosting.getStatus": () => Promise.reject(new Error("Only available in the primary profile")),
+      "hosting.getStatus": () =>
+        online
+          ? { ...stopped, mcpPort: 8351 }
+          : Promise.reject(new Error("Only available in the primary profile")),
+      "agentAccess.listClients": () =>
+        online ? { clients: [], pending: [] } : Promise.reject(new Error("Offline")),
     });
-
     yield* bridge.install;
-    const { page } = yield* settings;
-    expect(page.text()).toContain("Agents & MCP");
+    const { page, click } = yield* settings("agents");
+    expect(page.text()).toContain("Agents");
     expect(page.text()).toContain("Connect an agent");
-    expect(page.text()).toContain("MCP server URL");
+    expect(page.text()).toContain("Browser service unavailable");
+    expect(page.text()).toContain("primary profile");
+    expect(page.text()).not.toContain("127.0.0.1");
+    expect(page.all(label("Copy Agent prompt"))).toHaveLength(0);
+    expect(page.all(label("Copy MCP URL"))).toHaveLength(0);
     expect(page.all(text("View prompt"))).toHaveLength(0);
-    expect(page.text()).toContain("http://127.0.0.1:7520/mcp");
+    online = true;
+    yield* click(text("Check again"));
+    expect(page.text()).toContain("Ready on this device");
+    expect(page.text()).toContain("http://127.0.0.1:8351/mcp");
+    expect(page.text()).toContain("No approved clients");
+    expect(page.all(label("Copy Agent prompt"))).toHaveLength(1);
+    expect(
+      bridge.calls.filter(
+        ({ method }) => method.startsWith("agentAccess.") && method !== "agentAccess.listClients",
+      ),
+    ).toEqual([]);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("a stopped companion hides stale connection instructions until it is ready again", () =>
+  Effect.gen(function* () {
+    const status = { ...stopped, mcpPort: 8137 };
+    const bridge = recordingBridge({ "hosting.getStatus": () => status });
+    yield* bridge.install;
+    const { page, click } = yield* settings("agents");
+    yield* click(text("Set up sq"));
+    expect(page.text()).toContain("http://127.0.0.1:8137/mcp");
+    for (const offline of [{ localBackendRunning: false }, { transportReady: false }]) {
+      bridge.emit(Shell.Event.cases.HostingStatusChanged.make({ status: { ...status, ...offline } }));
+      yield* TestHost.settle;
+      expect(page.text()).not.toContain("8137");
+      expect(page.text()).toContain("Check again");
+      expect(page.all(label("Copy CLI prompt"))).toHaveLength(0);
+      expect(page.all(label("Copy Agent prompt"))).toHaveLength(0);
+      expect(page.all(label("Copy MCP URL"))).toHaveLength(0);
+      bridge.emit(Shell.Event.cases.HostingStatusChanged.make({ status }));
+      yield* TestHost.settle;
+      expect(page.text()).toContain("http://127.0.0.1:8137/mcp");
+    }
   }).pipe(Effect.provide(layer)),
 );
 
@@ -967,7 +1036,7 @@ it.effect("a pasted sq-pair ticket connects with the ticket alone", () =>
       "hosting.getStatus": () => ({ ...stopped, nodeId: "node-1", irohOnline: true }),
       "hosting.connect": connect,
     }).install;
-    const { page, click, enter } = yield* settings;
+    const { page, click, enter } = yield* settings("sync");
     yield* click(text("Enter pairing code"));
     // The ticket is the only input: it carries the host's addressing.
     const inputs = page.all(Locator.inside(Locator.className("sync-setup"), Locator.tag("input")));
@@ -1016,7 +1085,7 @@ it.effect("generating a P2P ticket shares selected identities and copies the sq-
       "vaults.list": () => ({ vaults }),
     }).install;
 
-    const { page, click } = yield* settings;
+    const { page, click } = yield* settings("sync");
     Locator.fire(page.get(label("Share identity Personal")), "change", { checked: false });
     yield* TestHost.settle;
     yield* click(text("Create pairing code"));
@@ -1041,7 +1110,7 @@ it.effect("a detached Default Space can be linked explicitly even with no saved 
       "spaces.list": () => ({ spaces: [] }),
       "vaults.bindContext": bind,
     }).install;
-    const { page } = yield* settings;
+    const { page } = yield* settings("identities");
     expect(bind).not.toHaveBeenCalled();
     expect(page.text()).toContain("The Default Space is not syncing");
     const select = page.get(label("Add Space to Work"));
@@ -1099,7 +1168,7 @@ it.effect("identities list their bound Spaces and support creating and binding i
       "vaults.bindContext": bind,
     }).install;
 
-    const { page, click, enter } = yield* settings;
+    const { page, click, enter } = yield* settings("identities");
     expect(page.text()).toContain("Identities");
     expect(page.text()).toContain("Personal");
     const personal = Locator.inside(label("Spaces for Personal"), Locator.className("space-pill"));
@@ -1156,7 +1225,7 @@ it.effect("stashed site conflicts can be restored or dismissed", () =>
       "conflicts.dismiss": dismiss,
     }).install;
 
-    const { page, click } = yield* settings;
+    const { page, click } = yield* settings("sync");
     expect(page.text()).toContain("Sync conflicts");
     expect(page.text()).toContain("github.com");
     expect(page.text()).toContain("gitlab.com");
@@ -1191,12 +1260,313 @@ it.effect("headless tokens can be scoped to selected identities", () =>
       "agentAccess.createHeadlessToken": create,
     }).install;
 
-    const { page, click, enter } = yield* settings;
+    const { page, click, enter } = yield* settings("agents");
     yield* click(text("Manage"));
     yield* enter("Agent or script name", "Scoped");
+    expect(page.get(text("Create token")).attrs?.disabled).toBeDefined();
+    expect(page.get(label("Scope token to Personal")).props?.checked).toBe(false);
+    expect(page.get(label("Scope token to Work")).props?.checked).toBe(false);
+    for (const identity of ["Personal", "Work"]) {
+      Locator.fire(page.get(label("Scope token to " + identity)), "change", { checked: true });
+      yield* TestHost.settle;
+    }
     Locator.fire(page.get(label("Scope token to Personal")), "change", { checked: false });
     yield* TestHost.settle;
     yield* click(text("Create token"));
     expect(create).toHaveBeenCalledExactlyOnceWith({ name: "Scoped", vaultIds: ["work"] });
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("a fresh install can restrict a grant to its one current Identity", () =>
+  Effect.gen(function* () {
+    const create = vi.fn(({ name }: { name: string }) => ({
+      clientId: "client",
+      name,
+      token: "fixture",
+      createdAt: 1,
+    }));
+    yield* recordingBridge({ "agentAccess.createHeadlessToken": create }).install;
+    const { page, click, enter } = yield* settings("agents");
+    expect(page.text()).toContain("No approved clients");
+    yield* click(text("Manage"));
+    expect(page.text()).not.toContain("all current and future Identities");
+    expect(page.get(label("Scope token to Personal")).props?.checked).toBe(true);
+    yield* click(text("Include future Identities"));
+    expect(page.text()).toContain("all current and future Identities");
+    yield* click(text("Limit to current Identities"));
+    expect(page.text()).not.toContain("all current and future Identities");
+    expect(create).not.toHaveBeenCalled();
+    yield* enter("Agent or script name", "Test");
+    yield* click(text("Create token"));
+    expect(create).toHaveBeenCalledExactlyOnceWith({ name: "Test", vaultIds: ["personal"] });
+    expect(page.text()).toContain("secret manager");
+    expect(page.text()).toContain("Never paste");
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("Check requests finds a later request without approving or granting anything", () =>
+  Effect.gen(function* () {
+    let pending: Shell.AgentAccess["pending"] = [];
+    const bridge = recordingBridge({ "agentAccess.listClients": () => ({ clients: [], pending }) });
+    yield* bridge.install;
+    const { page, click } = yield* settings("agents");
+    expect(page.text()).not.toContain("No pending requests");
+    yield* click(text("Check requests"));
+    expect(page.text()).toContain("No pending requests");
+    expect(page.text()).toContain("If asked for a token, choose Manage.");
+    pending = [{ requestId: "abc123", clientName: "Test client", requestedAt: 1 }];
+    expect(page.all(text("Review request"))).toHaveLength(0);
+    yield* click(text("Check requests"));
+    expect(page.text()).toContain("Request pending");
+    expect(page.text()).toContain("Test client");
+    yield* click(text("Review request"));
+    expect(page.all(text("Deny"))).toHaveLength(1);
+    expect(page.all(text("Approve"))).toHaveLength(1);
+    expect(
+      bridge.calls.filter(
+        ({ method }) => method.startsWith("agentAccess.") && method !== "agentAccess.listClients",
+      ),
+    ).toEqual([]);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("reselecting every current Identity does not extend the grant to future ones", () =>
+  Effect.gen(function* () {
+    const vaults = [
+      { vaultId: "personal", name: "Personal", color: "#4f46e5", contextIds: [] },
+      { vaultId: "work", name: "Work", color: "#0ea5e9", contextIds: [] },
+    ];
+    const create = vi.fn(({ name }: { name: string }) => ({
+      clientId: "client",
+      name,
+      token: "fixture",
+      createdAt: 1,
+    }));
+    yield* recordingBridge({
+      "vaults.list": () => ({ vaults }),
+      "agentAccess.createHeadlessToken": create,
+    }).install;
+    const { page, click, enter } = yield* settings("agents");
+    yield* click(text("Manage"));
+    for (const identity of ["Personal", "Work"]) {
+      Locator.fire(page.get(label("Scope token to " + identity)), "change", { checked: true });
+      yield* TestHost.settle;
+    }
+    for (const checked of [false, true]) {
+      Locator.fire(page.get(label("Scope token to Personal")), "change", { checked });
+      yield* TestHost.settle;
+      expect(page.text()).not.toContain("all current and future Identities");
+    }
+    expect(page.all(text("Include future Identities"))).toHaveLength(1);
+    yield* enter("Agent or script name", "Scoped");
+    yield* click(text("Create token"));
+    expect(create).toHaveBeenCalledExactlyOnceWith({ name: "Scoped", vaultIds: ["work", "personal"] });
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("a saved grant, actual use and revocation show different next steps", () =>
+  Effect.gen(function* () {
+    let clients: Shell.AgentAccess["clients"] = [client(1)];
+    yield* recordingBridge({ "agentAccess.listClients": () => ({ clients, pending: [] }) }).install;
+    const { page, click } = yield* settings("agents");
+    expect(page.text()).toContain("Access granted");
+    expect(page.text()).not.toContain("Agent authenticated");
+    clients = [{ ...client(1), lastUsedAt: 900 }];
+    yield* click(text("Check requests"));
+    expect(page.text()).toContain("Agent authenticated");
+    expect(page.text()).toContain("close its test tab");
+    clients = [];
+    yield* click(text("Check requests"));
+    expect(page.text()).not.toContain("Agent authenticated");
+    expect(page.text()).toContain("No pending requests");
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("granting future Identities is explicit and resets for the next token", () =>
+  Effect.gen(function* () {
+    const create = vi.fn(({ name }: { name: string }) => ({
+      clientId: "client", name, token: "fixture", createdAt: 1,
+    }));
+    yield* recordingBridge({ "agentAccess.createHeadlessToken": create }).install;
+    const { page, click, enter } = yield* settings("agents");
+    yield* click(text("Manage"));
+    yield* click(text("Include future Identities"));
+    yield* enter("Agent or script name", "All");
+    yield* click(text("Create token"));
+    expect(create).toHaveBeenCalledExactlyOnceWith({ name: "All" });
+    yield* click(text("Done"));
+    expect(page.text()).not.toContain("all current and future Identities");
+    yield* enter("Agent or script name", "Next");
+    yield* click(text("Create token"));
+    expect(create).toHaveBeenLastCalledWith({ name: "Next", vaultIds: ["personal"] });
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("everyday settings show destinations, and opening one leaves unrelated controls behind", () =>
+  Effect.gen(function* () {
+    const bridge = recordingBridge({});
+    yield* bridge.install;
+    const page = yield* TestHost.mount(SettingsPage, { canImport: true });
+    yield* TestHost.settle;
+    const go = (name: string) =>
+      Effect.sync(() => Locator.fire(page.get(name === "All settings" ? text(name) : label(name)), "click", { pointerType: "mouse" })).pipe(
+        Effect.andThen(TestHost.settle),
+      );
+    for (const item of ["Agents", "Sync", "Identities", "Import from another browser", "Advanced"]) {
+      expect(page.all(text(item))).toHaveLength(1);
+    }
+    for (const item of ["127.0.0.1", "MCP", "token", "pairing code", "Stock UI", "stdio"]) {
+      expect(page.text()).not.toContain(item);
+    }
+    yield* go("Agents");
+    expect(page.all(label("Copy Agent prompt"))).toHaveLength(1);
+    expect(page.all(label("Sync on this device"))).toHaveLength(0);
+    expect(page.all(label("Built UI directory"))).toHaveLength(0);
+    yield* go("All settings");
+    yield* go("Sync");
+    expect(page.all(label("Sync on this device"))).toHaveLength(1);
+    expect(page.all(label("Copy Agent prompt"))).toHaveLength(0);
+    yield* go("All settings");
+    yield* go("Advanced");
+    expect(page.all(label("Built UI directory"))).toHaveLength(1);
+    expect(page.all(label("Sync on this device"))).toHaveLength(0);
+    expect(bridge.calls.filter(({ method }) => ["agentAccess.approveRequest", "hosting.setEnabled", "hosting.pair"].includes(method))).toEqual([]);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("Back discards the revealed token, broad scope, pasted ticket and generated QR", () =>
+  Effect.gen(function* () {
+    let status: Shell.HostingStatus = stopped;
+    const bridge = recordingBridge({
+      "hosting.getStatus": () => status,
+      "hosting.pair": () => ({ code: testTicket, pairingCodeId: "preview" }),
+      "agentAccess.createHeadlessToken": ({ name }) => ({ name, clientId: "job", token: "fixture", createdAt: 1 }),
+    });
+    yield* bridge.install;
+    const { page, click, enter } = yield* settings("agents");
+    yield* click(text("Manage"));
+    yield* click(text("Include future Identities"));
+    yield* enter("Agent or script name", "Test");
+    yield* click(text("Create token"));
+    expect(page.text()).toContain("fixture");
+    yield* click(text("All settings"));
+    expect(page.text()).not.toContain("fixture");
+    yield* click(label("Agents"));
+    yield* click(text("Manage"));
+    expect(page.all(label("Copy token"))).toHaveLength(0);
+    expect(page.text()).not.toContain("all current and future Identities");
+    expect(HtmlLocator.value(page.get(label("Agent or script name")))).toBe("");
+    yield* click(text("All settings"));
+    yield* click(label("Sync"));
+    yield* click(text("Enter pairing code"));
+    yield* enter("Pairing code", testTicket);
+    yield* click(text("All settings"));
+    yield* click(label("Sync"));
+    expect(page.all(label("Pairing code"))).toHaveLength(0);
+    yield* click(text("Enter pairing code"));
+    expect(HtmlLocator.value(page.get(label("Pairing code")))).toBe("");
+    yield* click(text("All settings"));
+    status = { ...active, pairingActive: true, pairingCodeId: "preview" };
+    bridge.emit(Shell.Event.cases.HostingStatusChanged.make({ status }));
+    yield* TestHost.settle;
+    yield* click(label("Sync"));
+    yield* click(text("Create pairing code"));
+    expect(page.text()).toContain(testTicket);
+    yield* click(text("All settings"));
+    yield* click(label("Sync"));
+    expect(page.text()).not.toContain(testTicket);
+    expect(page.all(Locator.attr("alt", "Single-use pairing QR code"))).toHaveLength(0);
+    expect(bridge.calls.some(({ method }) => method === "hosting.connect")).toBe(false);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("a missing access list never claims readiness or a lack of requests", () =>
+  Effect.gen(function* () {
+    yield* recordingBridge({ "agentAccess.listClients": () => Promise.reject(new Error("offline")) }).install;
+    const { page, click } = yield* settings("agents");
+    expect(page.text()).toContain("Agent access unavailable");
+    expect(page.text()).not.toContain("Ready on this device");
+    expect(page.text()).not.toContain("No pending requests");
+    expect(page.all(label("Copy Agent prompt"))).toHaveLength(0);
+    yield* click(text("All settings"));
+    expect(page.text()).toContain("Agent access unavailable");
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("waiting for sign-in is separate from use and each grant names its scope beside Revoke", () =>
+  Effect.gen(function* () {
+    let clients: Shell.AgentAccess["clients"] = [{ ...client(1), expiresAt: 5000, vaultIds: ["personal"] }];
+    const bridge = recordingBridge({ "agentAccess.listClients": () => ({ clients, pending: [] }) });
+    yield* bridge.install;
+    const { page, click } = yield* settings("agents");
+    expect(page.text()).toContain("Waiting for sign-in");
+    expect(page.text()).toContain("Return to your agent to finish connecting.");
+    expect(page.all(label("Copy Agent prompt"))).toHaveLength(0);
+    expect(page.all(text("Check requests"))).toHaveLength(1);
+    expect(page.text()).not.toContain("Access granted");
+    expect(page.text()).not.toContain("Agent authenticated");
+    yield* click(text("Manage"));
+    clients = [...clients, { ...client(2), vaultIds: ["*"] }, { ...client(3), vaultIds: ["missing"] }, { ...client(4), vaultIds: [] }, client(5)];
+    bridge.emit(Shell.Event.cases.AgentAccessChanged.make({}));
+    yield* TestHost.settle;
+    const rows = page.all(Locator.className("client")).map(Locator.textOf);
+    expect(rows[0]).toContain("Personal (personal)");
+    expect(rows[1]).toContain("All current and future Identities");
+    expect(rows[2]).toContain("Identity ID · missing");
+    expect(rows[3]).toContain("Identity scope unknown");
+    expect(rows[4]).toContain("All current and future Identities");
+    expect(page.all(label("Revoke Tool 1"))).toHaveLength(1);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect.each([
+  { fields: { remoteOnline: false }, state: "Reconnecting" },
+  { fields: { remoteRejected: true }, state: "Access denied" },
+  { fields: { repairRequired: true }, state: "Pair again" },
+  { fields: { remoteOnline: true }, state: "Connected" },
+] as const)("the Sync row matches the paired device state %j", ({ fields, state }) =>
+  Effect.gen(function* () {
+    yield* recordingBridge({ "hosting.getStatus": () => ({ ...stopped, remoteHost: "desktop", ...fields }) }).install;
+    const { page, click } = yield* settings("sync");
+    expect(page.text()).toContain(state);
+    yield* click(text("All settings"));
+    expect(Locator.textOf(page.get(label("Sync")))).toContain(state);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("closing Manage ends the one-time reveal without changing the grant", () =>
+  Effect.gen(function* () {
+    const bridge = recordingBridge({});
+    yield* bridge.install;
+    const { page, click, enter } = yield* settings("agents");
+    yield* click(text("Manage"));
+    yield* enter("Agent or script name", "Report");
+    yield* click(text("Create token"));
+    expect(page.all(label("Copy token"))).toHaveLength(1);
+    yield* click(text("Manage"));
+    yield* click(text("Manage"));
+    expect(page.all(label("Copy token"))).toHaveLength(0);
+    expect(page.all(label("Revoke Report"))).toHaveLength(1);
+    expect(page.get(label("Scope token to Personal")).props?.checked).toBe(true);
+    expect(bridge.calls.some(({ method }) => method === "agentAccess.revokeClient")).toBe(false);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("a pending request replaces the copy action and identifies the client for keyboard review", () =>
+  Effect.gen(function* () {
+    const pending = [
+      { requestId: "sample-a", clientName: "Editor", requestedAt: 1, vaultIds: ["personal"] },
+      { requestId: "sample-b", clientName: "Editor", requestedAt: 2, vaultIds: ["*"] },
+    ];
+    yield* recordingBridge({ "agentAccess.listClients": () => ({ clients: [], pending }) }).install;
+    const { page, click } = yield* settings("agents");
+    expect(page.all(label("Copy Agent prompt"))).toHaveLength(0);
+    expect(page.all(text("Review request"))).toHaveLength(2);
+    yield* click(label("Review request from Editor · sample-a"));
+    const consent = Locator.textOf(page.get(Locator.className("consent")));
+    expect(consent).toContain("Personal (personal)");
+    expect(consent).toContain("sample-a");
+    expect(consent).not.toContain("sample-b");
+    expect(consent).not.toContain("future Identities");
   }).pipe(Effect.provide(layer)),
 );

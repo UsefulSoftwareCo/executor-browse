@@ -33,8 +33,6 @@
 #include "chrome/browser/profiles/keep_alive/profile_keep_alive_types.h"
 #include "chrome/browser/profiles/keep_alive/scoped_profile_keep_alive.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
-#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/browser/ui/views/squishy_shell/shell_assets.h"
 #include "chrome/browser/ui/views/squishy_shell/shell_storage_bridge.h"
 #include "chrome/browser/ui/views/squishy_shell/squishy_shell_host.h"
@@ -50,7 +48,6 @@
 #include "services/network/public/cpp/shared_url_loader_factory.h"
 #include "services/network/public/cpp/simple_url_loader.h"
 #include "services/network/public/mojom/url_response_head.mojom.h"
-#include "ui/base/base_window.h"
 
 #if BUILDFLAG(IS_WIN)
 #include <windows.h>
@@ -77,7 +74,7 @@ constexpr size_t kMaxReply = 4 * 1024 * 1024;
 constexpr auto kControlTraffic =
     net::DefineNetworkTrafficAnnotation("squishy_sidecar_control", R"(
   semantics {
-    sender: "Squishy Browser"
+    sender: "Executor Browse"
     description:
       "Controls the browser's own local `sq` sidecar daemon: its health, the "
       "hosting role, vaults, conflicts and agent authorizations."
@@ -141,7 +138,7 @@ class SidecarProcess {
     Terminate();
     // Restore the browser's token even if the file was lost during a crash.
     if (!sidecar::WritePrivateFile(token_file, token)) {
-      LOG(ERROR) << "Squishy: cannot write " << token_file;
+      LOG(ERROR) << "Executor Browse: cannot write " << token_file;
       return false;
     }
     base::LaunchOptions options;
@@ -163,7 +160,7 @@ class SidecarProcess {
 #endif
     process_ = base::LaunchProcess(command, options);
     if (!process_.IsValid()) {
-      LOG(ERROR) << "Squishy: cannot start the sidecar "
+      LOG(ERROR) << "Executor Browse: cannot start the sidecar "
                  << command.GetProgram();
       return false;
     }
@@ -234,7 +231,7 @@ SquishyHostController::SquishyHostController() {
   base::FilePath data_dir = sidecar::DataDir(
       command, *env, base::PathService::CheckedGet(chrome::DIR_USER_DATA));
   if (!port || data_dir.empty()) {
-    LOG(ERROR) << "Squishy: invalid sidecar port or data directory; the "
+    LOG(ERROR) << "Executor Browse: invalid sidecar port or data directory; the "
                   "sidecar is off";
     return;
   }
@@ -242,7 +239,7 @@ SquishyHostController::SquishyHostController() {
   const base::FilePath token_file =
       data_dir.AppendASCII(sidecar::kControlTokenFile);
   if (!token) {
-    LOG(ERROR) << "Squishy: cannot prepare " << token_file
+    LOG(ERROR) << "Executor Browse: cannot prepare " << token_file
                << "; the sidecar is off";
     return;
   }
@@ -254,7 +251,7 @@ SquishyHostController::SquishyHostController() {
   if (command.HasSwitch(squishy_sync::switches::kSquishySyncUrl)) {
     // A development build pointed at another daemon: never send it the
     // sidecar token.
-    LOG(WARNING) << "Squishy: --malleable-sync-url set; the sync client does "
+    LOG(WARNING) << "Executor Browse: --malleable-sync-url set; the sync client does "
                     "not use the sidecar";
     return;
   }
@@ -304,6 +301,7 @@ bool SquishyHostController::ShouldReattach(Profile* profile) const {
 
 void SquishyHostController::OnProfileWillBeDestroyed(Profile* profile) {
   // The sidecar keeps running: a reopened profile reattaches to it.
+  agent_access_subscription_ = {};
   profile->RemoveObserver(this);
   profile_ = nullptr;
   profile_keep_alive_.reset();
@@ -323,6 +321,10 @@ void SquishyHostController::Init(Profile* profile) {
   }
   profile_ = profile;
   profile_->AddObserver(this);
+  agent_access_subscription_ = squishy_sync::ObserveAgentAccess(
+      profile_,
+      base::BindRepeating(&SquishyHostController::NotifyAgentAccessChanged,
+                          weak_factory_.GetWeakPtr()));
   if (!terminating_) {
     terminating_ = browser_shutdown::AddAppTerminatingCallback(base::BindOnce(
         &SquishyHostController::Shutdown, base::Unretained(this)));
@@ -375,7 +377,7 @@ void SquishyHostController::OnLaunched(uint64_t generation, bool launched) {
     OnExited(generation, -1);
     return;
   }
-  LOG(WARNING) << "Squishy: sidecar started on 127.0.0.1:" << port_;
+  LOG(WARNING) << "Executor Browse: sidecar started on 127.0.0.1:" << port_;
   health_delay_ = kFirstHealthProbe;
   health_timer_.Start(FROM_HERE, health_delay_,
                       base::BindOnce(&SquishyHostController::ProbeHealth,
@@ -411,7 +413,7 @@ void SquishyHostController::OnExited(uint64_t generation, int exit_code) {
   if (base::Time::Now() - started_ > kHealthyUptime) {
     crashes_ = 0;
   }
-  LOG(ERROR) << "Squishy: sidecar exited with " << exit_code;
+  LOG(ERROR) << "Executor Browse: sidecar exited with " << exit_code;
   ScheduleRestart();
 }
 
@@ -423,7 +425,7 @@ void SquishyHostController::ScheduleRestart() {
   constexpr int kDelays[] = {1, 2, 5, 10, 20, 30};
   const int seconds = kDelays[std::min(crashes_, 5)];
   ++crashes_;
-  LOG(ERROR) << "Squishy: sidecar failure " << crashes_ << ", restarting in "
+  LOG(ERROR) << "Executor Browse: sidecar failure " << crashes_ << ", restarting in "
              << seconds << "s";
   restart_timer_.Start(FROM_HERE, base::Seconds(seconds),
                        base::BindOnce(&SquishyHostController::Launch,
@@ -447,7 +449,7 @@ void SquishyHostController::ProbeHealth() {
                     : std::nullopt;
             if (health && health->FindBool("ok").value_or(false)) {
               if (health->FindInt("protocolVersion").value_or(0) != 1) {
-                LOG(ERROR) << "Squishy: the sidecar speaks another "
+                LOG(ERROR) << "Executor Browse: the sidecar speaks another "
                               "protocol version";
               }
               self->ready_ = true;
@@ -481,8 +483,11 @@ void SquishyHostController::OnStatus(int status,
   if (!raw) {
     return;
   }
-  base::DictValue next = sidecar::PublicReply("hosting.getStatus", *raw);
-  if (std::optional<bool> enabled = next.FindBool("enabled");
+  auto next = sidecar::PublicReply("hosting.getStatus", *raw);
+  if (!next.has_value()) {
+    return;
+  }
+  if (std::optional<bool> enabled = next->FindBool("enabled");
       enabled && *enabled != enabled_) {
     // The daemon owns the hosting role (sq hosting, another client):
     // mirror it into the browser's saved preference.
@@ -490,28 +495,8 @@ void SquishyHostController::OnStatus(int status,
     stopped_ = false;
     PersistHosting(enabled_);
   }
-  // Ask the last active shell of this profile to confirm an agent's access
-  // request. The public OAuth page has no authority to grant it.
-  if (const std::string* review = raw->FindString("reviewRequestId");
-      review && *review != last_review_request_ && profile_) {
-    last_review_request_ = *review;
-    GlobalBrowserCollection::GetInstance()->ForEach(
-        [&](BrowserWindowInterface* window) {
-          auto* host = SquishyShellHost::FromBrowser(window);
-          if (!host || host->profile() != profile_ ||
-              !host->IsShellUiActive() || host->IsTabFullscreen() ||
-              !window->GetWindow()) {
-            return true;
-          }
-          host->Emit("AgentAccessChanged",
-                     base::DictValue().Set("reviewRequestId", *review));
-          window->GetWindow()->Activate();
-          return false;
-        },
-        BrowserCollection::Order::kActivation);
-  }
-  const bool changed = next != status_;
-  status_ = std::move(next);
+  const bool changed = *next != status_;
+  status_ = std::move(*next);
   UpdateKeepAlive();
   if (changed) {
     Notify();
@@ -567,11 +552,11 @@ void SquishyHostController::Proxy(
     base::OnceCallback<void(RpcResult)> callback) {
   if (binary_.empty()) {
     std::move(callback).Run(
-        Error("The Squishy sidecar is not bundled with this browser"));
+        Error("The Executor Browse sidecar is not bundled with this browser"));
     return;
   }
   if (!ready_) {
-    std::move(callback).Run(Error("The Squishy sidecar is starting"));
+    std::move(callback).Run(Error("The Executor Browse sidecar is starting"));
     return;
   }
   Request(
@@ -596,7 +581,8 @@ void SquishyHostController::Proxy(
               std::move(callback).Run(Error("Local control request failed"));
               return;
             }
-            std::move(callback).Run(Ok(sidecar::PublicReply(method, *reply)));
+            std::move(callback).Run(
+                RpcResult(sidecar::PublicReply(method, *reply)));
           },
           std::move(method), std::move(callback)));
 }
@@ -664,7 +650,7 @@ void SquishyHostController::OnProxied(std::string method,
     PollStatus();
   } else if (method.starts_with("agentAccess.") &&
              method != "agentAccess.listClients") {
-    Emit(profile_, "AgentAccessChanged", {});
+    NotifyAgentAccessChanged();
   } else if (method == "vaults.bindContext" && profile_) {
     // Pin the instance accepted by the daemon before the next Hello.
     const auto* instance = result->GetDict().FindString("instanceId");
@@ -732,6 +718,10 @@ base::DictValue SquishyHostController::Status() const {
     result.Set("connectedDevices", base::ListValue());
   }
   return result;
+}
+
+void SquishyHostController::NotifyAgentAccessChanged() {
+  Emit(profile_, "AgentAccessChanged", {});
 }
 
 void SquishyHostController::Notify() {

@@ -275,7 +275,7 @@ window.addEventListener("load",()=>__malleableShell.invoke("shell.setLayout",{pa
         evaluate(
           overlay,
           `(() => {
-    const item = [...document.querySelectorAll(".chrome-item")].find(item=>item.innerText==="Squishy Settings");
+    const item = [...document.querySelectorAll(".chrome-item")].find(item=>item.innerText==="Executor Browse Settings");
     item?.click();
     return !!item;
   })()`,
@@ -620,7 +620,7 @@ window.addEventListener("load",()=>__malleableShell.invoke("shell.setLayout",{pa
           assert.equal(png.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
           assert(png.readUInt32BE(16) > 0 && png.readUInt32BE(20) > 0);
           yield* act("click", { x: 20.5, y: 20 });
-          yield* act("insertText", { text: "Squishy 🍋!" });
+          yield* act("insertText", { text: "Executor Browse 🍋!" });
           yield* act("press", { key: "Backspace" });
           yield* act("press", { key: "Enter" });
 
@@ -631,7 +631,7 @@ window.addEventListener("load",()=>__malleableShell.invoke("shell.setLayout",{pa
 
           assert.equal(state.ok, true, state.error);
           assert.deepEqual(state.result.value, [
-            "Squishy 🍋\n",
+            "Executor Browse 🍋\n",
             [
               ["click", 0],
               ["keydown", "Backspace"],

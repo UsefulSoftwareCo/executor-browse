@@ -6,7 +6,7 @@ import type { Shell } from "@squishy/shell";
 import { SpaceName } from "../src/space-name.ts";
 import { ShellApp } from "../src/app.ts";
 import { BrowserImport, BrowserImportEvents } from "../src/browser-import.ts";
-import { LoadWorkspace } from "../src/persist.ts";
+import { LoadWorkspace, SavePreferences } from "../src/persist.ts";
 import { defaults } from "../src/workspace.ts";
 import { Msg } from "../src/model.ts";
 import { watchBar } from "../src/new-tab.ts";
@@ -97,15 +97,19 @@ function start(window?: Shell.WindowState, tabs = [tab]) {
   return scene;
 }
 
-it("first run offers a setup checklist without a second address field", () => {
+it("first run offers one action per task without a second address field", () => {
   const scene = start(state);
   scene.expect(welcome).toHaveCount(1);
   scene.loaded("history", []);
   scene.expect(welcome).toHaveCount(1);
+  scene.expect(Locator.text("Welcome to Executor Browse", { exact: true })).toHaveCount(1);
+  scene.expect(label("Set up Executor Browse")).toHaveCount(1);
+  scene.expect(Locator.className("new-tab-mark")).toHaveAttribute("alt", "Executor Browse");
   const hint = scene.get(Locator.className("bookmark-hint"));
   expect(Locator.textOf(hint)).toBe("Save a page here with " + keyHints.bookmark);
   scene.expect(label("Search or enter an address")).toBeAbsent();
-  scene.expect(Locator.attr("type", "checkbox")).toHaveCount(3);
+  scene.expect(Locator.attr("type", "checkbox")).toBeAbsent();
+  scene.expect(Locator.inside(welcome, Locator.tag("button"))).toHaveCount(3);
   scene.expect(Locator.text("Import from another browser", { exact: true })).toHaveCount(1);
   scene.expect(Locator.text("Sync devices", { exact: true })).toHaveCount(1);
   scene.click(Locator.text("Connect an agent", { exact: true }));
@@ -125,33 +129,29 @@ function keepPending(scene: ReturnType<typeof start>) {
   }
 }
 
-it("opening and closing the importer leaves checklist completion unchanged", () => {
+it("opening and closing the importer cannot mark an import complete", () => {
   const scene = start(state).loaded("history", []);
   const name = "Import from another browser";
-  const checkbox = label(name);
+  const button = label(name);
   scene.click(Locator.text(name, { exact: true }));
-  expect(scene.get(checkbox).props?.checked).toBe(false);
+  expect(scene.get(button).attrs?.["aria-description"]).toBeUndefined();
   keepPending(scene);
 
   scene.childEmit(BrowserImport, "import", BrowserImportEvents.Closed());
   expect(Array.some(scene.pending, ({ command }) => command.name === "tabs.create")).toBe(false);
-  expect(scene.get(checkbox).props?.checked).toBe(false);
+  expect(scene.get(button).attrs?.["aria-description"]).toBeUndefined();
 
   keepPending(scene);
 
-  scene.click(checkbox);
-  expect(scene.get(checkbox).props?.checked).toBe(true);
-
-  keepPending(scene);
-
-  scene.click(checkbox);
-  expect(scene.get(checkbox).props?.checked).toBe(false);
+  scene.click(button);
+  expect(scene.get(button).attrs?.["aria-description"]).toBeUndefined();
+  expect(scene.pending.some(({ command }) => command.name === SavePreferences.name)).toBe(false);
 });
 
 it("checks off a completed import exactly once and keeps incomplete imports pending", () => {
   const scene = start(state).loaded("history", []);
   const name = "Import from another browser";
-  const checked = () => scene.get(label(name)).props?.checked;
+  const checked = () => scene.get(label(name)).attrs?.["aria-description"] === "Completed";
   scene.click(Locator.text(name, { exact: true }));
   keepPending(scene);
 
@@ -183,34 +183,40 @@ it("only checks connected agents and paired devices, including offline peers", (
     .loaded("access", { clients: [{ ...client, expiresAt: 500 }], pending: [] })
     .loaded("hosting", hosting);
 
-  const checked = (name: string) => scene.get(label(name)).props?.checked;
+  const checked = (name: string) => scene.get(label(name)).attrs?.["aria-description"] === "Completed";
   expect(checked("Connect an agent")).toBe(false);
   expect(checked("Sync devices")).toBe(false);
   scene
-    .loaded("access", { clients: [client], pending: [] })
+    .loaded("access", { clients: [client], pending: [] });
+  expect(checked("Connect an agent")).toBe(false);
+  scene
+    .loaded("access", { clients: [{ ...client, lastUsedAt: 1 }], pending: [] })
     .loaded("hosting", { ...hosting, pairedDevices: [{ deviceId: "peer", address: "desktop" }] });
   expect(checked("Connect an agent")).toBe(true);
   expect(checked("Sync devices")).toBe(true);
   scene
-    .loaded("access", { clients: [{ ...client, revokedAt: 100 }], pending: [] })
+    .loaded("access", { clients: [{ ...client, lastUsedAt: 1, revokedAt: 100 }], pending: [] })
     .loaded("hosting", { ...hosting, remoteHost: "desktop", remoteRejected: true });
   expect(checked("Connect an agent")).toBe(false);
   expect(checked("Sync devices")).toBe(false);
 });
 
-it("replaces Pip with recent sites and keeps the checklist below them across tabs", () => {
+it("replaces the Executor Browse mark with recent sites and collapses setup below them across tabs", () => {
   const other = { ...tab, id: "other", active: false, index: 1, url: visit.url };
   const regular = start(state, [tab, other]).loaded("history", []);
-  const pip = Locator.className("new-tab-pip");
-  regular.expect(pip).toHaveCount(1);
+  const mark = Locator.className("new-tab-mark");
+  regular.expect(mark).toHaveCount(1);
   regular.expect(label("Dismiss setup")).toBeAbsent();
   regular.loaded("history", [visit]);
-  regular.expect(pip).toBeAbsent();
+  regular.expect(mark).toBeAbsent();
   regular.expect(label("Example")).toHaveCount(1);
+  regular.expect(Locator.text("Setup shortcuts", { exact: true })).toHaveCount(1);
+  expect(regular.get(welcome).tag).toBe("details");
+  expect(regular.get(welcome).attrs?.open).toBeUndefined();
   regular.expect(welcome).toHaveCount(1);
   regular.expect(label("Dismiss setup")).toBeAbsent();
   regular.loaded("history", []);
-  regular.expect(pip).toHaveCount(1);
+  regular.expect(mark).toHaveCount(1);
   regular.expect(Locator.className("top-sites")).toBeAbsent();
   regular.expect(welcome).toHaveCount(1);
 });

@@ -216,6 +216,33 @@ base::ListValue CopyList(const base::DictValue& from,
   return list;
 }
 
+base::ListValue CopyPendingRequests(const base::DictValue& response) {
+  base::ListValue pending;
+  const auto* requests = response.FindList("pending");
+  if (!requests) {
+    return pending;
+  }
+  for (const auto& request : *requests) {
+    const auto* entry = request.GetIfDict();
+    if (!entry) {
+      continue;
+    }
+    base::DictValue item;
+    CopyFields(*entry, item, {"requestId", "clientName", "redirectUri"},
+               {"requestedAt", "expiresAt"});
+    // Filtering individual IDs could make the grant appear narrower.
+    const auto* ids = entry->FindList("vaultIds");
+    if (ids && !ids->empty() && std::ranges::all_of(*ids, [](const auto& id) {
+          return id.is_string() &&
+                 (id.GetString() == "*" || IsIdentifier(id.GetString(), 64));
+        })) {
+      item.Set("vaultIds", ids->Clone());
+    }
+    pending.Append(std::move(item));
+  }
+  return pending;
+}
+
 base::ListValue CopyStrings(const base::DictValue& from, const char* key) {
   base::ListValue list;
   if (const base::ListValue* entries = from.FindList(key)) {
@@ -254,8 +281,9 @@ std::optional<base::FilePath> FindBundledBinary(
     bool (*exists)(const base::FilePath&)) {
   std::vector<base::FilePath> candidates;
 #if BUILDFLAG(IS_MAC)
-  // exe_dir is Contents/MacOS of the outer bundle (or of the framework's
-  // helper when run from inside it): try the app bundle's own directories.
+  // macos-package-notarize.sh signs sq in the outer app's Contents/Helpers.
+  candidates.push_back(
+      exe_dir.DirName().AppendASCII("Helpers").AppendASCII(kBinaryName));
   candidates.push_back(exe_dir.AppendASCII(kBinaryName));
   candidates.push_back(
       exe_dir.DirName().AppendASCII("Resources").AppendASCII(kBinaryName));
@@ -559,8 +587,9 @@ base::expected<HttpCall, std::string> Translate(std::string_view method,
   return Fail("Unknown method");
 }
 
-base::DictValue PublicReply(std::string_view method,
-                            const base::DictValue& response) {
+base::expected<base::DictValue, std::string> PublicReply(
+    std::string_view method,
+    const base::DictValue& response) {
   base::DictValue result;
   if (method == "hosting.getStatus") {
     CopyFields(
@@ -598,9 +627,7 @@ base::DictValue PublicReply(std::string_view method,
     result.Set("clients",
                CopyList(response, "clients", {"id", "name", "kind", "scope"},
                         {"createdAt", "lastUsedAt", "revokedAt", "expiresAt"}));
-    result.Set("pending", CopyList(response, "pending",
-                                   {"requestId", "clientName", "redirectUri"},
-                                   {"requestedAt", "expiresAt"}));
+    result.Set("pending", CopyPendingRequests(response));
     return result;
   }
   if (method == "agentAccess.createHeadlessToken") {
@@ -619,8 +646,26 @@ base::DictValue PublicReply(std::string_view method,
     return result;
   }
   if (method == "vaults.create") {
-    CopyFields(response, result, {"vaultId", "name", "color"}, {"createdAt"},
-               {"isDefault"});
+    constexpr char kInvalidReply[] =
+        "Could not verify the new Identity. Check the list before retrying.";
+    const auto* vault = response.FindDict("vault");
+    if (!vault || response.FindBool("ok") != true) {
+      return base::unexpected(kInvalidReply);
+    }
+    CopyFields(*vault, result, {"vaultId", "instanceId", "name", "color"},
+               {"createdAt"}, {"isDefault"});
+    const auto* id = result.FindString("vaultId");
+    const auto* name = result.FindString("name");
+    const auto* color = result.FindString("color");
+    const auto* instance = result.FindString("instanceId");
+    if (!id || !IsIdentifier(*id, 128) || !name || !IsLine(*name, 128) ||
+        !color || !IsCode(*color, 32) ||
+        (vault->contains("instanceId") &&
+         (!instance || !IsIdentifier(*instance, 128))) ||
+        (vault->contains("createdAt") && !result.contains("createdAt")) ||
+        (vault->contains("isDefault") && !result.contains("isDefault"))) {
+      return base::unexpected(kInvalidReply);
+    }
     return result;
   }
   if (method == "conflicts.list") {

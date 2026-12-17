@@ -54,6 +54,11 @@ TEST(HostWindowsTest, EarlyHostDetectionUsesExecutableDirectory) {
   EXPECT_FALSE(install_static::HasSquishyHost(exe.value()));
   ASSERT_TRUE(base::CreateDirectory(host));
   ASSERT_TRUE(base::WriteFile(host.Append(L"index.html"), "bundled"));
+  EXPECT_FALSE(install_static::HasSquishyHost(exe.value()));
+  const auto sidecar = temp.GetPath().Append(L"sq.exe");
+  ASSERT_TRUE(base::WriteFile(sidecar, "bundled"));
+  EXPECT_TRUE(install_static::HasSquishyHost(exe.value()));
+  ASSERT_TRUE(base::Move(sidecar, host.DirName().Append(L"sq.exe")));
   EXPECT_TRUE(install_static::HasSquishyHost(exe.value()));
 }
 

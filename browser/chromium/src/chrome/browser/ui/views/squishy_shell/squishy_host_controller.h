@@ -105,6 +105,7 @@ class SquishyHostController : public ProfileObserver {
   void UpdateKeepAlive();
   base::DictValue Status() const;
   void Notify();
+  void NotifyAgentAccessChanged();
 
   // Sidecar configuration, fixed for the browser's lifetime.
   base::FilePath binary_;
@@ -127,7 +128,6 @@ class SquishyHostController : public ProfileObserver {
   base::RepeatingTimer status_timer_;
   // The sidecar's last GET /v1/hosting/status, public fields only.
   base::DictValue status_;
-  std::string last_review_request_;
   bool shutting_down_ = false;
 
   // Hosting.
@@ -138,6 +138,7 @@ class SquishyHostController : public ProfileObserver {
   base::FilePath primary_profile_path_;
   std::unique_ptr<ScopedKeepAlive> keep_alive_;
   std::unique_ptr<ScopedProfileKeepAlive> profile_keep_alive_;
+  base::CallbackListSubscription agent_access_subscription_;
   base::CallbackListSubscription terminating_;
 
   // Survives profile destruction: supervision and RPCs.

@@ -58,7 +58,7 @@ function setup() {
 
 function task() {
   return [
-    "Use Squishy on this computer. Open https://example.com/ in a new tab with `sq open https://example.com/` or browser_open_tab.",
+    "Use Executor Browse on this computer. Open https://example.com/ in a new tab with `sq open https://example.com/` or browser_open_tab.",
     "Use only the returned tabId. Stop if it is missing.",
     "Read the page heading with `sq snapshot --tab ID` or browser_snapshot, then close only that tab with `sq close-tab ID` or browser_close_tab.",
     "Use the tabId for ID or the MCP tabId argument.",
@@ -102,7 +102,7 @@ function progress() {
   $("activeIdentity").title = "Identity: " + identity;
   $("linkTitle").textContent = !connected ? "Sync this browser" : state.paused ? "Sync paused" : "Sync is on";
   $("linkedDetail").textContent = connected
-    ? `This browser syncs with the Identity “${identity}”. Change it from the Squishy toolbar button.`
+    ? `This browser syncs with the Identity “${identity}”. Change it from the Executor Browse toolbar button.`
     : "";
   const status = !connected
     ? "Turn on sync to pair your devices."
@@ -157,7 +157,7 @@ async function setupAction(kind, message) {
     const response = await send(message);
     const issue = consent.setupError(message, response);
     if (issue) return kind === "install" ? installStatus(issue, true) : setupStatus(issue, true);
-    if (!response || response.ok === false) throw Error(response?.error || "Squishy didn’t respond.");
+    if (!response || response.ok === false) throw Error(response?.error || "Executor Browse didn’t respond.");
     return response;
   } catch (error) {
     if (kind === "install") {
@@ -353,7 +353,7 @@ async function pairAction(kind, message) {
   renderDevices();
   try {
     const response = await send(message);
-    if (!response || response.ok === false) throw Error(response?.error || "Squishy didn’t respond.");
+    if (!response || response.ok === false) throw Error(response?.error || "Executor Browse didn’t respond.");
     return response;
   } catch (error) {
     pairStatus(error.message, true);

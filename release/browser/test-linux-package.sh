@@ -90,7 +90,7 @@ run_browser() {
 }
 version=$(run_browser --version)
 echo "$version"
-[[ $version =~ (^|[[:space:]])156\.[0-9]+\.[0-9]+\.[0-9]+($|[[:space:]]) ]]
+[[ $version =~ ^Executor[[:space:]]Browse[[:space:]]156\.[0-9]+\.[0-9]+\.[0-9]+($|[[:space:]]) ]]
 # A local, public fixture exercises a real renderer without contacting a service.
 dom=$(run_browser --headless=new --no-first-run --disable-background-networking \
   --disable-component-update --disable-sync --password-store=basic --dump-dom \

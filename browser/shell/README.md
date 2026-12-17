@@ -1,4 +1,4 @@
-# Squishy Browser shell
+# Executor Browse shell
 
 This is the default TypeScript and Effect UI for one native Chromium window. Packaged Chromium loads the built shell from `squishy-shell://app/` without a shell server. Use `--malleable-shell=<url>` for a trusted development build. A regular browser can preview the same UI with iframe-backed panes.
 
@@ -15,7 +15,7 @@ bun run start
 
 Open `http://127.0.0.1:7535`. The Node server and Vite development proxy read `PORT` first, then the configured `shellPort`. Run `bun run dev` alongside the server to use Vite.
 
-After building, run `bun run verify:toolbar` here. The check starts a temporary local server and opens pages in headless Chromium. It checks the toolbar, omnibox alignment, keyboard focus, sidebar, preference sync and Split Right at 1440×900. Smaller windows exercise pinned extensions, scrolling menus and Spotlight shortcuts. Dark and light screenshots go to `test/visual/`. Install Chromium with `bunx playwright-core@1.66.0 install chromium` if needed.
+After building, run `node test/visual/verify-settings.mjs` with Playwright Chromium and WebKit installed to check keyboard navigation and layout stability. Run `bun run verify:toolbar` here for the full toolbar check. The check starts a temporary local server and opens pages in headless Chromium. It checks the toolbar, omnibox alignment, keyboard focus, sidebar, preference sync and Split Right at 1440×900. Smaller windows exercise pinned extensions, scrolling menus and Spotlight shortcuts. Dark and light screenshots go to `test/visual/`. Install Chromium with `bunx playwright-core@1.66.0 install chromium` if needed.
 
 ## Window and keyboard behavior
 
@@ -47,21 +47,23 @@ For optional Space sync in that preview server, set `MALLEABLE_BROWSER_URL` and 
 
 ## Import from another browser
 
-Choose **Import from another browser** on a new tab or in Squishy Settings. The bundled UI lists local profiles and shows the categories it can read. Pick a profile, check the counts, and select what to bring over. Close the source browser and retry failed categories if its files are busy.
+Choose **Import from another browser** on a new tab or in Executor Browse Settings. The bundled UI lists local profiles and shows the categories it can read. Pick a profile, check the counts, and select what to bring over. Close the source browser and retry failed categories if its files are busy.
 
-Available categories start checked. Clear **Cookies & signed-in sessions** if you want to sign in again in Squishy. Your computer may ask for permission to copy sessions. If you leave **Extensions** checked, Squishy starts installing supported extensions from the Chrome Web Store when you import. Use the password manager for password imports and Chromium settings for bookmark HTML.
+Available categories start checked. Clear **Cookies & signed-in sessions** if you want to sign in again in Executor Browse. Your computer may ask for permission to copy sessions. If you leave **Extensions** checked, Executor Browse starts installing supported extensions from the Chrome Web Store when you import. Use the password manager for password imports and Chromium settings for bookmark HTML.
 
 Bookmarks keep their folders. History feeds the address bar and recent sites. Supported Chromium tabs open in the background in separate Spaces, including Arc sidebar groups. The limits are 250,000 recent history URLs, 200,000 bookmarks, 100,000 cookies, 500 tabs including pinned tabs, 1,000 addresses and 1,000 extensions. Availability varies by browser and operating system.
 
-Keep the window open for the import report. If you quit during a large history import, Squishy may finish saving visits in the background. Reopening on Linux can take a few seconds while those writes finish. If the welcome checklist still shows the step as incomplete, repeat the history import to see the report. Squishy skips visits it already imported.
+Keep the window open for the import report. If you quit during a large history import, Executor Browse may finish saving visits in the background. Reopening on Linux can take a few seconds while those writes finish. If you missed the report, repeat the history import to see it. Executor Browse skips visits it already imported.
 
-## Squishy Settings
+## Executor Browse Settings
 
-Open **Squishy Settings** from the More menu or search for it with ⌘K. **Browser Settings** opens Chromium’s own settings.
+Open **Executor Browse Settings** from the More menu or search for it with ⌘K. **Browser Settings** opens Chromium’s own settings.
 
-- Review pending requests from the toolbar badge. Approvals and headless tokens grant full browser access. Revoke individual clients under **Agent Access**. Copy new tokens before leaving the sheet. Only the client details remain visible afterward.
-- **Hosting & Sync** lists connected devices. Enable hosting to start at boot and create a single-use `sq-pair:...` ticket. Devices connect over encrypted iroh P2P and don't need to share a network. On a second device, choose **Connect to a host**, paste the ticket or paste or drop its QR image, and choose **Connect and sync**. **Stop Hosting** stops the running host. Tabs and window layouts stay local.
-- Under **UI Customization & Recovery**, apply an absolute path to a trusted built UI directory or choose **Recover Stock UI** to clear the override.
+- **Agents** has a prompt to copy into your agent. If no request appears, choose **Check requests**. Clients that need a token can use **Set up manually** and **Manage**.
+- Review the client name, request ID and Identities before approving. Agents can control tabs and use signed-in accounts. Admin access includes all current and future Identities. To revoke a grant, open **Agents → Manage**. Save a new token privately before leaving this panel.
+- In **Sync**, turn on sync to create a single-use pairing code. Choose the Identities to share. On the second device, choose **Enter pairing code**, paste the code or drop its QR image, then choose **Connect and sync**. Devices keep their copies after you disconnect. Revoke agent access separately.
+- **Identities** controls which Spaces share sign-ins and site data.
+- In **Advanced**, apply an absolute path to a trusted built UI directory or choose **Recover Stock UI** to clear the override.
 
 The browser preview simulates these controls in memory. The native shell sends the commands through Chromium’s bridge.
 

@@ -271,7 +271,7 @@ const program = Effect.gen(function* () {
     Stream.decodeText(),
     Stream.splitLines,
     Stream.filter((line) =>
-      /Received signal|Check failed|use-after-free|Squishy shell .* failed/i.test(line),
+      /Received signal|Check failed|use-after-free|Executor Browse shell .* failed/i.test(line),
     ),
     Stream.runHead,
   );

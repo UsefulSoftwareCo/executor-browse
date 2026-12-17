@@ -74,20 +74,25 @@ diff --git a/chrome/app/chrome_exe_main_win.cc b/chrome/app/chrome_exe_main_win.
 diff --git a/chrome/app/chrome_main_delegate.cc b/chrome/app/chrome_main_delegate.cc
 --- a/chrome/app/chrome_main_delegate.cc
 +++ b/chrome/app/chrome_main_delegate.cc
-@@ -646,6 +646,22 @@
+@@ -210,2 +210,3 @@
+ #include "chrome/chrome_elf/chrome_elf_main.h"
++#include "chrome/install_static/squishy_startup_win.h"
+ #endif  // BUILDFLAG(IS_WIN)
+@@ -646,6 +647,23 @@
  // Initializes the user data dir. Must be called before InitializeLocalState().
  void InitializeUserDataDir(base::CommandLine* command_line) {
  #if BUILDFLAG(IS_WIN)
 +  // chrome_elf reads the OS command line before Squishy selects its
 +  // persistent profile. Honor policy and fail closed on a mismatched host.
 +  if (!command_line->HasSwitch(switches::kProcessType) &&
-+      command_line->HasSwitch("squishy-local-backend") &&
++      install_static::HasSquishyHost(
++          base::PathService::CheckedGet(base::FILE_EXE).value()) &&
 +      command_line->HasSwitch(switches::kUserDataDir)) {
 +    const auto requested = command_line->GetSwitchValuePath(switches::kUserDataDir);
 +    auto effective = requested;
 +    policy::path_parser::CheckUserDataDirPolicy(&effective);
 +    if (requested != effective || !effective.IsAbsolute()) {
-+      LOG(ERROR) << "Squishy: UserDataDir policy changed during startup.";
++      LOG(ERROR) << "Executor Browse: UserDataDir policy changed during startup.";
 +      base::Process::TerminateCurrentProcessImmediately(1);
 +    }
 +    CHECK(base::PathService::OverrideAndCreateIfNeeded(
@@ -123,12 +128,12 @@ diff --git a/chrome/install_static/chromium_install_modes.h b/chrome/install_sta
 -            L"Chromium HTML Document",  // Browser ProgID description.
 -        .direct_launch_url_scheme = "chromium",
 -        .pdf_prog_id_prefix = L"ChromiumPDF",  // PDF ProgID prefix.
-+            L"Squishy HTML Document",  // Browser ProgID description.
++            L"Executor Browse HTML Document",  // Browser ProgID description.
 +        .direct_launch_url_scheme = "squishy",
 +        .pdf_prog_id_prefix = L"SquishyPDF",  // PDF ProgID prefix.
          .pdf_prog_id_description =
 -            L"Chromium PDF Document",  // PDF ProgID description.
-+            L"Squishy PDF Document",  // PDF ProgID description.
++            L"Executor Browse PDF Document",  // PDF ProgID description.
          .active_setup_guid =
              L"{7D2B3E1D-D096-4594-9D8F-A6667F12E0AC}",  // Active Setup
                                                          // GUID.

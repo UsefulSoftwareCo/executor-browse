@@ -20,7 +20,7 @@ the build Mac on Chromium 156.0.8078.47 + Helium 0.20.1
   shell: `SquishyShellHost` per normal window, `ShellHostView` (Layer 0,
   `PaneContainer`s, Layer 2), the DevTools-backed bridge (`ShellBridge`) and
   one module per protocol area. `SquishyShellMainExtraParts` registers the
-  factory and the Malleable menu.
+  factory and the Shell menu.
 - content/views get one new API: `NativeViewHost::SetNativeViewMouseHitTestRects`
   → `ViewsHostableView::ViewsHostableSetMouseHitTestRects` →
   `WebContentsNSView.SetMouseHitTestRects` (mojom) →
@@ -153,7 +153,7 @@ HideDock`; AppKit shows both again for other apps. Leaving, stock chrome
   (`toggleStockChrome`) or closing the window restores the frame, the menu
   bar and the Dock. A request made while the shell UI is on survives a stock
   chrome round trip. `window.setBounds` and `window.zoom` refuse in OS Mode.
-  The recovery is Malleable ▸ Toggle OS Mode (⌥⇧⌘M), whose key equivalent
+  The recovery is Shell ▸ Toggle OS Mode (⌥⇧⌘M), whose key equivalent
   works with the menu bar hidden.
 - `WindowState` adds `osMode`, `safeAreaTop`, `notchLeft` / `notchRight`
   (the menu bar strip either side of the camera housing, window coordinates;
@@ -170,12 +170,9 @@ HideDock`; AppKit shows both again for other apps. Leaving, stock chrome
   is on.
 - Layer 0 and Layer 2 load with `?win=<windowId>`; `shellUrl` never carries
   one.
-- The app menu reads Malleable (title and About / Hide / Quit items). The
-  menu bar draws the app menu's bold title from LaunchServices' display name,
-  not from `NSMenuItem.title`, so the shell also sets that name
-  (`_LSSetApplicationInformationItem` with `_kLSDisplayNameKey`, private,
-  resolved with `dlsym`; it is a no-op if they are gone): the menu bar, the
-  app switcher and the Dock say Malleable.
+- The app menu uses Executor Browse for its title and About, Hide and Quit
+  items. The menu bar, app switcher and Dock use the bundle display name.
+  The separate Shell menu contains the recovery commands.
 - Verified on the build Mac (headless, throwaway profile, `out/OsMode`):
   34/34 checks of the above plus pane layout, `tabs.move`, `focus: false`
   and `IDC_NEW_TAB` interception, twice; 4/4 with `--malleable-os-mode`. Not

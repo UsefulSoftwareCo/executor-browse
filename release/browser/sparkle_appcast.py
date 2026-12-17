@@ -12,6 +12,7 @@ import tempfile
 import xml.etree.ElementTree as ET
 
 sys.dont_write_bytecode = True
+from smoke_macos_sidecar import smoke
 from updater.catalog import NATIVE, check_downloads, version_key
 
 
@@ -58,13 +59,14 @@ def verify_app(dmg, mount):
         "hdiutil", "attach", "-readonly", "-nobrowse", "-noautoopen", "-mountpoint", mount, dmg,
     ], check=True)
     try:
-        app = mount / "Squishy Browser.app"
+        app = mount / "Executor Browse.app"
         if not app.is_dir() or app.resolve() != app:
-            raise ValueError("Expected a Squishy Browser app on the mounted image")
+            raise ValueError("Expected an Executor Browse app on the mounted image")
         subprocess.run(["codesign", "--verify", "--deep", "--strict", app], check=True)
         requirement = DEVELOPER_ID + f' and identifier "{ACCOUNT}"'
         subprocess.run(["codesign", "--verify", "--strict", "-R=" + requirement, app], check=True)
         subprocess.run(["spctl", "--assess", "--type", "execute", app], check=True)
+        smoke(app)
     finally:
         subprocess.run(["hdiutil", "detach", mount], check=True)
 

@@ -72,7 +72,7 @@ struct SiteControls: View {
                         } else if !engine.syncing {
                             Text("Device sync is off. This site will sync when you turn it on for \(space.name).")
                         } else {
-                            Text("Syncs sign-ins, site data, tabs and new visits in \(space.name).")
+                            Text("Syncs history, sign-ins and site data in \(space.name). Paired devices can see open tabs.")
                         }
                     }
                     ConflictRows(

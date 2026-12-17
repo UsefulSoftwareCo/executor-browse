@@ -215,7 +215,7 @@ async function compactOverlays(browser, url) {
   assert.equal(await focused.textContent(), "Browser Settings");
   assert.ok(await focused.evaluate((item) => item.getBoundingClientRect().bottom <= innerHeight));
   await page.keyboard.press("ArrowUp");
-  assert.equal(await focused.textContent(), "Squishy Settings");
+  assert.equal(await focused.textContent(), "Executor Browse Settings");
   await page.keyboard.press("Escape");
   await menu.waitFor({ state: "hidden" });
 
@@ -245,12 +245,14 @@ async function compactOverlays(browser, url) {
   assert.deepEqual(clipped, []);
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "More", exact: true }).click();
-  await page.getByRole("menuitem", { name: "Squishy Settings" }).click();
+  await page.getByRole("menuitem", { name: "Executor Browse Settings" }).click();
   const settings = page.locator(".settings-page");
+  await settings.getByRole("button", { name: "Agents", exact: true }).click();
   await settings.getByRole("button", { name: "Manage", exact: true }).click();
   await settings.getByLabel("Agent or script name").waitFor();
+  await settings.getByText("Set up manually", { exact: true }).click();
   await settings.getByRole("button", { name: "Set up sq" }).click();
-  await settings.getByRole("button", { name: "Copy CLI command" }).waitFor();
+  await settings.getByRole("button", { name: "Copy CLI prompt" }).waitFor();
   const layout = await settings.evaluate((sheet) => {
     const heading = sheet.querySelector("h2");
     const outside = [...sheet.querySelectorAll("section button")].filter((button) => {
@@ -504,13 +506,26 @@ const verify = Effect.fn("verify")(
         yield* Effect.promise(() => page.locator(".omnibox-card").waitFor({ state: "hidden" }));
 
         yield* Effect.promise(() => button("More").click());
-        yield* Effect.promise(() => page.getByRole("menuitem", { name: "Squishy Settings" }).click());
-        const sheet = page.locator('.stage .settings-page[aria-label="Squishy Settings"]');
-        yield* Effect.promise(() => sheet.getByText("Access & tokens").waitFor());
+        yield* Effect.promise(() => page.getByRole("menuitem", { name: "Executor Browse Settings" }).click());
+        const sheet = page.locator('.stage .settings-page[aria-label="Executor Browse Settings"]');
+        const visit = (name) => Effect.promise(() => sheet.getByRole("button", { name, exact: true }).click());
+        yield* visit("Sync");
         yield* Effect.promise(() => sheet.getByRole("heading", { name: "Sync", exact: true }).waitFor());
+        yield* visit("All settings");
+        yield* visit("Agents");
+        yield* Effect.promise(() => sheet.getByText("Agent access").waitFor());
         yield* Effect.promise(() => sheet.getByText("Connect an agent").waitFor());
-        yield* Effect.promise(() => sheet.getByText("MCP server URL").waitFor());
+        const manual = sheet.getByText("Set up manually", { exact: true });
+        const endpoint = sheet.getByText("MCP server URL");
+        yield* Effect.promise(() => sheet.getByRole("button", { name: "Copy Agent prompt" }).waitFor());
+        yield* Effect.promise(() => endpoint.waitFor({ state: "hidden" }));
+        yield* Effect.promise(() => manual.click());
+        yield* Effect.promise(() => endpoint.waitFor());
+        yield* Effect.promise(() => manual.click());
+        yield* visit("All settings");
+        yield* visit("Advanced");
         yield* Effect.promise(() => sheet.getByRole("button", { name: "Recover Stock UI" }).waitFor());
+        yield* visit("All settings");
 
         const bounds = yield* Effect.promise(() =>
           sheet.evaluate((el) => {
