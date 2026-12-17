@@ -114,6 +114,9 @@ if (is_mac || is_linux || is_win) {
       "//third_party/sqlite",
       "//url",
     ]
+    if (is_mac) {
+      deps += [ "//base/test:test_support" ]
+    }
     if (is_win) {
       sources += [ "host_win_unittest.cc" ]
       deps += [

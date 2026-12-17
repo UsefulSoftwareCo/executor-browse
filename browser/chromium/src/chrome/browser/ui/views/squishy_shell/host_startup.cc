@@ -121,6 +121,14 @@ std::optional<int> PrepareHostStartup(base::CommandLine& command) {
       return 1;
     }
   }
+#if BUILDFLAG(IS_MAC)
+  // The 0.2.0 desktop app used Chromium's profile selection because it
+  // missed Contents/Helpers/sq. Keep that selection, including config.json
+  // and --user-data-dir, independent of whether the helper is present.
+  if (!IsHeadless(command)) {
+    return std::nullopt;
+  }
+#endif
   const base::FilePath installation = HostInstallation(command);
   const base::FilePath profile = HostProfile(command, installation);
   if (!profile.IsAbsolute()) {

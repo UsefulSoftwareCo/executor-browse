@@ -12,7 +12,7 @@ sq_source=${SQ_BIN:-$root/target/release/sq}
   echo "Set SQ_BIN to a non-empty compiled Rust sq binary or run cargo build --release: $sq_source" >&2
   exit 1
 }
-sq_source=$(realpath -e "$sq_source")
+sq_source=$(realpath "$sq_source")
 [[ -f $root/browser/shell/dist/index.html ]] || {
   echo "Build the shell bundle in browser/shell before packaging" >&2
   exit 1

@@ -22,6 +22,13 @@
 #include "base/no_destructor.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
+#if BUILDFLAG(IS_MAC)
+#include "base/base_paths.h"
+#include "base/scoped_environment_variable_override.h"
+#include "base/test/scoped_path_override.h"
+#include "chrome/browser/ui/views/squishy_shell/host_startup.h"
+#endif
+
 namespace squishy_shell::sidecar {
 namespace {
 
@@ -117,6 +124,37 @@ TEST(SquishySidecar, FindsTheBundledBinary) {
 }
 
 #if BUILDFLAG(IS_MAC)
+TEST(SquishySidecar, MacDesktopKeepsChromiumProfileSelection) {
+  base::ScopedTempDir temp;
+  ASSERT_TRUE(temp.CreateUniqueTempDir());
+  const auto contents = temp.GetPath().AppendASCII("A.app/Contents");
+  const auto exe = contents.AppendASCII("MacOS");
+  ASSERT_TRUE(base::CreateDirectory(exe));
+  ASSERT_TRUE(base::CreateDirectory(contents.AppendASCII("Helpers")));
+  ASSERT_TRUE(base::WriteFile(contents.AppendASCII("Helpers/sq"), "sq"));
+  base::ScopedPathOverride executable_dir(base::DIR_EXE, exe);
+  const auto service = temp.GetPath().AppendASCII("service");
+  base::ScopedEnvironmentVariableOverride profile("SQUISHY_PROFILE",
+                                                   service.value());
+
+  base::CommandLine desktop(base::CommandLine::NO_PROGRAM);
+  EXPECT_FALSE(PrepareHostStartup(desktop));
+  EXPECT_FALSE(desktop.HasSwitch("user-data-dir"));
+
+  const auto custom = temp.GetPath().AppendASCII("custom");
+  desktop.AppendSwitchPath("user-data-dir", custom);
+  EXPECT_FALSE(PrepareHostStartup(desktop));
+  EXPECT_EQ(custom, desktop.GetSwitchValuePath("user-data-dir"));
+
+  base::CommandLine headless(base::CommandLine::NO_PROGRAM);
+  headless.AppendSwitch("headless");
+  EXPECT_FALSE(PrepareHostStartup(headless));
+  EXPECT_EQ(service, headless.GetSwitchValuePath("user-data-dir"));
+
+  desktop.AppendSwitch("malleable-sync-url");
+  EXPECT_EQ(1, PrepareHostStartup(desktop));
+}
+
 TEST(SquishySidecar, FindsInstalledMacHelperWithoutOverrides) {
   const auto contents = Abs("/Applications/Squishy Browser.app/Contents");
   const auto exe = contents.AppendASCII("MacOS");

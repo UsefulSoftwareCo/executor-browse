@@ -77,7 +77,9 @@ Install the first native release explicitly after stopping the alpha browser and
 
 ## Profiles and recovery
 
-The default installation lives under `squishy-browser/desktop` in the user data directory (`$XDG_DATA_HOME` or `~/.local/share` on Linux, `~/Library/Application Support` on macOS). Both `--headless` and the legacy `--server` flag select a previous `server` installation when its `state.json` exists. Use the same flag for management commands. Keep the profile, `state.json` and host data outside `versions`.
+On macOS, desktop launches keep Chromium’s profile selection from 0.2.0. An explicit `--user-data-dir` takes precedence over `userDataDir` in the browser configuration. The default is `~/Library/Application Support/Malleable`. Neither `SQUISHY_PROFILE` nor a launcher’s `state.json` redirects the Mac desktop profile.
+
+For headless services and Linux desktop launches, the default installation lives under `squishy-browser/desktop` in the user data directory (`$XDG_DATA_HOME` or `~/.local/share` on Linux, `~/Library/Application Support` on macOS). Both `--headless` and the legacy `--server` flag select a previous `server` installation when its `state.json` exists. Use the same flag for management commands. Keep the profile, `state.json` and host data outside `versions`.
 
 In 0.2.0, if both legacy installations have `state.json`, only `--server` selects the old server. Use `squishy run --server` for that profile and verify the device ID before switching to a persistent service.
 
