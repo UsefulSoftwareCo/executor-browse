@@ -232,7 +232,10 @@
       </section>
       <section id="drive" hidden>
         <div class="guide">
-          <p>Run your agent on the computer running <code>sq serve</code>.</p>
+          <p>
+            Run your agent on the same host as <code>sq serve</code>.
+            <a href="https://executor.sh/browse/SKILL.md" target="_blank" rel="noopener noreferrer">Agent setup guide ↗</a>
+          </p>
           <h3>CLI <span>For agents with terminal access</span></h3>
           <div class="copyRow">
             <code class="grow">sq status&#10;sq open https://example.com/</code>
@@ -244,8 +247,8 @@
           </p>
           <h3>MCP <span>For agents that use tools</span></h3>
           <p>
-            Add <code>sq mcp</code> as a stdio server in your agent’s settings. Reconnect and check for
-            <code>browser_open_tab</code>.
+            Keep your existing <code>sq mcp</code> server or add it over stdio.
+            Reconnect and check for <code>browser_open_tab</code>.
           </p>
           <div class="copyRow">
             MCP configuration

@@ -87,6 +87,10 @@ export class CopyURL extends Command.Service<CopyURL>()("shell/CopyURL", {
   error: S.String,
 }) {
   static readonly layer = this.toLayer(({ url, tabId }) => {
+    if (url === settingsUrl) {
+      return Effect.fail("Executor Browse Settings has no shareable URL.");
+    }
+
     if (tabId === undefined) {
       return Effect.tryPromise({
         try: () => navigator.clipboard.writeText(url),

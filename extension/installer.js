@@ -13,7 +13,7 @@ function installCommand({ headless = false, agent = "auto", join } = {}) {
     if (!PAIRING_CODE.test(join)) throw Error("Invalid pairing code");
     args.push("--join", join);
   }
-  const command = "curl -fsSL https://squishy.software/sq/install | bash";
+  const command = "curl -fsSL https://executor.sh/browse/install | bash";
   return args.length ? command + " -s -- " + args.join(" ") : command;
 }
 

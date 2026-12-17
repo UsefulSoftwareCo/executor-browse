@@ -489,7 +489,7 @@ test("store manifest resolves bundled scripts and actual PNG dimensions", () => 
   const manifest = JSON.parse(load("manifest.json"));
   assert.ok(manifest.description.length <= 132);
   assert.doesNotMatch(manifest.description, /everything|lossless/i);
-  assert.equal(manifest.version, "0.10.4");
+  assert.equal(manifest.version, "0.10.5");
   assert.equal(manifest.name, "Executor Browse");
   assert.equal(manifest.action.default_title, manifest.name);
   assert.equal(manifest.homepage_url, "https://executor.sh/browse");

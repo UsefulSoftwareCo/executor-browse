@@ -190,6 +190,7 @@ it.effect("both setup rows use the current endpoint and copy prompts without gra
     yield* click(label("Copy Agent prompt"));
     const prompt = writeText.mock.calls[0][0];
     expect(prompt).toContain("http://127.0.0.1:8137/mcp");
+    expect(prompt).not.toMatch(/squishy/i);
     expect(prompt).toContain("wait for me to approve");
     expect(prompt).toContain("title “Example Domain”");
     expect(prompt).toContain("target “native”");
@@ -197,7 +198,8 @@ it.effect("both setup rows use the current endpoint and copy prompts without gra
     expect(prompt).toMatchInlineSnapshot(
       `
       "Connect to Executor Browse on this computer. Ask which Identity I want to use. Confirm Settings → Agents shows Ready on this device. Use http://127.0.0.1:8137/mcp. If unavailable, help me reopen Executor Browse and choose Check again. Don’t start another service.
-      Add that URL as an HTTP MCP server named “squishy”. If my client supports Executor Browse access requests, request only that Identity. Have me choose Review request and verify the client, request ID and Identity. Stop if the scope is unclear or broader than requested. For a matching request, wait for me to approve. Stop if I decline.
+      Reuse an existing MCP entry for this server under any name. Match by URL or bundled sq command and port. If none exists, add a new entry named “executor-browse” using HTTP at that URL. Don’t overwrite an unrelated entry.
+      If my client supports Executor Browse access requests, request only that Identity. Have me choose Review request and verify the client, request ID and Identity. Stop if the scope is unclear or broader than requested. For a matching request, wait for me to approve. Stop if I decline.
       If this client needs a token or gets a 401 without a pending request, don’t wait for a dialog. Guide me to Settings → Agents → Manage. I’ll name the agent, select only the approved Identity, then choose Create token. I’ll save it privately as the HTTP bearer token in my client’s secret manager. Never ask for secrets in chat, read the control token or log credentials. Stop if secure setup is unsupported.
       Reload MCP and list the available tools. Use the approved Identity and target “native” throughout. Open https://example.com/ in a new tab with browser_open_tab, omitting tabId. If no new tabId is returned, stop without guessing. Use browser_snapshot on that ID to verify the title “Example Domain” and the example.com host. Close only that tab with browser_close_tab even if verification fails. Report the browser, title and whether the tab closed. Never claim success just because the server was saved."
     `,
@@ -224,6 +226,11 @@ it.effect("both setup rows use the current endpoint and copy prompts without gra
     const cliPrompt = writeText.mock.calls[2][0];
     expect(cliPrompt).toContain(url);
     expect(cliPrompt).toContain("mcp --port 9100");
+    expect(cliPrompt).toContain("Reuse an existing MCP entry for this server under any name");
+    expect(cliPrompt).toContain("new entry named “executor-browse”");
+    expect(cliPrompt).not.toMatch(/squishy/i);
+    expect(page.text()).toContain("executor-browse");
+    expect(page.text()).not.toMatch(/squishy/i);
     expect(cliPrompt).toContain("SQ_TOKEN");
     expect(cliPrompt).not.toContain("add it to my PATH");
     expect(cliPrompt).toContain("Example Domain");

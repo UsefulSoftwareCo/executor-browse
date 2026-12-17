@@ -2,7 +2,7 @@ import { strict as assert } from "node:assert";
 import { webkit } from "playwright";
 import { mkdir } from "node:fs/promises";
 
-const desktopInstall = "curl -fsSL https://squishy.software/sq/install | bash";
+const desktopInstall = "curl -fsSL https://executor.sh/browse/install | bash";
 const serverInstall = desktopInstall + " -s -- --headless";
 
 const output = process.env.SQUISHY_POPUP_SHOTS;
@@ -48,7 +48,7 @@ try {
         },
       },
       runtime: {
-        getManifest: () => ({ version: "0.10.4" }),
+        getManifest: () => ({ version: "0.10.5" }),
         getURL: (path) => "chrome-extension://fixture/" + path.replace(/^\//, ""),
         sendMessage: async (msg) => {
           window.messages.push(msg.type);
@@ -297,6 +297,8 @@ try {
   assert.equal(await page.innerText("#heading"), "Use with an agent");
   assert.match(await page.innerText("#drive"), /sq serve/);
   assert.match(await page.innerText("#drive"), /sq mcp/);
+  assert.match(await page.innerText("#drive"), /Keep your existing/);
+  assert.equal(await page.getAttribute("#drive a", "href"), "https://executor.sh/browse/SKILL.md");
   await click("#copyCli");
   assert.equal(await page.evaluate(() => window.copied), "sq status\nsq open https://example.com/");
   await copied("#copyCli");
@@ -592,7 +594,7 @@ try {
   await copied("#copyTask");
   await click("#copyMcp");
   assert.deepEqual(JSON.parse(await page.evaluate(() => window.copied)), {
-    mcpServers: { squishy: { command: "sq", args: ["mcp"] } },
+    mcpServers: { "executor-browse": { command: "sq", args: ["mcp"] } },
   });
   await copied("#copyMcp");
   await copied("#copyTask", false);
@@ -781,6 +783,7 @@ try {
   assert.equal(await page.getAttribute("#setup a", "href"), "https://executor.sh/browse/privacy");
   assert.deepEqual([...new Set(await page.evaluate(() => window.messages))], ["status"]);
   await click("#checkCompanion");
+  assert.doesNotMatch(await page.innerText("#tokenField"), /squishy/i);
   await click("#copyToken");
   await copied("#copyToken");
   assert.equal(await page.evaluate(() => window.copied), "cat ~/.squishy/local.token");

@@ -1,6 +1,6 @@
 import { Array, Option, RegExp as Regex, String as Str } from "effect";
 import type { Shell } from "@squishy/shell";
-import { displayUrl, isSearch, toUrl } from "./tabs.ts";
+import { displayUrl, isSearch, settingsUrl, toUrl } from "./tabs.ts";
 
 export function acceptsUpdate(
   event: typeof Shell.Event.cases.AutocompleteUpdated.Type,
@@ -35,7 +35,8 @@ function destinationKey(match: Shell.AutocompleteMatch) {
 }
 
 export function uniqueMatches(matches: readonly Shell.AutocompleteMatch[]) {
-  return Array.dedupeWith(matches, (a, b) => destinationKey(a) === destinationKey(b));
+  const visible = Array.filter(matches, (match) => match.destinationUrl !== settingsUrl);
+  return Array.dedupeWith(visible, (a, b) => destinationKey(a) === destinationKey(b));
 }
 
 export function highlightParts(primary: string, query: string) {

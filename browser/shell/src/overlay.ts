@@ -57,6 +57,7 @@ import {
   contextColor,
   defaultContextId,
   spaceList,
+  settingsUrl,
   stepZoom,
   tabTitle,
   zoomPercent,
@@ -476,7 +477,7 @@ function tabActions(
         Array.filter(menu.spaces, (space) => space.id !== tab.contextId),
         (space): TabItem => ["move", "Move to " + space.label, "", Option.some(space.id)],
       ),
-      [["copyUrl", "Copy URL", "", Option.none()]],
+      tab.url === settingsUrl ? [] : [["copyUrl", "Copy URL", "", Option.none()]],
       [
         ["close", "Close Tab", keyHints.closeTab, Option.none()],
         ["closeOthers", "Close Other Tabs", "", Option.none()],
