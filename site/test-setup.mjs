@@ -77,6 +77,18 @@ test("the agent prompt sits above the preview and the three aligned choices sit 
   await page.waitForSelector("#releases[open]");
 });
 
+test("the extension choice and copied prompt explain cross-browser sync", async t => {
+  const page = await setup(t, "MacIntel");
+  for (const width of [1280, 320]) {
+    await page.setViewportSize({ width, height: 900 });
+    const card = page.locator("#chrome");
+    assert.match(await card.innerText(), /Sync logins across Chrome, Brave, Arc, and Helium/);
+    assert.ok(await card.evaluate(node => node.scrollWidth <= node.clientWidth));
+  }
+  await page.click("#agent-start");
+  assert.match(await page.evaluate(() => window.copied), /Chrome, Brave, Arc, or Helium/);
+});
+
 test("visitors can inspect what a paired server keeps before setup", async t => {
   const page = await setup(t, "MacIntel", 320);
   const disclosure = page.locator("#sign-in-sync");
