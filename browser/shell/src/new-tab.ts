@@ -1,7 +1,7 @@
 import { Array, Effect, Order, Queue, Schema as S, Stream, String as Str } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import { Shell } from "@squishy/shell";
-import type { BookmarksBarMode, SetupStep } from "./workspace.ts";
+import type { BookmarksBarMode } from "./workspace.ts";
 import type { Live } from "./layouts.ts";
 import { bookmarkDrop, bookmarkMime, marker, clearMarker, dragOver } from "./tab-reorder.ts";
 import { Mount } from "effect/ui";
@@ -252,39 +252,36 @@ export function bookmarksBar(
     );
 }
 
-function welcome(h: H, live: Live, completed: readonly (typeof SetupStep.Type)[]) {
-  const task = (step: typeof SetupStep.Type, label: string, action: Message, automatic = false) => {
-    const checked = automatic || Array.contains(completed, step);
-
-    return h.li
-      .class(checked && "complete")
-      .children(
-        h.input
-          .attr("type", "checkbox")
-          .attr("aria-label", label)
-          .checked(checked)
-          .disabled(automatic)
-          .on("change", Msg.ToggleSetup({ step })),
-        h.button.on("click", action).children(
-          step === "agent" ? spaceSymbol(h, "lucide:bot") : icon(h, step === "sync" ? "sync" : "download"),
+function welcome(h: H, live: Live, imported: boolean, returning: boolean) {
+  const task = (label: string, symbol: string, action: Message, done = false) =>
+    h.li.children(
+      h.button
+        .attr("aria-label", label)
+        .attr("aria-description", done ? "Completed" : undefined)
+        .on("click", action)
+        .children(
+          spaceSymbol(h, symbol),
           label,
-          icon(h, "forward"),
+          done ? spaceSymbol(h, "lucide:check") : icon(h, "forward"),
         ),
-      );
-  };
+    );
 
-  return h.div.class("welcome").children(
-    h.h1("Welcome to Squishy"),
-    h.p.class("welcome-hint").children("Start browsing or choose a shortcut."),
-    h.ul
-      .class("welcome-setup")
-      .attr("aria-label", "Set up Squishy")
-      .children(
-        task("import", "Import from another browser", Msg.OpenImport()),
-        task("agent", "Connect an agent", Msg.OpenAgentSettings(), live.agentConnected),
-        task("sync", "Sync devices", Msg.OpenSyncSettings(), live.devicePaired),
-      ),
-  );
+  const shortcuts = h.ul
+    .class("welcome-setup")
+    .attr("aria-label", "Set up Squishy")
+    .children(
+      task("Import from another browser", "lucide:download", Msg.OpenImport(), imported),
+      task("Connect an agent", "lucide:bot", Msg.OpenAgentSettings(), live.agentConnected),
+      task("Sync devices", "lucide:refresh-cw", Msg.OpenSyncSettings(), live.devicePaired),
+    );
+
+  return returning
+    ? h.details.class("welcome", "welcome-returning").children(h.summary("Setup shortcuts"), shortcuts)
+    : h.div.class("welcome").children(
+        h.h1("Welcome to Squishy"),
+        h.p.class("welcome-hint").children("Type an address above to start browsing."),
+        shortcuts,
+      );
 }
 
 export function newTabPage(h: H, tabId: string, live: Live, model: Model) {
@@ -297,6 +294,7 @@ export function newTabPage(h: H, tabId: string, live: Live, model: Model) {
         .class("top-sites")
         .attr("aria-label", "Top sites")
         .children(Array.map(sites, (node) => link(h, tabId, live, node))),
-    live.incognito === false && model.preferences === "ready" && welcome(h, live, model.completedSetup ?? []),
+    live.incognito === false && model.preferences === "ready" &&
+      welcome(h, live, Array.contains(model.completedSetup ?? [], "import"), sites.length > 0),
   ];
 }

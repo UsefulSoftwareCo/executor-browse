@@ -888,15 +888,27 @@ it.effect(
       ).pipe(Layer.provideMerge(TestHost.layer()));
 
       yield* Effect.gen(function* () {
-        const { base, overlay, toolbar, pageClick } = yield* mount;
+        const { base, overlay, toolbar, pageClick, click } = yield* mount;
         const badge = label("Review agent access");
         expect(base.all(badge)).toHaveLength(0);
+        yield* toolbar("More");
+        yield* click(text("Squishy Settings"));
+        yield* pageClick(label("Advanced"));
+        yield* toolbar("More");
+        yield* click(text("Squishy Settings"));
+        expect(base.all(byClass("settings-index"))).toHaveLength(1);
+        yield* pageClick(label("Sync"));
+        yield* pageClick(text("Enter pairing code"));
         access = { clients: [], pending: [{ requestId: "one", clientName: "Editor", requestedAt: 1 }] };
         const changed = () => bridge.emit(Shell.Event.cases.AgentAccessChanged.make({}));
         changed();
         yield* TestHost.settle;
         expect(Locator.textOf(base.get(badge))).toBe("1");
+        expect(base.all(label("Pairing code"))).toHaveLength(1);
+        expect(base.get(badge).attrs?.["aria-haspopup"]).toBeUndefined();
         yield* toolbar("Review agent access");
+        expect(base.all(label("Pairing code"))).toHaveLength(0);
+        expect(base.model()?.tabs?.filter(tab => tab.url === "about:blank#squishy-settings")).toHaveLength(1);
         expect(overlay.text()).not.toContain("Editor");
         expect(base.all(byClass("settings-page"))).toHaveLength(1);
         expect(base.text()).toContain("Editor");

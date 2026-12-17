@@ -4,7 +4,7 @@ import { UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { Shell } from "@squishy/shell";
 import { Bus } from "./bus.ts";
-import { BookmarksBarMode, Preferences, PreferenceUpdate, SetupStep } from "./workspace.ts";
+import { BookmarksBarMode, Preferences, PreferenceUpdate } from "./workspace.ts";
 
 export const Size = S.Struct({ width: S.Finite, height: S.Finite });
 
@@ -42,7 +42,10 @@ export const Model = S.Struct({
   preferences: S.Literals(["checking", "loading", "ready", "private"]),
   /** Newer native Space events received while the initial preferences command is still running. */
   loadingSpaces: S.optional(Preferences.fields.spaces),
-  settingsStart: S.optional(S.Literals(["home", "agents", "sync"])),
+  settingsOpen: S.optional(S.Struct({
+    section: S.Literals(["home", "agents", "sync", "requests"]),
+    revision: S.Natural,
+  })),
   importOpen: S.optional(S.Boolean),
   sidebarDrag: S.NullOr(
     S.Struct({ pointerId: S.Int, offset: S.Finite, startWidth: S.Finite, savedWidth: S.Finite }),
@@ -89,14 +92,13 @@ export const Msg = UiSchema.TaggedEnum({
   Failed: { reason: S.String },
   Received: { message: Bus },
   Shortcut: { id: S.String },
-  OpenSettings: {},
+  OpenRequests: {},
   OpenSyncSettings: {},
   OpenAgentSettings: {},
   OpenImport: {},
   CloseImport: {},
   ImportResult: { completed: S.Boolean },
   ImportExtension: { extensionId: S.String },
-  ToggleSetup: { step: SetupStep },
   HostingChanged: {},
   AgentAccessChanged: {},
   ShowExtensions: { tabId: S.optional(S.String) },

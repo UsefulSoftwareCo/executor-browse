@@ -730,7 +730,11 @@ const ShellAppRoot = Html.component({
       );
 
     const openBrowserPage = (id: string) => openPage("chrome://" + id, defaultContextId);
-    const settings = () => openPage(settingsUrl, m.activeSpaceId).evolve({ settingsStart: "home" });
+    const openSettings = (section: NonNullable<Model["settingsOpen"]>["section"]) =>
+      openPage(settingsUrl, m.activeSpaceId).evolve({
+        settingsOpen: { section, revision: (m.settingsOpen?.revision ?? 0) + 1 },
+      });
+    const settings = () => openSettings("home");
 
     const navigation = (tabId: string, action: Of<"Nav">["action"]) => {
       if (action === "stop") {
@@ -1274,7 +1278,7 @@ const ShellAppRoot = Html.component({
         },
         ExtensionsChanged: ({ extensions }) =>
           $.run(Shell.SyncExtensions.make({ extensions }).pipe(Command.asNoop)),
-        OpenSettings: settings,
+        OpenRequests: () => openSettings("requests"),
         OpenImport: () =>
           incognito || m.preferences !== "ready" ? m : dismissOmnibox(m).evolve({ importOpen: true }),
         CloseImport: () => $.evolve({ importOpen: false }),
@@ -1298,18 +1302,9 @@ const ShellAppRoot = Html.component({
                 ),
               )
             : m,
-        ToggleSetup: ({ step }) => {
-          const completed = m.completedSetup ?? [];
-
-          return customize({
-            completedSetup: Array.contains(completed, step)
-              ? Array.filter(completed, (item) => item !== step)
-              : [...completed, step],
-          });
-        },
         HostingChanged: () => $.run(refreshHosting.make().pipe(Command.asNoop)),
-        OpenAgentSettings: () => openPage(settingsUrl, m.activeSpaceId).evolve({ settingsStart: "agents" }),
-        OpenSyncSettings: () => openPage(settingsUrl, m.activeSpaceId).evolve({ settingsStart: "sync" }),
+        OpenAgentSettings: () => openSettings("agents"),
+        OpenSyncSettings: () => openSettings("sync"),
         AgentAccessChanged: () => $.run(refreshAccess.make().pipe(Command.asNoop)),
         DownloadsChanged: () => $.run(refreshDownloads.make().pipe(Command.asNoop)),
         WindowChanged: ({ state }) => $.run(Shell.SyncWindowState.make({ state }).pipe(Command.asNoop)),
@@ -1623,7 +1618,7 @@ const ShellAppRoot = Html.component({
         ),
       devicePaired:
         AsyncResult.isSuccess(hosting) &&
-        ((hosting.value.remoteHost !== undefined && hosting.value.remoteRejected !== true) ||
+        ((hosting.value.remoteHost !== undefined && hosting.value.remoteRejected !== true && hosting.value.repairRequired !== true) ||
           (hosting.value.pairedDevices?.length ?? 0) > 0),
       downloads: AsyncResult.isSuccess(downloads) ? downloads.value : [],
     };

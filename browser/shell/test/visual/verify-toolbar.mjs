@@ -247,10 +247,12 @@ async function compactOverlays(browser, url) {
   await page.getByRole("button", { name: "More", exact: true }).click();
   await page.getByRole("menuitem", { name: "Squishy Settings" }).click();
   const settings = page.locator(".settings-page");
+  await settings.getByRole("button", { name: "Agents", exact: true }).click();
   await settings.getByRole("button", { name: "Manage", exact: true }).click();
   await settings.getByLabel("Agent or script name").waitFor();
+  await settings.getByText("Set up manually", { exact: true }).click();
   await settings.getByRole("button", { name: "Set up sq" }).click();
-  await settings.getByRole("button", { name: "Copy CLI command" }).waitFor();
+  await settings.getByRole("button", { name: "Copy CLI prompt" }).waitFor();
   const layout = await settings.evaluate((sheet) => {
     const heading = sheet.querySelector("h2");
     const outside = [...sheet.querySelectorAll("section button")].filter((button) => {

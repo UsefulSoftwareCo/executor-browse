@@ -1306,7 +1306,10 @@ it.effect("Check requests finds a later request without approving or granting an
     const bridge = recordingBridge({ "agentAccess.listClients": () => ({ clients: [], pending }) });
     yield* bridge.install;
     const { page, click } = yield* settings("agents");
+    expect(page.text()).not.toContain("No pending requests");
+    yield* click(text("Check requests"));
     expect(page.text()).toContain("No pending requests");
+    expect(page.text()).toContain("If asked for a token, choose Manage.");
     pending = [{ requestId: "abc123", clientName: "Test client", requestedAt: 1 }];
     expect(page.all(text("Review request"))).toHaveLength(0);
     yield* click(text("Check requests"));
@@ -1424,5 +1427,142 @@ it.effect("everyday settings show destinations, and opening one leaves unrelated
     expect(page.all(label("Built UI directory"))).toHaveLength(1);
     expect(page.all(label("Sync on this device"))).toHaveLength(0);
     expect(bridge.calls.filter(({ method }) => ["agentAccess.approveRequest", "hosting.setEnabled", "hosting.pair"].includes(method))).toEqual([]);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("Back discards the revealed token, broad scope, pasted ticket and generated QR", () =>
+  Effect.gen(function* () {
+    let status: Shell.HostingStatus = stopped;
+    const bridge = recordingBridge({
+      "hosting.getStatus": () => status,
+      "hosting.pair": () => ({ code: testTicket, pairingCodeId: "preview" }),
+      "agentAccess.createHeadlessToken": ({ name }) => ({ name, clientId: "job", token: "fixture", createdAt: 1 }),
+    });
+    yield* bridge.install;
+    const { page, click, enter } = yield* settings("agents");
+    yield* click(text("Manage"));
+    yield* click(text("Include future Identities"));
+    yield* enter("Agent or script name", "Test");
+    yield* click(text("Create token"));
+    expect(page.text()).toContain("fixture");
+    yield* click(text("All settings"));
+    expect(page.text()).not.toContain("fixture");
+    yield* click(label("Agents"));
+    yield* click(text("Manage"));
+    expect(page.all(label("Copy token"))).toHaveLength(0);
+    expect(page.text()).not.toContain("all current and future Identities");
+    expect(HtmlLocator.value(page.get(label("Agent or script name")))).toBe("");
+    yield* click(text("All settings"));
+    yield* click(label("Sync"));
+    yield* click(text("Enter pairing code"));
+    yield* enter("Pairing code", testTicket);
+    yield* click(text("All settings"));
+    yield* click(label("Sync"));
+    expect(page.all(label("Pairing code"))).toHaveLength(0);
+    yield* click(text("Enter pairing code"));
+    expect(HtmlLocator.value(page.get(label("Pairing code")))).toBe("");
+    yield* click(text("All settings"));
+    status = { ...active, pairingActive: true, pairingCodeId: "preview" };
+    bridge.emit(Shell.Event.cases.HostingStatusChanged.make({ status }));
+    yield* TestHost.settle;
+    yield* click(label("Sync"));
+    yield* click(text("Create pairing code"));
+    expect(page.text()).toContain(testTicket);
+    yield* click(text("All settings"));
+    yield* click(label("Sync"));
+    expect(page.text()).not.toContain(testTicket);
+    expect(page.all(Locator.attr("alt", "Single-use pairing QR code"))).toHaveLength(0);
+    expect(bridge.calls.some(({ method }) => method === "hosting.connect")).toBe(false);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("a missing access list never claims readiness or a lack of requests", () =>
+  Effect.gen(function* () {
+    yield* recordingBridge({ "agentAccess.listClients": () => Promise.reject(new Error("offline")) }).install;
+    const { page, click } = yield* settings("agents");
+    expect(page.text()).toContain("Agent access unavailable");
+    expect(page.text()).not.toContain("Ready on this device");
+    expect(page.text()).not.toContain("No pending requests");
+    expect(page.all(label("Copy Agent prompt"))).toHaveLength(0);
+    yield* click(text("All settings"));
+    expect(page.text()).toContain("Agent access unavailable");
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("waiting for sign-in is separate from use and each grant names its scope beside Revoke", () =>
+  Effect.gen(function* () {
+    let clients: Shell.AgentAccess["clients"] = [{ ...client(1), expiresAt: 5000, vaultIds: ["personal"] }];
+    const bridge = recordingBridge({ "agentAccess.listClients": () => ({ clients, pending: [] }) });
+    yield* bridge.install;
+    const { page, click } = yield* settings("agents");
+    expect(page.text()).toContain("Waiting for sign-in");
+    expect(page.text()).toContain("Return to your agent to finish connecting.");
+    expect(page.all(label("Copy Agent prompt"))).toHaveLength(0);
+    expect(page.all(text("Check requests"))).toHaveLength(1);
+    expect(page.text()).not.toContain("Access granted");
+    expect(page.text()).not.toContain("Agent authenticated");
+    yield* click(text("Manage"));
+    clients = [...clients, { ...client(2), vaultIds: ["*"] }, { ...client(3), vaultIds: ["missing"] }, { ...client(4), vaultIds: [] }, client(5)];
+    bridge.emit(Shell.Event.cases.AgentAccessChanged.make({}));
+    yield* TestHost.settle;
+    const rows = page.all(Locator.className("client")).map(Locator.textOf);
+    expect(rows[0]).toContain("Personal (personal)");
+    expect(rows[1]).toContain("All current and future Identities");
+    expect(rows[2]).toContain("Identity ID · missing");
+    expect(rows[3]).toContain("Identity scope unknown");
+    expect(rows[4]).toContain("All current and future Identities");
+    expect(page.all(label("Revoke Tool 1"))).toHaveLength(1);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect.each([
+  { fields: { remoteOnline: false }, state: "Reconnecting" },
+  { fields: { remoteRejected: true }, state: "Access denied" },
+  { fields: { repairRequired: true }, state: "Pair again" },
+  { fields: { remoteOnline: true }, state: "Connected" },
+] as const)("the Sync row matches the paired device state %j", ({ fields, state }) =>
+  Effect.gen(function* () {
+    yield* recordingBridge({ "hosting.getStatus": () => ({ ...stopped, remoteHost: "desktop", ...fields }) }).install;
+    const { page, click } = yield* settings("sync");
+    expect(page.text()).toContain(state);
+    yield* click(text("All settings"));
+    expect(Locator.textOf(page.get(label("Sync")))).toContain(state);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("closing Manage ends the one-time reveal without changing the grant", () =>
+  Effect.gen(function* () {
+    const bridge = recordingBridge({});
+    yield* bridge.install;
+    const { page, click, enter } = yield* settings("agents");
+    yield* click(text("Manage"));
+    yield* enter("Agent or script name", "Report");
+    yield* click(text("Create token"));
+    expect(page.all(label("Copy token"))).toHaveLength(1);
+    yield* click(text("Manage"));
+    yield* click(text("Manage"));
+    expect(page.all(label("Copy token"))).toHaveLength(0);
+    expect(page.all(label("Revoke Report"))).toHaveLength(1);
+    expect(page.get(label("Scope token to Personal")).props?.checked).toBe(true);
+    expect(bridge.calls.some(({ method }) => method === "agentAccess.revokeClient")).toBe(false);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("a pending request replaces the copy action and identifies the client for keyboard review", () =>
+  Effect.gen(function* () {
+    const pending = [
+      { requestId: "sample-a", clientName: "Editor", requestedAt: 1, vaultIds: ["personal"] },
+      { requestId: "sample-b", clientName: "Editor", requestedAt: 2, vaultIds: ["*"] },
+    ];
+    yield* recordingBridge({ "agentAccess.listClients": () => ({ clients: [], pending }) }).install;
+    const { page, click } = yield* settings("agents");
+    expect(page.all(label("Copy Agent prompt"))).toHaveLength(0);
+    expect(page.all(text("Review request"))).toHaveLength(2);
+    yield* click(label("Review request from Editor · sample-a"));
+    const consent = Locator.textOf(page.get(Locator.className("consent")));
+    expect(consent).toContain("Personal (personal)");
+    expect(consent).toContain("sample-a");
+    expect(consent).not.toContain("sample-b");
+    expect(consent).not.toContain("future Identities");
   }).pipe(Effect.provide(layer)),
 );

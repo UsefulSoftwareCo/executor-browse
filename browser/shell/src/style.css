@@ -1280,43 +1280,22 @@ html.overlay-page body {
   list-style: none;
   text-align: left;
 }
-.welcome-setup li {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding-left: 12px;
-  border-radius: 10px;
+.welcome-returning summary {
+  cursor: pointer;
+  text-align: center;
+  padding: 10px;
+  font-size: 14px;
+  color: var(--muted);
 }
-.welcome-setup li:hover,
-.welcome-setup:not(:hover) li:has(:focus-visible) {
+.welcome-returning summary:focus-visible {
+  outline: 2px solid var(--accent);
+  border-radius: 8px;
+}
+.welcome-setup button:hover {
   background: var(--hover);
 }
-.welcome-setup input {
-  appearance: none;
-  flex: none;
-  width: 18px;
-  height: 18px;
-  margin: 0;
-  border: 1.5px solid var(--muted);
-  border-radius: 5px;
-  cursor: pointer;
-}
-.welcome-setup input:checked {
-  background: light-dark(#7050c7, #b69aff);
-  border-color: transparent;
-}
-.welcome-setup input:checked::after {
-  content: "";
-  display: block;
-  width: 4px;
-  height: 8px;
-  margin: 1px auto;
-  border: solid light-dark(white, #172e2b);
-  border-width: 0 2px 2px 0;
-  transform: rotate(45deg);
-}
-.welcome-setup input:disabled {
-  cursor: default;
+.welcome-setup button[aria-description] svg:last-child {
+  color: light-dark(#167457, #74dfb6);
 }
 .welcome-setup button svg:last-child {
   margin-inline-start: auto;
@@ -1328,17 +1307,15 @@ html.overlay-page body {
   flex: none;
 }
 .welcome-setup button {
-  flex: 1;
+  width: 100%;
+  border-radius: 10px;
   display: flex;
   align-items: center;
   gap: 12px;
   text-align: left;
-  padding: 12px 12px 12px 0;
+  padding: 12px;
   font-size: 15px;
   font-weight: 500;
-}
-.welcome-setup .complete button {
-  color: var(--muted);
 }
 .welcome-setup svg {
   width: 16px;
@@ -1371,12 +1348,9 @@ html.overlay-page body {
   .welcome-setup {
     gap: 2px;
   }
-  .welcome-setup li {
-    gap: 6px;
-    padding-left: 6px;
-  }
   .welcome-setup button {
-    padding: 6px 6px 6px 0;
+    gap: 6px;
+    padding: 6px;
     min-height: 36px;
     font-size: 13px;
   }
@@ -1723,13 +1697,18 @@ html.overlay-page body {
   width: 15px;
 }
 
+.agent-slot {
+  display: grid;
+  place-items: center;
+  width: 44px;
+}
 .agent-notice {
   display: flex;
   align-items: center;
   gap: 4px;
-  height: 24px;
+  height: 26px;
   border-radius: 12px;
-  padding: 0 8px;
+  padding: 0 4px;
   color: light-dark(#76420b, #ffd48a);
   background: light-dark(#ffebce, #583e23);
   font-size: 12px;
@@ -1745,6 +1724,7 @@ html.overlay-page body {
   overflow: auto;
   overflow-wrap: anywhere;
   scrollbar-width: thin;
+  scrollbar-gutter: stable;
   background: light-dark(#f7f8fa, #18191d);
   font-size: 14px;
 }
@@ -1761,6 +1741,11 @@ html.overlay-page body {
   align-items: center;
   gap: 12px;
   font-size: clamp(19px, 3.5cqw, 24px);
+}
+.settings-page h2:focus-visible {
+  border-radius: 8px;
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
 }
 .settings-page h2 img {
   width: 34px;
@@ -1825,7 +1810,8 @@ html.overlay-page body {
   font-size: 14px;
   grid-template-columns: minmax(0, 1fr);
 }
-.request .scope-warning {
+.request .scope-warning,
+.client .scope-warning {
   padding: 10px;
   background: light-dark(#fff0d8, #513412);
   color: light-dark(#814108, #ffe1b2);
