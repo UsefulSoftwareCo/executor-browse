@@ -3,7 +3,7 @@ diff --git a/chrome/BUILD.gn b/chrome/BUILD.gn
 +++ b/chrome/BUILD.gn
 @@ -1667,7 +1667,10 @@
  
-   # Malleable's config.json: ChromeMainDelegate applies its userDataDir.
+   # Squishy's config.json: ChromeMainDelegate applies its userDataDir.
    if (is_mac || is_linux || is_win) {
 -    public_deps += [ "//chrome/browser/executor/malleable_config" ]
 +    public_deps += [

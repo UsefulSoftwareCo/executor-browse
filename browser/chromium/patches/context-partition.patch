@@ -1070,7 +1070,7 @@ new file mode 100644
 +constexpr net::NetworkTrafficAnnotationTag kContextFetchTrafficAnnotation =
 +    net::DefineNetworkTrafficAnnotation("executor_context_fetch", R"(
 +        semantics {
-+          sender: "Malleable agent server"
++          sender: "Squishy Browser"
 +          description:
 +            "An HTTP request an agent asked for (Executor.contextFetch), sent "
 +            "with the cookies of one of the person's browser contexts."

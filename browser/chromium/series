@@ -1,4 +1,4 @@
-malleable-branding.patch
+squishy-branding.patch
 upstream-fixes/missing-dependencies.patch
 upstream-fixes/wasm-interpreter-fixes.patch
 inox-patchset/fix-building-without-safebrowsing.patch

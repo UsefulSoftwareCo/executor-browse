@@ -337,13 +337,13 @@ const Config* Get() {
     }
     std::string json;
     if (!base::ReadFileToString(path, &json)) {
-      LOG(ERROR) << "Malleable config " << path << " cannot be read";
+      LOG(ERROR) << "Squishy Browser config " << path << " cannot be read";
       return std::optional<Config>();
     }
     std::string error;
     std::optional<Config> parsed = ParseConfig(json, path, &error);
     if (!parsed) {
-      LOG(ERROR) << "Malleable config " << path << " ignored: " << error;
+      LOG(ERROR) << "Squishy Browser config " << path << " ignored: " << error;
     }
     return parsed;
   }());

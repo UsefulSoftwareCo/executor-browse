@@ -348,7 +348,7 @@ void SyncConfig::ApplyConfigFile() {
     if (token) {
       ConfigFileToken() = std::move(*token);
     } else {
-      LOG(ERROR) << "Malleable config " << file->path
+      LOG(ERROR) << "Squishy Browser config " << file->path
                  << ": syncTokenFile ignored: " << error;
     }
   }

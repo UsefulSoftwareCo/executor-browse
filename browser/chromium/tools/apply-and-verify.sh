@@ -3,7 +3,7 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 #
-# Turns a vanilla Chromium tree into Malleable's, strictly:
+# Build the Squishy Browser source tree from upstream Chromium:
 #   1. applies chromium/series in order. Each patch is first dry-run at -F0
 #      against the tree as patched so far; any offset, fuzz or reject stops the
 #      run before that patch touches the tree.

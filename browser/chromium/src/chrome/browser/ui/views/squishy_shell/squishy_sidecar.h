@@ -129,7 +129,7 @@ inline constexpr const char* kProxiedMethods[] = {
 base::expected<HttpCall, std::string> Translate(std::string_view method,
                                                 const base::DictValue& params);
 
-// Only the fields of the shell's protocol (packages/shell/src/protocol.ts)
+// Only the fields of the shell's protocol (browser/shell-protocol/src/protocol.ts)
 // cross into the shell: a future daemon field, a credential in a list, never
 // leaks into a page. The one-time token is returned only by its creation.
 base::DictValue PublicReply(std::string_view method,

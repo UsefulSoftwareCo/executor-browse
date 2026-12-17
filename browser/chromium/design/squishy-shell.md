@@ -1,13 +1,9 @@
-# SquishyShell: a web shell over a real browser window
+# Squishy Browser desktop shell
 
-Status: the shell's sources are `src/chrome/browser/ui/views/squishy_shell/`;
-`patches/squishy-shell.patch` holds its hooks into Chromium's own files
-(see [../README.md](../README.md)). It was first compiled, linked and run on
-the build Mac on Chromium 156.0.8078.47 + Helium 0.20.1
-(`is_component_build=true`) on 2026-12-13; the stack is now vanilla
-156.0.8078.47. The protocol is
-[browser/shell-protocol](../../shell-protocol/src/protocol.ts);
-§5 there records the choices the native side made.
+The [native shell](../src/chrome/browser/ui/views/squishy_shell/) implements
+the [shell protocol](../../shell-protocol/src/protocol.ts). The
+[Chromium patch](../patches/squishy-shell.patch) connects it to the browser
+window. See the [build guide](../README.md) for the supported Chromium version.
 
 ## Shape
 
@@ -20,7 +16,7 @@ the build Mac on Chromium 156.0.8078.47 + Helium 0.20.1
   shell: `SquishyShellHost` per normal window, `ShellHostView` (Layer 0,
   `PaneContainer`s, Layer 2), the DevTools-backed bridge (`ShellBridge`) and
   one module per protocol area. `SquishyShellMainExtraParts` registers the
-  factory and the Malleable menu.
+  factory and the Squishy Browser menu.
 - content/views get one new API: `NativeViewHost::SetNativeViewMouseHitTestRects`
   → `ViewsHostableView::ViewsHostableSetMouseHitTestRects` →
   `WebContentsNSView.SetMouseHitTestRects` (mojom) →
@@ -87,61 +83,24 @@ window layouts stay local. Reconnection uses the existing revision handshake
 and exponential backoff capped at 30 seconds.
 
 `squishy_host_unittests` covers the sidecar's launch, configuration and API
-mapping; `squishy_sync_unittests` covers the sync client's protocol.
+mapping. `squishy_sync_unittests` covers the sync client's protocol.
 
-## Verification (build Mac, 2026-12-13, Helium-era tree)
+## macOS verification
 
-This is the record of the macOS runs on the Helium-era tree. The vanilla stack
-is verified as [../README.md](../README.md) "Verification" describes; on a Mac,
-rerun the live smoke below.
+Use a disposable profile. Load the [development shell](../../shell/README.md)
+with `--malleable-shell` and check the following in a native window.
 
-- Phase 1: the Mac tree was the series at executor-browser `ef57fdf4` (all 62
-  of its executor patches reverse-apply at `-F0`); the 76 executor patches of
-  this series were installed on top (101 files changed, 22 added) and
-  `chrome` built: `Build Succeeded: 56799 steps`, so `context-partition.patch`
-  and the `feedback-*` patches compile and link on macOS as they are.
-- `chrome` with this patch: `Build Succeeded`, no errors, no warnings in the
-  touched files.
-- `tools/dry-run-patch.sh squishy-shell.patch` against the series
-  state of the 26 touched existing files: applies with no fuzz, offsets or
-  rejects; the patched files are byte-identical to the tree that was built.
-- Live smoke (`--malleable-shell=http://127.0.0.1:<port>`, throwaway
-  `--user-data-dir`), 3+ consecutive clean runs, no crash or CHECK:
-  - `window.__malleableShell` exists at the first script of Layer 0, Layer 2
-    and titlebars (first load, a second shell window, and after the recovery
-    reload); tab pages and a cross-origin iframe in the shell get neither the
-    API nor the binding.
-  - Every method of notes/07 §3 answered; errors are reported as rejections
-    (bad contextId, a tab not in the window, an unknown method).
-  - Contexts: a `contextId` tab's cookie is invisible to a default tab.
-  - Layers, as hit-tested by the browser (`Executor.dispatchMouseEvent`): a
-    pane point reaches the tab with `overlayRects: []`, the overlay inside an
-    overlay rect, Layer 0 outside panes, and Layer 0's
-    `-webkit-app-region: drag` bar is the window caption.
-  - Composited captures (`Executor.screenshot`): rounded, shadowed panes with
-    their titlebar inside the pane layer, DevTools docked in the pane, and
-    stock chrome back after `window.toggleStockChrome`.
-  - Events seen: TabsChanged, TabUpdated, TabClosed, FindResult,
-    NewWindowRequested, ContextMenuRequested, DialogRequested/DialogClosed,
-    PermissionRequested, NotificationCreated, ExtensionUpdated, MediaUpdated,
-    WindowStateChanged, Accelerator. `contextMenu.runAction`,
-    `dialog.respond` (the page's `confirm()` returned true) and
-    `permissions.respond` (geolocation denied, `PERMISSION_DENIED` in the
-    page) act on the page.
-  - Recovery: `Cmd+Alt+Shift+R` typed into a tab reloads the shell.
-
-## Not verified by machine
-
-- Real pointer input through the NSView `-hitTest:` path (the test host may
-  not post CGEvents); views-level targeting, which picks the NSView, was.
-- `SwipeGesture`, `PaneDragDelta`, vibrancy and traffic-light placement need
-  a trackpad, a mouse drag or the person's eyes (window captures leave out
-  AppKit's traffic lights and `NSVisualEffectView`); their calls succeed.
-- `MediaUpdated` with a playing session and `downloads.action` (no audio, no
-  download in the smoke); the extension popup opens but is its own widget.
-- Notifications: the test profile denies `Notification.requestPermission()`
-  without a prompt, so `NotificationCreated` was checked after
-  `Browser.grantPermissions`.
+- Verify that the shell bridge is available on first load and after a reload
+  in the main shell, overlay and titlebars.
+- Open two panes and verify focus, keyboard input, pointer targeting,
+  context menus and tab moves. Exercise fallback and recovery after a shell failure.
+- Check trackpad gestures, drag behavior, vibrancy and traffic lights on
+  screen. Composited screenshots can omit native AppKit controls.
+- Check the application menu, Dock name and app switcher. Toggle OS Mode,
+  check the areas beside the camera housing and restore the window. Its
+  original frame and system controls should return.
+- Exercise a download, media playback and notification permissions with
+  synthetic test data. Use a signed build for Keychain continuity tests.
 
 ## OS Mode, traffic lights, window ids (2026-12-14)
 
@@ -153,7 +112,7 @@ HideDock`; AppKit shows both again for other apps. Leaving, stock chrome
   (`toggleStockChrome`) or closing the window restores the frame, the menu
   bar and the Dock. A request made while the shell UI is on survives a stock
   chrome round trip. `window.setBounds` and `window.zoom` refuse in OS Mode.
-  The recovery is Malleable ▸ Toggle OS Mode (⌥⇧⌘M), whose key equivalent
+  The recovery is Squishy Browser ▸ Toggle OS Mode (⌥⇧⌘M), whose key equivalent
   works with the menu bar hidden.
 - `WindowState` adds `osMode`, `safeAreaTop`, `notchLeft` / `notchRight`
   (the menu bar strip either side of the camera housing, window coordinates;
@@ -170,17 +129,8 @@ HideDock`; AppKit shows both again for other apps. Leaving, stock chrome
   is on.
 - Layer 0 and Layer 2 load with `?win=<windowId>`; `shellUrl` never carries
   one.
-- The app menu reads Malleable (title and About / Hide / Quit items). The
-  menu bar draws the app menu's bold title from LaunchServices' display name,
-  not from `NSMenuItem.title`, so the shell also sets that name
-  (`_LSSetApplicationInformationItem` with `_kLSDisplayNameKey`, private,
-  resolved with `dlsym`; it is a no-op if they are gone): the menu bar, the
-  app switcher and the Dock say Malleable.
-- Verified on the build Mac (headless, throwaway profile, `out/OsMode`):
-  34/34 checks of the above plus pane layout, `tabs.move`, `focus: false`
-  and `IDC_NEW_TAB` interception, twice; 4/4 with `--malleable-os-mode`. Not
-  verified by machine: the presentation options and the app menu title
-  (headless has no key window or visible menu bar).
+- The bundle and application menu use the Squishy Browser product name.
+  Keep the profile and Keychain identifiers stable across app updates.
 
 ## OS Mode on a notched display (2026-12-14)
 
@@ -197,33 +147,6 @@ HideDock`; AppKit shows both again for other apps. Leaving, stock chrome
 - Layer 0's `Stage` bus message carries `top`, the OS top bar's height (0
   without one), and Layer 2's notice stack sits that far lower, so the
   frameless hint no longer covers the top bar's clock.
-- Verified in the real GUI session of the build Mac (`out/OsModeNext`,
-  throwaway profile, `--use-mock-keychain`, the branch's shell; lid closed,
-  so pixels are `Executor.screenshot` composites, window frames from
-  `CGWindowListCopyWindowInfo`):
-  - OS Mode on: bounds `0,0 1728x1117` (the CG window frame too),
-    `safeAreaTop` 32, `notchLeft` `{0,0,771,32}`, `notchRight`
-    `{956,0,772,32}` (`auxiliaryTopLeftArea` / `auxiliaryTopRightArea` are
-    `(0,1085,771,32)` / `(956,1085,772,32)` in screen coordinates); the
-    system menu bar window moves off screen (`y = -33`) and the Dock's is
-    off screen; the top bar draws at y 0-32 either side of the housing.
-    The unfixed `out/OsMode` on the same run: `0,32 1728x1085`, notches at
-    `y = -32`.
-  - OS Mode off: the saved frame comes back exactly (maximized
-    `0,34 1728x1083`, and a floating `200,120 1100x760` over three on/off
-    cycles), the menu bar window is back at `y = 0`, the traffic lights are
-    visible at `14,14 60x14`.
-  - The frontmost app's `localizedName` is Malleable (the unfixed build:
-    Executor Browser).
-  - Normal maximized window, a floating window over it with its own
-    `contentInsets` sidebar, frameless mode (reveal handle, hint toast,
-    restore by clicking the handle through `Input.dispatchMouseEvent` on the
-    overlay the browser hit-tests) look right in the composites.
-- A freshly linked build is a new code identity to the Keychain: the first
-  launch on the real profile asks for "Executor Browser Safe Storage", and
-  every request (navigations included) waits on that prompt until it is
-  answered.
-
 ## One shell renderer, warm titlebars, Desktop windows (2026-12-14)
 
 - Every shell page of a window (Layer 0, Layer 2, every titlebar) is created
@@ -261,19 +184,6 @@ HideDock`; AppKit shows both again for other apps. Leaving, stock chrome
     titlebar; a layout still naming the gone tab keeps the window's pane
     (skipped, not dropped). A `windowId` listed twice rejects the layout.
     `PaneDragDelta` carries `windowId` for such panes.
-- Verified on the build Mac (headless, throwaway profile, `out/OsMode`,
-  hit-tested with `Executor.dispatchMouseEvent` and `Executor.getViewTree`;
-  headless window captures leave panes out, so pixels were not checked):
-  45/45 checks twice and 46/46 with `--malleable-os-mode`, covering the
-  single renderer (via `chrome://process-internals`), pool fill and refill
-  to 2, the bridge at a pooled titlebar's first script, full-frame geometry
-  (titlebar 500×360 behind the page at 220,40 280×320), z-order of
-  overlapping Desktop windows before and after a zIndex swap, A→B→A tab
-  swaps with the same titlebar document, tabs trading windows, closing the
-  shown tab, and the earlier pane, layer, tabs, OS Mode and recovery
-  checks.
-- Not yet in notes/07 or `packages/shell` (`PaneLayout`, `PaneTabChanged`).
-
 ## Deliberate trust decisions
 
 The shell origin is the person's own browser UI (they chose it with the
@@ -288,7 +198,7 @@ permission bubbles and JavaScript dialogs ask. `tabs.create` and
 `tabs.openDevTools` sets the DevTools dock preference the way DevTools' own
 dock menu does.
 
-## Dogfood fixes: loading, Layer 2, context menus, fullscreen (2026-12-14)
+## Loading, overlays, context menus and fullscreen (2026-12-14)
 
 - Loading: `TabSnapshot.loading` is `WebContents::ShouldShowLoadingUI()`, as
   the stock tab strip's throbber, not `IsLoading()`, which stays true while a
@@ -315,8 +225,7 @@ stay_awake=true)`), Chromium's own mechanism for hidden pages that must keep
   `hidden`), events and BroadcastChannel messages arrive as before, and its
   first frame is ready when it shows. If Layer 2 had the focus when its last
   rect went, the focus goes to the active tab.
-- Context menus: `context-menu` joins the capabilities (as
-  `packages/config`). Without it (the default) every tab gets Chromium's
+- Context menus use the `context-menu` capability. Without it (the default) every tab gets Chromium's
   native menu (image and link items, spellcheck, extension items, Inspect)
   and `contextMenu.runAction` fails with the capability error; with it the
   shell gets `ContextMenuRequested` as before. Agent tabs always keep the
@@ -442,7 +351,7 @@ stay_awake=true)`), Chromium's own mechanism for hidden pages that must keep
   the second `chrome <url>` exits 0, one `TabsChanged` with a grown revision
   reports the new tab active, the `base` target becomes that tab, and once the
   shell lays it out its page has the focus in the active window.
-- `bookmarks.update {id, title?, url?, parentId?, index?}` (notes/07 §3):
+- `bookmarks.update {id, title?, url?, parentId?, index?}`:
   `BookmarkModel::SetTitle`, `SetURL` and `Move`, after every parameter is
   checked, so a refused call changes nothing. It refuses what
   `chrome.bookmarks.update`/`move` refuse (permanent and managed nodes, a
@@ -531,7 +440,7 @@ stay_awake=true)`), Chromium's own mechanism for hidden pages that must keep
 
 - `shell.setLayout {activePane}` adds one more Layer 1 `PaneContainer`, below
   the shell's own panes, that shows `TabStripModel::GetActiveTab()` inset
-  from the window's edges (notes/07 §3.1). `ShellHostView::SyncActivePane()`
+  from the window's edges. `ShellHostView::SyncActivePane()`
   swaps the page, sizes the pane and shows or hides it. It runs in the same
   task as:
   - `SquishyShellHost::OnActiveTabChanged()`, followed there by a pending
@@ -587,7 +496,7 @@ stay_awake=true)`), Chromium's own mechanism for hidden pages that must keep
 
 ## Daily-driver bridges: site info, page indicators, tab and window commands (2026-12-15)
 
-- `siteInfo.*` (`site_info_bridge.cc`, notes/07 §3.3): stock Page Info's
+- `siteInfo.*` (`site_info_bridge.cc`): stock Page Info's
   reads and writes for the shell's site panel. Permissions go through the
   `PermissionSetting` API of `HostContentSettingsMap`, never
   `GetContentSetting`: with `kApproximateGeolocationPermission` the
@@ -619,7 +528,7 @@ stay_awake=true)`), Chromium's own mechanism for hidden pages that must keep
 - `downloads.action` `retry` resumes when Chromium can, else downloads the
   URL again with its own traffic annotation (`squishy_shell_download_retry`)
   as the stock bubble's Retry does. `DownloadItem.state` keeps its names
-  (`inProgress`, `paused`, ...) for `packages/shell`'s decoder.
+  (`inProgress`, `paused`, ...) for the shell decoder.
 - Checked against the Chromium 156 tree read-only: each changed or new
   `.cc` (and the patched `browser_web_contents_delegate.cc`) passes
   `clang++ -fsyntax-only` with the `out/Default` flags (`-Werror`, the

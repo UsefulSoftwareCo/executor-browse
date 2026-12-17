@@ -538,7 +538,7 @@ void SquishyShellHost::Dispatch(ShellWebContents* source,
           RequiredCapability(method, params);
       capability && !HasCapability(*capability)) {
     std::move(callback).Run(Error(base::StrCat(
-        {"Capability '", *capability, "' is not enabled in Malleable config"})));
+        {"Capability '", *capability, "' is not enabled in Squishy Browser config"})));
     return;
   }
   handler->Run(params, std::move(callback));

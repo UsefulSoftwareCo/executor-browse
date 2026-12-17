@@ -268,9 +268,8 @@ void InspectorReplayBridge::Finish(const std::string& tab_id,
 
 void InspectorReplayBridge::GetRecent(const base::DictValue& params,
                                       RpcCallback callback) {
-  // This build has no recent-events timeline and no replay recorder (the
-  // Executor feedback patches are not in the vanilla-Chromium stack), so it
-  // answers as notes/07 specifies for a build without the replay.
+  // Squishy Browser omits the Executor feedback recorder. Report that
+  // replay is unavailable so clients can distinguish it from an empty log.
   std::move(callback).Run(Ok(base::DictValue().Set(
       "events", base::ListValue().Append(base::DictValue()
                                              .Set("type", "replay")

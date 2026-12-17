@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Time native window handoff in a throwaway Malleable profile on loopback.
+"""Time native window handoff in a disposable Squishy Browser profile on loopback.
 
 Run window-transfer.py /path/to/browser [--rounds 3] [--warm 2] [-- FLAGS...].
 Each round opens a fresh window, moves two live drafts there and back, then

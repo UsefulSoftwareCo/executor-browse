@@ -1,9 +1,9 @@
 /**
  * The `window.__malleableShell` wire protocol as plain TypeScript types.
  *
- * Mirrors `notes/07-malleable-shell-protocol.md` §3 and §5 and the native host in
- * `chromium/src/chrome/browser/ui/views/malleable_shell/`. Field names are the wire names; optional
- * fields are ones some hosts leave out.
+ * Mirrors browser/shell-protocol/src/protocol.ts and the native host in
+ * browser/chromium/src/chrome/browser/ui/views/squishy_shell/.
+ * Optional fields may be omitted by some hosts.
  */
 
 export interface Rect {

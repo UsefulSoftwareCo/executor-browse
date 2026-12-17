@@ -2379,7 +2379,7 @@ diff --git a/chrome/app/chromium_strings.grd b/chrome/app/chromium_strings.grd
          </message>
          <message name="IDS_INSTALLER_DISPLAY_NAME" desc="Name for the updater metainstaller.">
 -          <ph name="COMPANY_NAME">$1<ex>Chromium</ex></ph> Installer
-+          <ph name="COMPANY_NAME">$1<ex>Malleable</ex></ph> Installer
++          <ph name="COMPANY_NAME">$1<ex>Squishy Browser</ex></ph> Installer
          </message>
          <message name="IDS_CLOSE_BUTTON" desc="Close button tooltip">
            Close

@@ -45,7 +45,7 @@ diff --git a/chrome/browser/after_startup_task_utils.h b/chrome/browser/after_st
    // PostTask() API instead.
    static bool IsBrowserStartupComplete();
  
-+  // Malleable: a headless sync device has caught up with its hub. Nothing on
++  // Squishy: a headless sync device has caught up with its hub. Nothing on
 +  // it is visible, so without this its BEST_EFFORT work (writing the
 +  // Bookmarks file the hub's tree was applied to, for one) waits for a page to
 +  // finish loading or for the failsafe timeout.
@@ -87,7 +87,7 @@ diff --git a/chrome/browser/chrome_content_browser_client_navigation_throttles.c
  #include "chrome/browser/mac/auth_session_request.h"
  #endif  // BUILDFLAG(IS_MAC)
  
-+// Malleable: the sync client's oauthFlow command (squishy_sync).
++// Squishy: the sync client's oauthFlow command (squishy_sync).
 +#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
 +#include "chrome/browser/executor/squishy_sync/oauth_flow.h"
 +#endif  // BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
@@ -799,7 +799,7 @@ diff --git a/components/bookmarks/browser/bookmark_model.h b/components/bookmark
    // cleanly first.
    void CommitPendingWriteForTest();
  
-+  // Malleable: if a write to disk is scheduled, starts it now instead of after
++  // Squishy: if a write to disk is scheduled, starts it now instead of after
 +  // the save delay. The sync client calls this once it applied a tree from its
 +  // hub, before it records the hub's revision as applied.
 +  void CommitPendingWrite();
@@ -814,7 +814,7 @@ diff --git a/components/bookmarks/browser/bookmark_storage.h b/components/bookma
    // If there is a pending write, performs it immediately.
    void SaveNowIfScheduledForTesting();
  
-+  // Malleable: if there is a pending write, performs it immediately
++  // Squishy: if there is a pending write, performs it immediately
 +  // (BookmarkModel::CommitPendingWrite()).
 +  void SaveNowIfScheduled();
 +
@@ -1417,7 +1417,7 @@ diff --git a/content/browser/indexed_db/instance/transaction.cc b/content/browse
        bucket_context_->delegate().on_files_written.Run(did_sync);
      }
 +    // A committed upgrade changed the database's schema (object stores,
-+    // indexes, version), which is content too: tell observers (Malleable
++    // indexes, version), which is content too: tell observers (Squishy
 +    // sync), as puts, deletes and clears do per object store.
 +    if (mode() == blink::mojom::IDBTransactionMode::VersionChange) {
 +      bucket_context_->delegate().on_content_changed.Run(

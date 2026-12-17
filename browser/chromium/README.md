@@ -1,14 +1,21 @@
-# Malleable's Chromium: vanilla 156.0.8078.47
+# Building Squishy Browser with Chromium
 
-Malleable is built from **upstream Chromium 156.0.8078.47** with no Helium code
-(`chrome --version` prints `Squishy Browser 156.0.8078.47`). This directory is the
-single source of truth for that build. See the [Windows x64 build and verification guide](windows.md) for the experimental Windows port.
+Squishy Browser applies a [patch series](series) and [native sources](src/)
+to upstream Chromium **156.0.8078.47**. The browser reports
+`Squishy Browser 156.0.8078.47` for `--version`. The signed catalog tracks
+the application version separately.
+
+[Build and verify](#build-and-verify) · [Windows x64](windows.md) ·
+[Desktop shell](../shell/README.md) · [Packaging](../../release/browser/README.md) ·
+[Licensing](#licensing)
+
+## Repository layout
 
 - `chromium_version.txt`: the Chromium version the stack applies to.
 - `series` lists 88 patches, applied in order with `patch -p1 -F0`.
 - `patches/`: the patches. `squishy-shell.patch` and `squishy-sync.patch`
   hold only the hooks into Chromium's own files.
-- `src/`: Malleable's first-party sources, as plain files at their Chromium
+- `src/`: Squishy Browser's native sources, as plain files at their Chromium
   paths. They are copied over the tree after the series:
   - `chrome/browser/ui/views/squishy_shell/`: the shell
     (`--malleable-shell`), macOS (AppKit window chrome) and Linux
@@ -30,8 +37,8 @@ single source of truth for that build. See the [Windows x64 build and verificati
   ImageMagick). The recipe installs them automatically. To refresh a patched tree,
   run `browser/chromium/tools/install-icons.sh "$SRC"`, apply any changed source patches,
   verify with `--dry-run --compare`, and rerun Ninja in the existing output directory.
-- `tools/gen-malleable-branding.py <vanilla src> <out>`: regenerates
-  `malleable-branding.patch`, so a Chromium bump does not need a hand rebase.
+- `tools/gen-squishy-branding.py <vanilla src> <out>`: regenerates
+  `squishy-branding.patch`, so a Chromium bump does not need a hand rebase.
 - `tools/syntax-check-mac-only.sh <src>`: compiles the `.cc` files of
   `views/executor` (macOS-only) and `squishy_shell` with Linux flags.
 - `tools/e2e-active-pane-x11.mjs` uses Xvfb and XTEST on Linux to check
@@ -46,38 +53,30 @@ single source of truth for that build. See the [Windows x64 build and verificati
   non-official Linux config.
 - `design/`: the shell and context-partition designs.
 
-To change Malleable's own code, edit `src/` and rebuild. To change a hook,
+To change native code, edit `src/` and rebuild. To change a hook,
 edit the patch, then rerun `tools/apply-and-verify.sh <vanilla> --dry-run`:
 every patch must still apply at `-F0`.
 
-## Source
+## Source and patch origins
 
-The source is the imput.net split tarballs of Chromium 156.0.8078.47:
-`chromium-156.0.8078.47-base.tar.zst` (sha256 `d086d3b8…6a10be`) and
-`-linux-x64.tar.zst` (sha256 `7a4026f4…780c0a`).
+Use a pristine tree at the version pinned in [chromium_version.txt](chromium_version.txt).
+The imput.net platform archives repackage the Chromium source. If using those
+archives, extract the base archive and the matching platform archive together.
+Some test data is omitted, so a whole-tree `gn check` may report missing V8 test files.
 
-- These are the official Chromium source, repackaged per platform. Some test
-  data is stripped, so `gn check` over the whole tree reports missing
-  `v8/test` sources.
-- They contain no Helium code. Helium's patches, resources, pruning and
-  `downloads.ini` assets (uBlock, onboarding, search-engine data) are never
-  applied.
-- Clang, the Debian sysroot, gn and ninja come in the tarballs.
+The native browser and shell originated in Malleable. Earlier builds used
+a Helium-based tree. The current recipe applies the following changes directly
+to upstream Chromium, without the Helium patch set or its bundled resources.
 
-## What is in the stack
+| Source | What Squishy uses |
+| --- | --- |
+| [Squishy Browser](patches/) | Branding, storage partitions, shell and sync hooks, startup and platform integration |
+| [Executor Browser](patches/executor/) | The Executor DevTools protocol domain, input handling and background tab behavior |
+| [ungoogled-chromium](patches/ungoogled-chromium/) | Privacy settings, Manifest V2 support and build fixes |
+| [Inox](patches/inox-patchset/), [Iridium](patches/iridium-browser/), [Debian](patches/debian/) and [upstream fixes](patches/upstream-fixes/) | Additional patches distributed by ungoogled-chromium |
 
-| Group                                                                                              | Patches | Lines  | License                             |
-| -------------------------------------------------------------------------------------------------- | ------- | ------ | ----------------------------------- |
-| `malleable-branding.patch` (generated)                                                             | 1       | 3,085  | new, Malleable                      |
-| `context-partition`                                                                                | 1       | 2,171  | Malleable (see "Licensing")         |
-| `squishy-shell` and `squishy-sync` hooks                                                       | 2       | 2,970  | Malleable (see "Licensing")         |
-| `squishy-runtime`, `squishy-traffic-lights`, `squishy-windows`, `squishy-mac-fullscreen`           | 4       | 692    | Malleable (see "Licensing")         |
-| ungoogled-chromium: de-Google, MV2, build fixes                                                    | 17      | 15,800 | BSD-3-Clause                        |
-| `upstream-fixes/`, `inox-patchset/`, `iridium-browser/`, `debian/` (shipped by ungoogled-chromium) | 9       | 702    | BSD-3-Clause                        |
-| `executor/`: Executor CDP domain and silent-agent behaviour                                        | 52      | 19,711 | Executor-authored (see "Licensing") |
-
-The patcher reports current line and source file counts. Squishy also vendors
-[cpp-httplib](src/third_party/cpp_httplib/README.chromium) under MIT.
+See [Licensing](#licensing) for the terms that apply to each group.
+The [series](series) defines the exact patch names and order.
 
 ### The hooks (`squishy-shell.patch`, `squishy-sync.patch`)
 
@@ -146,10 +145,13 @@ SaveNowIfScheduled()` moves to public) starts a scheduled write now
     Before, `Bookmarks` was not written in 25 s; now it is written within
     1 s.
 
-## Malleable's config file
+## Browser configuration
 
-Chromium reads the same `config.json` as `packages/config`, so a bare launch of
-the app gets the launcher's switches (`malleable_config`):
+The [configuration reader](src/chrome/browser/executor/malleable_config/)
+supplies defaults when the app launches directly. The `--malleable-*`
+switches, environment variables and shell bridge retain their original names
+for compatibility. The macOS bundle identifier, profile paths and Keychain
+name also stay stable across upgrades.
 
 - **Where:** `$MALLEABLE_CONFIG`; else
   `${XDG_CONFIG_HOME:-~/.config}/malleable/config.json`, unless only the
@@ -193,7 +195,7 @@ config) opts a trusted shell into the powerful parts of
 `window.__malleableShell`:
 
 - A call without its capability answers
-  `Capability '<name>' is not enabled in Malleable config`.
+  `Capability '<name>' is not enabled in Squishy Browser config`.
 - Unknown names are logged and ignored.
 
 | Capability          | Gates                                                                                        | Without it                       |
@@ -229,7 +231,7 @@ A broken shell never leaves a window unusable:
   again. Without a fallback, or when the fallback fails twice too, the window
   goes to stock Chromium UI. Each switch is logged (`LOG(ERROR)`).
 - **Back:** `window.reloadShell`, Ctrl+Alt+Shift+R (Cmd on macOS) and
-  Malleable ▸ Reload Shell load the window's own shell again (and turn the
+  Squishy Browser ▸ Reload Shell load the window's own shell again (and turn the
   shell UI back on after a stock fallback).
 - `window.getState` reports `shellUrl` and `shellSource` (`primary`,
   `fallback` or `stock`).
@@ -249,7 +251,7 @@ macOS; only `window_input_mac.mm` / `window_input_aura.cc` (a
 | `-webkit-app-region: drag`                | AppKit window drag                            | `HTCAPTION`, which the desktop window tree host hands to the window manager |
 | a titlebar's drag areas (`PaneDragDelta`) | the views `DragHandle`                        | a pre-target handler on the titlebar's `aura::Window`                       |
 | `shortcuts.register {global: true}`       | system hotkeys                                | `Global shortcuts are not supported on Linux yet`                           |
-| recovery accelerator                      | Cmd+Alt+Shift+R and the Malleable menu        | Ctrl+Alt+Shift+R (no app menu bar)                                          |
+| recovery accelerator                      | Cmd+Alt+Shift+R and the Squishy Browser menu   | Ctrl+Alt+Shift+R (no app menu bar)                                          |
 
 `window.setBounds`, `minimize`, `setFullscreen`, `setAlwaysOnTop`,
 `getState`, `create` and `list` use `views::Widget` and `display::Screen` on
@@ -304,11 +306,10 @@ The bromite patches are GPL-3.0, so they are dropped. None of them is needed:
 
 The brave patches (MPL-2.0: importer, MRU tab cycling) are dropped too.
 
-### Executor domain kept (52 patches)
+### Executor DevTools protocol domain
 
 `squishy-sync` and `context-partition` extend the `Executor` CDP domain
-(`chrome/browser/ui/views/executor`). The agent server drives every window
-through it. So the domain core is kept:
+(`chrome/browser/ui/views/executor`). These patches provide automation and session management.
 
 - `executor-api`, `devtools-executor-domain`, `ui-automation`,
   `views-agent-input`;
@@ -353,121 +354,6 @@ Which patches need `agent-sessions`:
   `shown`, and `endSessionRequested` was removed. Without it, the current
   agent server's `upsertSession` would not match the protocol.
 
-### Dropped (and why)
-
-| Dropped                                                                                                                         | Why                                                                                                                                                                                      |
-| ------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| all 256 `helium/*`                                                                                                              | GPL-3.0                                                                                                                                                                                  |
-| `feedback-*` (7 patches, 12,395 lines)                                                                                          | Executor feedback dialog and replay                                                                                                                                                      |
-| `branding`, `branding-links`, `webui-product-logo`                                                                              | Executor/Helium branding; replaced by `malleable-branding`                                                                                                                               |
-| `helium-services`, `remove-nonfree-assets`                                                                                      | Helium services and assets, which do not exist on vanilla                                                                                                                                |
-| `share-services`, `agent-server-supervisor`, `settings-agents-page`                                                             | Executor product features. The supervisor was referenced only from `executor_browser_main_extra_parts` and feedback.                                                                     |
-| `agents-tab-filter`, `agents-tab-list`, `agents-tab-cycle`, `agents-session-restore`, `fix-agents-recently-closed-after-detach` | The Agents section in the stock tab strip, its MRU cycle and its session-file sync. They are built on Helium's tab and vertical-tab views, and SquishyShell hides the stock tab strip. |
-| `fix-side-panel-commands-enabled`                                                                                               | Works around Helium removing Journeys and read-later; vanilla has both                                                                                                                   |
-| `fix-cws-crx-prodversion`                                                                                                       | Fixes Helium's `CRX_DUMMY` Web Store spoof. Vanilla already sends `prodversion` through the update delegate.                                                                             |
-| `internal-favicon-theming`                                                                                                      | Executor UI polish                                                                                                                                                                       |
-| bromite (GPL-3.0), brave (MPL-2.0), and 56 ungoogled-chromium UI/flag patches                                                   | see above                                                                                                                                                                                |
-
-## Verification (Linux build host, 2026-12-14)
-
-- **Apply:** `apply-and-verify.sh <pristine> --dry-run --compare <built src>`.
-  - `<pristine>` holds the 584 files the stack touches, extracted fresh from
-    the two tarballs, whose sha256 sums matched.
-  - All 82 patches apply with 0 fuzz, 0 offsets and 0 rejects. Then the 79
-    `src/` files are copied.
-  - All 728 resulting files are byte-identical to the built tree.
-  - The same run passes under `bash` 3.2.57 with BusyBox coreutils (the
-    `bash:3.2` image plus GNU patch), where the previous script stopped at
-    `mapfile: command not found`.
-- **Build:**
-  - `chrome` builds with no warnings in Malleable code; `squishy_shell` is
-    now part of the Linux build.
-  - `gn check` passes on `//chrome/browser/executor/*`,
-    `//chrome/browser/executor/squishy_sync/*`,
-    `//chrome/browser/executor/malleable_config/*`,
-    `//chrome/browser/ui/views/executor/*`,
-    `//chrome/browser/ui/views/squishy_shell/*`,
-    `//chrome/browser/ui/views/frame/*`, `//ui/views:views`,
-    `//content/browser/indexed_db/*`, `//components/bookmarks/browser/*` and
-    `//chrome/browser:after_startup_task_utils`.
-    - `browser_tabstrip.h` is included `// nogncheck`: only
-      `//chrome/browser/ui:ui` has it, and that target depends on
-      `//chrome/browser`, which depends on the shell.
-  - `chrome --version` prints `Squishy Browser 156.0.8078.47`.
-- **macOS guardrail:**
-  - `syntax-check-mac-only.sh` compiles 38/38 translation units with Linux
-    flags.
-  - `agent_file_dialogs.cc` is skipped: it needs the macOS-only
-    remote_cocoa mojom.
-  - Its one warning (`-Wshadow` in `views/executor/key_parser.cc`) comes
-    from the Executor patches, not Malleable code. The Linux build compiles
-    that file too now (`views/executor:shell_helpers`) and shows the same
-    warning.
-  - Linux cannot build the `.mm` files. `window_input_mac.mm` keeps its
-    AppKit code (event monitor, traffic lights, OS Mode, vibrancy) and only
-    moved behind `WindowInputPlatform`; every `mac::` symbol and bridge call
-    it makes was checked against `shell_mac.h` and `window_input_bridge.h`.
-- **Live shell (Linux):** `tools/e2e-shell/e2e-shell-linux.mjs` in the build
-  tree, 66/66. Every shell is served on an ephemeral port; each browser gets
-  its own profile and `--remote-debugging-port=0`.
-  - Boot: Layer 0 (`?win=`) and Layer 2 (`?layer=overlay`) load with the
-    bridge; the warm pool holds 2 primed titlebars and refills after a pane
-    takes one.
-  - One renderer: an allocation in Layer 0 shows in Layer 2's and a
-    titlebar's V8 heap (`--enable-precise-memory-info`); a tab on another
-    origin does not see it.
-  - `tabs.create` / `list` / `navigate` / `move`; `shell.setLayout` with
-    `contentInsets` (the tab's page is the pane minus its insets) and a
-    `windowId` pane, whose titlebar follows a tab swap through
-    `PaneTabChanged` without reloading.
-  - `window.getState` / `setOsMode` (fullscreen over the display, bounds
-    restored) / `setBounds` / `zoom` / `setAlwaysOnTop` / `list` /
-    `toggleStockChrome`, and the traffic-light and vibrancy no-ops.
-  - The 7 capability gates refuse with the exact message under the default
-    config; `tabs.list`, `extensions.list`, `bookmarks.tree` and
-    `window.getState` work. With the switch granting `cdp`, `capture` and
-    `inspector`, `cdp.send`, `tabs.captureThumbnail` and the element picker
-    work and the other four stay gated. A `MALLEABLE_CONFIG` with `shellUrl`
-    and `capabilities` (a headful browser on the headless Ozone platform)
-    boots the shell and grants exactly its capabilities.
-  - `javascript:` URLs are refused by `tabs.create` and `tabs.navigate`.
-  - Fallback: an unreachable shell switches to
-    `--malleable-shell-fallback`; without one, to stock chrome (the tab is
-    shown under the stock toolbar), and Ctrl+Alt+Shift+R loads the shell
-    again once it is up. One renderer crash reloads in place; two within
-    10 s fall back; so does HTTP 503 twice.
-- **Real X11 input:** `tools/e2e-shell/e2e-shell-x11.mjs`, 9/9: Chrome on
-  `--ozone-platform=x11` under Xvfb, with pointer events from XTEST
-  (`xinput.py`, python-xlib). Headless CDP input goes straight to one
-  renderer, so only this exercises Aura's window targeting.
-  - Layer 2 takes a press only inside its `overlayRects`; beside them the
-    press reaches Layer 0.
-  - Dragging Layer 0's `-webkit-app-region: drag` strip sends
-    `_NET_WM_MOVERESIZE` (move) to the window manager; dragging the page
-    below it does not. As on any Linux titlebar, the press itself still
-    reaches the page.
-  - Dragging a titlebar's drag area emits `PaneDragDelta` start / move / end
-    (+90, +50), and the titlebar page never sees that press; below its drag
-    strip it does.
-  - A screenshot shows the shell drawing the whole window: no stock title
-    bar or caption buttons.
-- **Live sync:** the TypeScript hub of the time (since replaced by the Rust
-  `sq` daemon) on ephemeral ports, with two headless devices.
-  - `e2e.mjs`: 32/32. Cookies (default and UUID contexts, no cross-context
-    leak), contexts, storage leases, history, bookmarks and command routing.
-  - `e2e-eval.mjs`: 51/51. `browser_eval` and `browser_snapshot`.
-  - `e2e-indexeddb.mjs`: 32/32. This includes a 16.8 MB blob, and an
-    incremental sync that uploads 1 of 5 files and reuses 4.
-  - A config-file run: 9/9. A device with only `MALLEABLE_CONFIG` connects
-    with the config's URL, token and device id. The XDG and legacy paths
-    work. The command line wins, and the token never goes to a
-    `--malleable-sync-url` hub. A non-0600 token, an unknown field and a
-    missing file are handled.
-  - No `--enable-features` or timeout flags are passed.
-- **Headless:**
-  `chrome --headless=new --no-sandbox --password-store=basic --dump-dom https://example.com`
-  prints "Example Domain".
-
 ## Licensing
 
 [Chromium](../../release/browser/licenses/LICENSE.chromium) and the [ungoogled-chromium patches](../../release/browser/licenses/LICENSE.ungoogled-chromium) use
@@ -476,14 +362,14 @@ BSD-3-Clause. Third-party components retain their own licenses.
 The Malleable and Executor additions marked MIT in `src/` and in new files
 created by the patches use the [MIT license](LICENSE). The existing BSD-style
 notices in `tools/`, `src/chrome/browser/executor/malleable_config/` and the
-generated branding patch still apply. The stack includes no Helium code.
+generated branding patch still apply. See the [distribution notices](../../release/browser/licenses/NOTICE).
 
 ## Native browser host
 
 A packaged Squishy Browser ships the Rust `sq` daemon and runs it as its
 sidecar (`sq serve --sidecar`) on a loopback port.
-`SquishyHostController` starts and supervises it, hands it a per-session
-control token through a 0600 file, and points the sync client at its
+`SquishyHostController` starts and supervises it, hands it the path to a persistent
+control token file (mode 0600 on Unix), and points the sync client at its
 `/v1/client/ws`. The daemon owns sync storage, vaults, agent access and iroh
 pairing. Shell settings RPCs reach its `/v1` API through the browser, which
 validates them and filters the replies
@@ -495,122 +381,51 @@ behavior.
 
 Build and run `squishy_host_unittests` in the same output directory as `chrome`. Follow the [release guide](../../release/browser/README.md) to test the packaged browser with the sandbox enabled.
 
-## Build and verify (Linux, Linux build host)
+## Build and verify
+
+From the Squishy repository root, set `SRC` to an absolute path to a fresh
+Chromium source tree containing `chrome/VERSION`. The patcher requires GNU
+patch. Use `gpatch` on macOS. The dry run rejects offsets and fuzz before
+the real run modifies the tree.
 
 ```sh
-SRC=~/agent-workspace/malleable-chromium-upstream/src   # vanilla, from the two tarballs
+browser/chromium/tools/apply-and-verify.sh "$SRC" --dry-run
 browser/chromium/tools/apply-and-verify.sh "$SRC"
-cp browser/chromium/args/linux-dev.gn "$SRC/out/Default/args.gn"
-(cd "$SRC" && buildtools/linux64/gn gen out/Default && third_party/ninja/ninja -C out/Default chrome)
-browser/chromium/tools/syntax-check-mac-only.sh "$SRC"
 ```
 
-After editing `src/` or a hook in a built tree, copy the edit back here and
-prove the recipe still makes the tree:
-`browser/chromium/tools/apply-and-verify.sh <pristine> --dry-run --compare "$SRC"`.
+### Linux
 
-On a host with no Secret Service, pass `--password-store=basic`. Without it,
-cookie-store load stalls and `--dump-dom` hangs.
+For a development build with Chromium's toolchain and sysroot installed, run
 
-## macOS
+```sh
+mkdir -p "$SRC/out/Default"
+cp browser/chromium/args/linux-dev.gn "$SRC/out/Default/args.gn"
+(
+  cd "$SRC" &&
+  buildtools/linux64/gn gen out/Default &&
+  third_party/ninja/ninja -C out/Default chrome squishy_host_unittests &&
+  out/Default/squishy_host_unittests
+)
+```
 
-Use a fresh tree. Do not patch an old Helium tree.
+For distribution, use [linux-release.gn](args/linux-release.gn) and build
+`chrome_sandbox` as described in the [packaging guide](../../release/browser/README.md).
 
-1. Extract the imput `base` and `mac-arm64` tarballs of 156.0.8078.47 (or
-   fetch the 156.0.8078.47 tag).
-2. Run `tools/apply-and-verify.sh`.
-3. Set `args.gn` to `args/linux-dev.gn`, with `target_cpu="arm64"`,
-   `use_sysroot` removed, and the Mac component-build settings used today.
-4. Build `chrome`.
-5. Run the SquishyShell live smoke from `design/squishy-shell.md` and the
-   native checks in `AGENTS.md` (OS Mode over the notch included). This
-   build moved the macOS window chrome behind `WindowInputPlatform`
-   (`window_input_mac.mm`), which only a Mac build compiles: check traffic
-   lights, vibrancy, OS Mode and the three-finger swipe there.
+### macOS
 
-## History: the rebase off Helium
+Use the [Apple silicon release arguments](args/mac-release.gn) in the
+Chromium output directory. Generate the build with GN, build `chrome`
+and `squishy_host_unittests` and run the test executable. Check the
+[window controls and native shell](design/squishy-shell.md#macos-verification)
+in an interactive session. Follow the [Sparkle guide](../../release/browser/sparkle.md)
+for signing, packaging and upgrade tests.
 
-Each patch was applied in order to the vanilla files. Any patch with a reject
-was resolved by hand; patches with offsets or fuzz were regenerated. The
-result is checked against two references:
+### Verify an existing build
 
-1. **The original series.** Vanilla plus all 424 old Helium-era patches was
-   the reference. In it, `squishy_sync/` was byte-identical to this stack,
-   and `squishy_shell/` differed only in `inspector_replay_bridge` (see
-   below).
-   In every other Executor-owned file, the only differences are the dropped
-   features (the `.pdl` differs only by `share*` and `feedback*`).
-2. **Fuzz audit.** Every hunk that applied with fuzz was reviewed by hand.
-3. **Compile oracle.**
-   - Linux builds `chrome`.
-   - `tools/syntax-check-mac-only.sh` compiles every macOS-only `.cc` of
-     `views/executor` and `squishy_shell` with Linux flags.
-   - Every `.mm` the stack touches was checked by grep for symbols of the
-     dropped patches.
+After editing a patched tree, copy your changes back into the corresponding
+source files or patches in this repository. Compare the result against the
+built tree using a separate pristine checkout of the same Chromium version.
 
-Helium lines that `squishy-shell` and `squishy-sync` depended on, and what
-replaced them (the hook patches and `src/` carry these now):
-
-- **`browser_frame_view_mac.mm` `SetCaptionButtonsOpacity()`, i.e.
-  `helium_fullscreen_controls_.alphaValue` (Helium's traffic-light fade):** the
-  hunk is gone. Vanilla has no such fade, so there is nothing to guard.
-- **`browser_view.cc` `Layout()`:** the context line
-  `GetFrameView()->UpdateHeliumFullscreenWindowControls()` is now vanilla's
-  `GetFrameView()->UpdateMinimumSize()`. The new code lands in the same place.
-- **`browser_view.cc` `NonClientHitTest()`:** the shell hit test sat after
-  Helium's AppKit teardown guard (`toolbar-window-frame-hit-test.patch`). Fuzz
-  put it in the wrong place, splitting an `#if BUILDFLAG(IS_MAC)` block. It
-  was rebased by hand to the top of vanilla's function. Teardown is safe
-  because `~BrowserView` resets `squishy_shell_` first.
-- **`browser_view.cc` `~BrowserView()`:** the context was Helium's
-  `browser_shortcut_service_` (custom keyboard shortcuts). The reset now opens
-  vanilla's destructor.
-- **`browser_view.cc` `AddedToWidget()`:** Helium's
-  `kBrowserDialogAnchorElementId` context is now vanilla's
-  `kFallbackPopupAnchorElementId`.
-- **`browser_command_controller.cc`:** the include context was the
-  side-panel includes of the dropped `fix-side-panel-commands-enabled`.
-- **`chrome_browser_main.cc`:** Helium's `helium_crash_reporting.h` include
-  (`crash-reporting-prefs.patch`) is gone. So is the old `gn check` error on
-  it.
-- **`views/executor/BUILD.gn`:** `squishy-sync` rewrites the whole file. It
-  was rebased as the post-image minus the entries only dropped patches added:
-  `feedback/*`, `share_services_mac.*`, `agent_session_restore_sync.*`,
-  `:agent_server`, the media/viz/jpeg/crypto/gpu/display deps, and the
-  CoreMedia/CoreVideo/IOKit/Security/VideoToolbox frameworks.
-- **`inspector_protocol_config.json` async list and `kFeatures`:** `shareTab`,
-  `share` and `feedback` are removed. Every patch's own entries are kept
-  (`answerFileDialog`, `loadUnpackedExtension`, `reloadExtension`, the
-  context-cookie and `contextFetch` commands, `getContextStorage`,
-  `setContextStorage`, `fileDialogs`, `extensions`, `contexts`,
-  `context-storage`).
-- **`squishy_shell/inspector_replay_bridge.cc` (macOS only)** read the
-  feedback patches' `RecentEvents` (console errors, timeline) and
-  `ReplayRecorder`. That dead code is gone:
-  - `replay.getRecent` stays as a stub that returns
-    `{events: [{type: "replay", state: "unavailable"}]}`. That is the
-    no-recorder answer notes/07 already defines; `browser/shell`'s element picker
-    still calls it and handles it.
-  - `inspector` picks return `consoleErrors: []`.
-- **`executor_browser_main_extra_parts.cc` (macOS only):**
-  `agent-file-dialogs` calls `base::CommandLine` but got its include from the
-  dropped `agent-server-supervisor`. The include is now added in
-  `agent-file-dialogs`.
-- **`context-partition`:** the session-restore and live-tab-context includes
-  and deps sat next to `agents-session-restore`'s `agent_registry` lines. The
-  context-partition lines are kept on their own.
-
-Then the four changes `main` made to the Helium-era `squishy-shell` and
-`squishy-sync` patches after the rebase were ported, and the two patches
-were split into `src/` and their hooks:
-
-- `59eaabf`: one shell `SiteInstance` for Layer 0, Layer 2 and `/chrome/*`, a
-  warm pool of two `/chrome/*` titlebars, and full-frame z-ordered panes
-  (`contentInsets`, `windowId`, `PaneTabChanged`, `PaneDragDelta.windowId`).
-- `3a62be6`: OS Mode windows cover the notch band (`allowsFrameOverMenuBar`).
-  Its private LaunchServices rename (`_LSSetApplicationInformationItem`) is
-  not ported: `malleable-branding.patch` already names the bundle
-  `Squishy Browser`.
-- `f39dc29`: `page_eval` (`browser_eval` and `browser_snapshot` over
-  `/v1/sync`).
-- `da7928c`: `indexeddb_sync` and its IndexedDB hooks.
+```sh
+browser/chromium/tools/apply-and-verify.sh "$PRISTINE_SRC" --dry-run --compare "$SRC"
+```

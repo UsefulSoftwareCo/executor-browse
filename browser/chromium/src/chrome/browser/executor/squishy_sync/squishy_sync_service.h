@@ -83,7 +83,7 @@ struct SyncConfig {
   // URL is unusable (logged).
   static std::optional<SyncConfig> FromCommandLine();
 
-  // Fills in the sync switches the command line lacks from the Malleable
+  // Fills in the sync switches the command line lacks from the browser
   // config file (malleable_config::Get()), and keeps the token of its
   // syncTokenFile if its syncUrl is the one used. Blocks: called before the
   // browser's threads start.

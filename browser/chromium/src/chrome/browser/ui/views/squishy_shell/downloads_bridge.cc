@@ -100,7 +100,7 @@ base::expected<void, std::string> RetryDownload(
             "Downloads a file again after its download was interrupted or "
             "cancelled and cannot be resumed."
           trigger:
-            "The user selects Retry on a failed download in the Malleable "
+            "The user selects Retry on a failed download in the Squishy "
             "shell's downloads list."
           data: "None"
           destination: WEBSITE
