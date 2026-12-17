@@ -1043,9 +1043,15 @@ function connectSetup(h: H, m: SyncModel, enabled: boolean) {
 
 function sharedData(h: H) {
   return h.details(
-    h.summary("What syncs?"),
+    h.summary("How do sign-ins sync?"),
     h.small(
-      "Sync is encrypted. Devices share bookmarks, history, sign-ins and site data (cookies, localStorage and IndexedDB). Open tabs and window layouts stay on each device.",
+      "Paired devices sync bookmarks, history, cookies and site storage (localStorage and IndexedDB) for shared Identities. Open tabs stay on each device, but their titles and URLs can sync.",
+    ),
+    h.small(
+      "Sync is end-to-end encrypted. Squishy keeps no central copy. An authorized agent or server administrator may be able to use your accounts. Some sites ask you to sign in again.",
+    ),
+    h.small(
+      "Revoking a pairing stops updates over that link. Each device keeps its copy. Revoke agent access separately.",
     ),
   );
 }
@@ -1885,7 +1891,7 @@ const Settings = Html.component({
     const identityList = vaultsAvailable && identities(h, vaults, spaces, m.busy, m.vaultName, bindings);
 
     const port = status?.mcpPort ?? desktopPort;
-    const syncPrompt = `Help me sync ${device} with another device using Squishy. Ask which device to start from, then walk me through turning on Sync, creating a pairing code and entering it on the other device.`;
+    const syncPrompt = `Help me sync ${device} with another device using Squishy. Ask which devices and Identities I want to share. Explain what each device will keep and who can use it. Wait for my OK before walking me through turning on Sync, creating a pairing code and entering it on the other device. Keep the code out of chat.`;
 
     const clientList = clients === undefined ? [] : agents(h, clients, m.busy);
 

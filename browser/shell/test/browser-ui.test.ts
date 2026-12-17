@@ -1226,6 +1226,11 @@ it.effect("remote sync distinguishes local, paired and reconnecting and never ho
       yield* click(text("Squishy Settings"));
       expect(base.all(text("Off"))).toHaveLength(1);
 
+      expect(base.text()).toContain("How do sign-ins sync?");
+      expect(base.text()).toContain("no central copy");
+      expect(base.text()).toContain("server administrator");
+      expect(base.text()).toContain("Revoke agent access separately");
+      expect(params("hosting.setEnabled")).toEqual([]);
       yield* pageClick(text("Enter pairing code"));
       expect(base.text()).toContain("sq serve --no-browser");
       expect(base.text()).toContain("sq pair");
