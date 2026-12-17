@@ -2,9 +2,8 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-# Malleable's config file (~/.config/malleable/config.json, the file
-# packages/config reads): the defaults for the --malleable-* switches that the
-# shell and the sync client read. A switch given on the command line wins.
+# Executor Browse reads defaults for the --malleable-* switches from
+# config.json. Explicit command-line switches take precedence.
 if (is_mac || is_linux || is_win) {
   source_set("malleable_config") {
     sources = [

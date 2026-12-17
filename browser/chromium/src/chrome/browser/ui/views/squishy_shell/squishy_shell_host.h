@@ -75,7 +75,7 @@ class WindowInputBridge;
 // It owns Layer 0 and Layer 2 (shell WebContents with the bridge), the
 // ShellHostView, the protocol modules, and the recovery rail: Cmd+Alt+Shift+R
 // (Ctrl+Alt+Shift+R on Linux) reloads the shell; window.toggleStockChrome and
-// the Malleable menu bring back stock chrome if the shell breaks. A shell that
+// the Shell menu bring back stock chrome if the shell breaks. A shell that
 // cannot run at all (Layer 0 fails to load or its renderer crashes, twice
 // within 10 seconds) falls back to the bundled UI before stock chrome.
 // Unpackaged builds can supply a development fallback URL.

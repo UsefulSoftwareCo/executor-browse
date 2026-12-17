@@ -18,12 +18,17 @@ python3 site/build-site.py "$staging/builds" "$staging/public"
 
 Inspect `$staging/public/browser/SKILL.md` before publishing. The builder combines the [introduction](../../site/pages/SKILL.md), [download verifier](../../site/pages/download.md), and instructions for the available platforms. It selects the newest version of each artifact independently and pairs each alpha hub with its matching browser. Only the assembled guide includes the release commands and catalog public key. The local build leaves out signature envelopes until the publication step.
 
+Stage each archive under its [public download name](../../site/cloudflare/downloads.json).
+The builder restores the original paths in the signed catalogs. For earlier
+versions, copy the existing bytes under the public name in a fresh staging
+directory. Keep only one copy of each archive per version.
+
 Include every previously released version in the private input before building the site. Keep the original alpha files byte for byte. From 0.2.0 onward, the desktop and headless browser use the same package. A release can include one or both platforms.
 
 ```text
 builds/0.2.0/
-  Malleable.dmg
-  malleable-browser-linux.tar.gz
+  Executor-Browse.dmg
+  executor-browse-linux.tar.gz
 ```
 
 Apply the [Chromium recipe](../../browser/chromium/README.md) to a verified upstream source tree. Use [mac-release.gn](../../browser/chromium/args/mac-release.gn) or [linux-release.gn](../../browser/chromium/args/linux-release.gn) for a non-component build with credits enabled. Build `chrome`, `squishy_host_unittests` and, on Linux, `chrome_sandbox`. Run the native test binary. From the root of the checkout used for packaging, install the workspace dependencies and build the shell bundle.

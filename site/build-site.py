@@ -19,6 +19,8 @@ from updater.catalog import ALPHA, NATIVE, TARGETS, catalog_for, version_key
 
 
 DOWNLOADS = json.loads((ROOT / "site/cloudflare/downloads.json").read_text())
+if DOWNLOADS.keys() != TARGETS.keys() or len(set(DOWNLOADS.values())) != len(TARGETS):
+    raise ValueError("Each catalog artifact must have a unique public download name")
 
 
 # Public RSA-2048 SubjectPublicKeyInfo DER injected only into the unpacked
@@ -71,15 +73,17 @@ def stage_release(directory, site):
     files = {path.name: path for path in directory.iterdir()}
     # linux-package.sh also produces a checksum for the local archive.
     files.pop("SHA256SUMS", None)
-    if not files or files.keys() - TARGETS.keys():
-        raise ValueError(f"Expected release artifacts from {list(TARGETS)} in {directory}")
+    if not files or files.keys() - DOWNLOADS.values():
+        raise ValueError(f"Expected release artifacts from {list(DOWNLOADS.values())} in {directory}")
+    # Staging uses public filenames. Keep the original signed paths in the catalog.
+    files = {name: files[public] for name, public in DOWNLOADS.items() if public in files}
     if native and "squishy-hub-linux-x64.tar.gz" in files:
         raise ValueError("Native releases include hosting in the browser")
-    if "squishy-hub-linux-x64.tar.gz" in files and "malleable-browser-linux.tar.gz" not in files:
+    if "squishy-hub-linux-x64.tar.gz" in files and "squishy-browser-linux.tar.gz" not in files:
         raise ValueError("Publish the hub alongside its matching Linux browser")
     artifacts = []
     rows = []
-    for name, (target, label, download) in TARGETS.items():
+    for name, (target, label) in TARGETS.items():
         if name not in files:
             continue
         if target == "windows-x64" and not native:
@@ -87,7 +91,7 @@ def stage_release(directory, site):
         src = files[name]
         if src.is_symlink() or not src.is_file() or not src.stat().st_size:
             raise ValueError(f"Expected a nonempty regular file: {src}")
-        url = f"releases/{directory.name}/{download}"
+        url = f"releases/{directory.name}/{name}"
         dest = site / url
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(src, dest)
@@ -96,7 +100,7 @@ def stage_release(directory, site):
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
         artifacts.append({"target": target, "url": url, "bytes": size, "sha256": digest})
         rows.append(
-            f'<li><a href="{HOME}/releases/{directory.name}/{DOWNLOADS[download]}">{label}</a><span>{size / 1_000_000:.1f} MB</span>'
+            f'<li><a href="{HOME}/releases/{directory.name}/{DOWNLOADS[name]}">{label}</a><span>{size / 1_000_000:.1f} MB</span>'
             f'<details><summary>SHA-256</summary><code>{digest}</code></details></li>'
         )
     version = directory.name
@@ -118,7 +122,7 @@ def install_guide(native, alpha):
     targets = native.keys() | alpha.keys()
     choices = []
     for channel, versions in [("Native", native), ("Alpha", alpha)]:
-        for target, label, _ in TARGETS.values():
+        for target, label in TARGETS.values():
             if target not in versions or target == "source":
                 continue
             version = versions[target]
@@ -131,7 +135,7 @@ def install_guide(native, alpha):
 
     sections.append("\n".join(choices) + "\n")
     key = (UPDATER / "public.key").read_text(encoding="ascii").strip()
-    names = {target: name for target, _, name in TARGETS.values() if target in targets and target != "source"}
+    names = {target: name for name, (target, _) in TARGETS.items() if target in targets and target != "source"}
     downloads = {target: DOWNLOADS[name] for target, name in names.items()}
     download = read_template("download.md")
     sections.append(download.replace("<!-- PUBLIC KEY -->", key)
@@ -202,7 +206,7 @@ def build(source, output):
         (site.parent / "privacy.html").write_text(page("privacy.html"), encoding="utf-8")
         downloads = []
         platforms = {"darwin-arm64": "macOS", "linux-x64": "Linux", "windows-x64": "Windows"}
-        for target, label, filename in TARGETS.values():
+        for filename, (target, label) in TARGETS.items():
             if target not in platforms or target not in targets:
                 continue
             version = native.get(target) or alpha[target]

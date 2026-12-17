@@ -12,13 +12,13 @@ async function setup(t, platform, width = 1280, windowsBeta = false) {
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const release = join(root, "builds", "0.1.1");
   mkdirSync(release, { recursive: true });
-  for (const name of ["Malleable.dmg", "malleable-browser-linux.tar.gz"]) {
+  for (const name of ["Executor-Browse.dmg", "executor-browse-linux.tar.gz"]) {
     writeFileSync(join(release, name), "fixture");
   }
   if (windowsBeta) {
     const beta = join(root, "builds", "0.7.7");
     mkdirSync(beta);
-    writeFileSync(join(beta, "Squishy-Browser-Setup.exe"), "fixture");
+    writeFileSync(join(beta, "Executor-Browse-Setup.exe"), "fixture");
   }
   execFileSync("python3", [join(import.meta.dirname, "build-site.py"), join(root, "builds"), join(root, "out")]);
   const browser = await webkit.launch();

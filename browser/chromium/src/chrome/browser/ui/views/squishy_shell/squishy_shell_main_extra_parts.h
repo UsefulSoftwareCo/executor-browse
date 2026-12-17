@@ -38,7 +38,7 @@ class SquishyShellMainExtraParts : public ChromeBrowserMainExtraParts {
 };
 
 #if BUILDFLAG(IS_MAC)
-// The Malleable menu (squishy_shell_menu_mac.mm).
+// The Shell menu (squishy_shell_menu_mac.mm).
 void InstallSquishyShellMenu();
 #endif
 

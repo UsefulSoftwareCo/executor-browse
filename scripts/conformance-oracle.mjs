@@ -2782,7 +2782,7 @@ async function suite7ShellRpcScopedTokensAndMcp() {
     await daemon.ensureVault("personal", { name: "Personal", color: "#4f46e5" });
     await daemon.ensureVault("work", { name: "Work", color: "#10b981" });
 
-    // 1. Verify GET /v1/hosting/status matches malleable/packages/shell/src/protocol.ts HostingStatus + contract extensions.
+    // 1. Verify GET /v1/hosting/status matches browser/shell-protocol/src/protocol.ts HostingStatus + contract extensions.
     const statusRes = await daemon.http("GET", "/v1/hosting/status");
     assert.equal(statusRes.status, 200, `GET /v1/hosting/status failed: ${statusRes.text}`);
     assertHostingStatusShape(statusRes.json);
