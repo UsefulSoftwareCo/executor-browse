@@ -17,18 +17,23 @@ inline bool HasSquishyHost(const std::wstring& executable) {
   if (slash == std::wstring::npos) {
     return false;
   }
-  const auto index =
-      executable.substr(0, slash + 1) + L"resources\\host\\index.html";
-  const DWORD attributes = ::GetFileAttributesW(index.c_str());
-  return attributes != INVALID_FILE_ATTRIBUTES &&
-         !(attributes & FILE_ATTRIBUTE_DIRECTORY);
+  const auto directory = executable.substr(0, slash + 1);
+  for (const auto* name : {L"sq.exe", L"resources\\sq.exe"}) {
+    const DWORD attributes = ::GetFileAttributesW((directory + name).c_str());
+    if (attributes != INVALID_FILE_ATTRIBUTES &&
+        !(attributes & FILE_ATTRIBUTE_DIRECTORY)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 // Crashpad's StartHandler is synchronous on Windows. Restore the host variables
 // only after CreateProcess has copied the filtered environment to the handler.
 inline constexpr const wchar_t* kHostVariables[] = {
     L"SQUISHY_HOST_URL", L"SQUISHY_HOST_SECRET",    L"SQUISHY_CONTROL_TOKEN",
-    L"BROWSER_TOKEN",    L"BROWSER_ENCRYPTION_KEY", L"MALLEABLE_SYNC_TOKEN"};
+    L"BROWSER_TOKEN",    L"BROWSER_ENCRYPTION_KEY", L"MALLEABLE_SYNC_TOKEN",
+    L"SQ_CONTROL_TOKEN", L"SQ_MASTER_KEY",          L"SQ_TOKEN"};
 
 template <typename Initialize>
 bool InitializeWithoutHostSecrets(Initialize initialize) {

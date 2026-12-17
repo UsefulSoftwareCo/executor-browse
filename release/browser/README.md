@@ -4,6 +4,8 @@ The [Cloudflare deployment](../../site/cloudflare/README.md) serves the public s
 
 The public tree contains the [Squishy Software homepage and downloads](../../site/pages/home.html), [agent instructions](https://squishy.software/browser/SKILL.md), signed release catalogs and versioned files. It works on a static HTTPS host that serves large files. No accounts or upload service are involved.
 
+For Windows 11 x64, follow the [Windows build and verification guide](../../browser/chromium/windows.md) to prepare the per-user installer and portable ZIP. Windows updates use Setup. Keep unsigned test builds out of the download catalog.
+
 ## Prepare a release
 
 Run from the repository root with Python 3.11 or later. Use a private staging directory outside the checkout. An empty directory builds the site with no downloads.

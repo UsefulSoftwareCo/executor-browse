@@ -783,6 +783,11 @@ pub struct TypeRequest {
 
 pub fn discover_chromium() -> Result<PathBuf> {
     let explicit = std::env::var_os("SQUISHY_CHROME").map(PathBuf::from);
+    #[cfg(windows)]
+    let explicit = explicit.or_else(|| {
+        let chrome = std::env::current_exe().ok()?.parent()?.join("chrome.exe");
+        chrome.is_file().then_some(chrome)
+    });
     let playwright = std::env::home_dir().map(|home| {
         std::env::var_os("PLAYWRIGHT_BROWSERS_PATH")
             .map(PathBuf::from)
@@ -840,6 +845,10 @@ fn find_chromium(
         candidates.reverse();
         for dir in candidates {
             for rel in [
+                #[cfg(windows)]
+                "chrome-win64/chrome.exe",
+                #[cfg(windows)]
+                "chrome-win/chrome.exe",
                 "chrome-linux64/chrome",
                 "chrome-linux/chrome",
                 "chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",

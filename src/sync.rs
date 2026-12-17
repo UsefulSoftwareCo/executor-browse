@@ -3416,7 +3416,10 @@ impl SyncStore {
                 granted.push(vault.vault_id.clone());
                 Self::adopt_vault(tx, ctx, fx, vault.vault_id, vault.name, vault.color, dek)?;
             }
-            Self::replace_pairing(tx, fx, peer, &granted)
+            Self::replace_pairing(tx, fx, peer, &granted)?;
+            // Joining is explicit consent to sync. Never enable it for a partial grant.
+            set_setting(tx, "hosting_enabled", "true")?;
+            Ok(())
         })
         .await
     }
@@ -4009,6 +4012,7 @@ mod tests {
                 .await
                 .is_err()
         );
+        assert_eq!(store.setting("hosting_enabled").await?, None);
         let check = |s: &SyncStore| {
             assert_eq!(
                 s.keyring().get("personal").unwrap().primary_key_id(),

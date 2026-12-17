@@ -121,6 +121,10 @@ async fn status(options: &Options) -> Value {
 async fn connect(options: &Options) -> Result<Value> {
     let (mut port, mut dir) = target(options);
     if !crate::service::healthy(port).await {
+        ensure!(
+            !cfg!(windows),
+            "Open Squishy Browser before connecting the extension."
+        );
         let started = crate::install::start(options.port, options.data_dir.clone(), false)
             .await
             .context("Cannot start Squishy. Run sq install, then sq start.")?;
@@ -129,7 +133,7 @@ async fn connect(options: &Options) -> Result<Value> {
     let token = match options.token.as_deref().map(str::trim) {
         Some(token) if !token.is_empty() => token.to_string(),
         _ => {
-            let path = dir.join("local.token");
+            let path = crate::token_path(&dir);
             std::fs::read_to_string(&path)
                 .with_context(|| format!("Cannot read {}", path.display()))?
                 .trim()
@@ -139,6 +143,7 @@ async fn connect(options: &Options) -> Result<Value> {
     ensure!(!token.is_empty(), "The Squishy control token is empty");
     let response = reqwest::Client::builder()
         .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(5))
         .build()?
         .get(format!("http://127.0.0.1:{port}/v1/vaults"))

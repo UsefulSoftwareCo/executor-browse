@@ -249,13 +249,17 @@ fn native_manifest(wrapper: &Path, origins: &[String]) -> serde_json::Value {
 }
 
 fn write_atomic(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     let dir = path.parent().context("Missing parent directory")?;
     fs::create_dir_all(dir)?;
     let mut temp = NamedTempFile::new_in(dir)?;
     temp.write_all(bytes)?;
+    #[cfg(unix)]
     temp.as_file()
         .set_permissions(fs::Permissions::from_mode(mode))?;
+    #[cfg(windows)]
+    let _ = mode;
     temp.persist(path)?;
     Ok(())
 }
@@ -580,7 +584,7 @@ pub async fn doctor(port: u16, token: Option<String>) -> Result<()> {
                 }
             }
         }
-    } else {
+    } else if !cfg!(windows) {
         println!("No managed install. Run sq install to configure agents.");
     }
     let browser = browser::discover_chromium();
