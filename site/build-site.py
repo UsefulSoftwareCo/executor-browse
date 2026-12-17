@@ -72,17 +72,17 @@ def stage_release(directory, site):
         raise ValueError(f"Expected release artifacts from {list(TARGETS)} in {directory}")
     if native and "squishy-hub-linux-x64.tar.gz" in files:
         raise ValueError("Native releases include hosting in the browser")
-    if "squishy-hub-linux-x64.tar.gz" in files and "malleable-browser-linux.tar.gz" not in files:
+    if "squishy-hub-linux-x64.tar.gz" in files and "squishy-browser-linux.tar.gz" not in files:
         raise ValueError("Publish the hub alongside its matching Linux browser")
     artifacts = []
     rows = []
-    for name, (target, label, download) in TARGETS.items():
+    for name, (target, label) in TARGETS.items():
         if name not in files:
             continue
         src = files[name]
         if src.is_symlink() or not src.is_file() or not src.stat().st_size:
             raise ValueError(f"Expected a nonempty regular file: {src}")
-        url = f"releases/{directory.name}/{download}"
+        url = f"releases/{directory.name}/{name}"
         dest = site / url
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(src, dest)
@@ -111,7 +111,7 @@ def install_guide(native, alpha):
     targets = native.keys() | alpha.keys()
     choices = []
     for channel, versions in [("Native", native), ("Alpha", alpha)]:
-        for target, label, _ in TARGETS.values():
+        for target, label in TARGETS.values():
             if target not in versions or target == "source":
                 continue
             version = versions[target]
@@ -124,7 +124,7 @@ def install_guide(native, alpha):
 
     sections.append("\n".join(choices) + "\n")
     key = (UPDATER / "public.key").read_text(encoding="ascii").strip()
-    names = {target: name for target, _, name in TARGETS.values() if target in targets and target != "source"}
+    names = {target: name for name, (target, _) in TARGETS.items() if target in targets and target != "source"}
     download = read_template("download.md")
     sections.append(download.replace("<!-- PUBLIC KEY -->", key)
                     .replace("<!-- FILES -->", json.dumps(names, indent=4)))
@@ -192,7 +192,7 @@ def build(source, output):
         (site.parent / "privacy.html").write_text(page("privacy.html"), encoding="utf-8")
         downloads = []
         platforms = {"darwin-arm64": "macOS", "linux-x64": "Linux"}
-        for target, label, filename in TARGETS.values():
+        for filename, (target, label) in TARGETS.items():
             if target not in platforms or target not in targets:
                 continue
             version = native.get(target) or alpha[target]

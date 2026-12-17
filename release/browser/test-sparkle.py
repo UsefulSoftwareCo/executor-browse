@@ -15,7 +15,7 @@ tools = work / "sparkle/bin"
 archives = work / "archives"
 archives.mkdir()
 dmg = archives / "Squishy-Browser.dmg"
-(work / "Malleable.dmg").rename(dmg)
+(work / dmg.name).rename(dmg)
 feed = work / "appcast.xml"
 version = os.environ["SQUISHY_VERSION"]
 prefix = f"releases/{version}/"

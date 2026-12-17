@@ -6,7 +6,7 @@ Build the shell, browser assets and Chromium release targets as described in the
 version=0.2.0
 release/browser/linux-package.sh --build "$build" \
   --out "$staging/builds/$version" --deb-out "$staging/debs"
-release/browser/test-linux-package.sh "$staging/builds/$version/malleable-browser-linux.tar.gz"
+release/browser/test-linux-package.sh "$staging/builds/$version/squishy-browser-linux.tar.gz"
 ```
 
 Omit `--deb-out` to build only the portable tar for the signed catalog. Its renderer smoke test needs an unprivileged account with working user namespaces. The Debian build additionally needs `dpkg-deb`, Perl and Chromium's Debian amd64 sysroot. It packages the same files under `/opt/squishy-browser`, installs a desktop entry and exposes `/usr/bin/squishy`. Only the Debian package assigns root ownership and mode 4755 to Chromium's sandbox helper. It enables Chromium's path-specific AppArmor profile on compatible systems.

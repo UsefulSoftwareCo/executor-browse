@@ -160,7 +160,7 @@ class Distribution(unittest.TestCase):
         for version in ("0.2.0", "0.3.0", "0.4.0"):
             directory = self.input / version
             directory.mkdir()
-            name = "malleable-browser-linux.tar.gz" if version == "0.4.0" else "Malleable.dmg"
+            name = "squishy-browser-linux.tar.gz" if version == "0.4.0" else "Squishy-Browser.dmg"
             (directory / name).write_bytes(version.encode())
         self.build()
         page = (self.site.parent / "index.html").read_text()
@@ -202,7 +202,7 @@ class Distribution(unittest.TestCase):
     def test_identity_terminology(self):
         directory = self.input / "0.2.0"
         directory.mkdir()
-        for file in ("Malleable.dmg", "malleable-browser-linux.tar.gz"):
+        for file in ("Squishy-Browser.dmg", "squishy-browser-linux.tar.gz"):
             (directory / file).write_bytes(b"fixture")
         self.build()
         for page in [*self.site.parent.rglob("*.html"), self.site / "SKILL.md"]:
@@ -267,7 +267,7 @@ class Distribution(unittest.TestCase):
     def test_staged_links_and_assets(self):
         release = self.input / "0.3.0"
         release.mkdir()
-        for name in ("Malleable.dmg", "malleable-browser-linux.tar.gz", "source.tar.gz"):
+        for name in ("Squishy-Browser.dmg", "squishy-browser-linux.tar.gz", "source.tar.gz"):
             (release / name).write_bytes(b"fixture")
         self.build()
         root = self.site.parent
@@ -358,8 +358,8 @@ class Distribution(unittest.TestCase):
 
     def test_guide_uses_utf8_without_a_configured_locale(self):
         for version, files in [
-            ("0.1.2", ["malleable-browser-linux.tar.gz", "squishy-hub-linux-x64.tar.gz"]),
-            ("0.2.0", ["malleable-browser-linux.tar.gz", "Malleable.dmg"]),
+            ("0.1.2", ["squishy-browser-linux.tar.gz", "squishy-hub-linux-x64.tar.gz"]),
+            ("0.2.0", ["squishy-browser-linux.tar.gz", "Squishy-Browser.dmg"]),
         ]:
             directory = self.input / version
             directory.mkdir()
@@ -394,7 +394,7 @@ class Distribution(unittest.TestCase):
     def test_catalog_signature(self):
         directory = self.input / "0.2.0"
         directory.mkdir()
-        (directory / "Malleable.dmg").write_bytes(b"disk")
+        (directory / "Squishy-Browser.dmg").write_bytes(b"disk")
         self.build()
         signer = self.root / "catalog.py"
         signer.write_bytes((UPDATER / "catalog.py").read_bytes())
@@ -490,12 +490,19 @@ exit 42
         for name in files:
             self.assertEqual((live / name).read_text(), "previous " + name)
 
+    def test_rejects_duplicate_archive_under_an_unpublished_name(self):
+        directory = self.input / "0.2.0"
+        directory.mkdir()
+        for name in ("Squishy-Browser.dmg", "other.dmg"):
+            (directory / name).write_bytes(b"disk")
+        self.build(success=False)
+
     def test_newest_compatible_release(self):
         for version in ["0.9.0", "0.10.0"]:
             directory = self.input / version
             directory.mkdir()
-            (directory / "Malleable.dmg").write_bytes(version.encode())
-        for name in ["malleable-browser-linux.tar.gz", "source.tar.gz"]:
+            (directory / "Squishy-Browser.dmg").write_bytes(version.encode())
+        for name in ["squishy-browser-linux.tar.gz", "source.tar.gz"]:
             (self.input / "0.9.0" / name).write_bytes(name.encode())
         (self.input / "0.9.0" / "SHA256SUMS").write_text("local only")
         self.build()
@@ -517,15 +524,13 @@ exit 42
         self.assertNotIn("python3 fetch.py 0.10.0 linux-x64", guide)
         self.assertNotIn("python3 fetch.py 0.9.0 darwin-arm64", guide)
         self.assertNotIn("python3 fetch.py 0.9.0 source", guide)
-        inputs = {
-            "Squishy-Browser.dmg": "Malleable.dmg",
-            "squishy-browser-linux.tar.gz": "malleable-browser-linux.tar.gz",
-            "source.tar.gz": "source.tar.gz",
-        }
+        self.assertEqual({Path(item["url"]).name for item in files}, {
+            "Squishy-Browser.dmg", "squishy-browser-linux.tar.gz", "source.tar.gz",
+        })
         for artifact in files:
             path = artifact["url"]
             data = (self.site / path).read_bytes()
-            self.assertEqual(data, (self.input / Path(path).parent.name / inputs[Path(path).name]).read_bytes())
+            self.assertEqual(data, (self.input / Path(path).parent.name / Path(path).name).read_bytes())
             self.assertEqual(len(data), artifact["bytes"])
             self.assertEqual(hashlib.sha256(data).hexdigest(), artifact["sha256"])
             self.assertIn('href="/browser/' + path + '"', page)
@@ -537,7 +542,7 @@ exit 42
         for version in ["0.1.99", "0.2.0", "1.0.0"]:
             directory = self.input / version
             directory.mkdir()
-            (directory / "malleable-browser-linux.tar.gz").write_bytes(version.encode())
+            (directory / "squishy-browser-linux.tar.gz").write_bytes(version.encode())
         self.build()
         alpha = json.loads((self.site / "releases.json").read_bytes())
         native = json.loads((self.site / "native-releases.json").read_bytes())
@@ -616,7 +621,7 @@ exit 42
         ])
 
     def test_only_mac_has_native_release(self):
-        for version, artifact in [("0.2.0", "Malleable.dmg"), ("0.1.0", "malleable-browser-linux.tar.gz")]:
+        for version, artifact in [("0.2.0", "Squishy-Browser.dmg"), ("0.1.0", "squishy-browser-linux.tar.gz")]:
             directory = self.input / version
             directory.mkdir()
             (directory / artifact).write_bytes(b"test")
@@ -646,7 +651,7 @@ exit 42
             self.assertIn("Linux x86-64 (alpha)", page.read_text())
 
     def test_local_alpha_example_follows_the_platform(self):
-        for version, name in [("0.1.1", "Malleable.dmg"), ("0.2.0", "malleable-browser-linux.tar.gz")]:
+        for version, name in [("0.1.1", "Squishy-Browser.dmg"), ("0.2.0", "squishy-browser-linux.tar.gz")]:
             directory = self.input / version
             directory.mkdir()
             (directory / name).write_bytes(b"browser")
@@ -660,14 +665,14 @@ exit 42
     def test_no_native_hub(self):
         directory = self.input / "0.2.0"
         directory.mkdir()
-        for name in ["malleable-browser-linux.tar.gz", "squishy-hub-linux-x64.tar.gz"]:
+        for name in ["squishy-browser-linux.tar.gz", "squishy-hub-linux-x64.tar.gz"]:
             (directory / name).write_bytes(b"test")
         self.build(success=False)
 
     def test_local_alpha_launch_ignores_inherited_sync(self):
         directory = self.input / "0.1.2"
         directory.mkdir()
-        for archive in ["Malleable.dmg", "malleable-browser-linux.tar.gz"]:
+        for archive in ["Squishy-Browser.dmg", "squishy-browser-linux.tar.gz"]:
             (directory / archive).write_bytes(b"browser")
         self.build()
         guide = (self.site / "SKILL.md").read_text()
@@ -720,7 +725,7 @@ printf '%s\\n' "$MALLEABLE_CONFIG" "$@"
         directory.mkdir()
         (directory / "squishy-hub-linux-x64.tar.gz").write_bytes(b"hub")
         self.build(success=False)
-        (directory / "malleable-browser-linux.tar.gz").write_bytes(b"browser")
+        (directory / "squishy-browser-linux.tar.gz").write_bytes(b"browser")
         self.build()
         data = json.loads((self.site / "releases.json").read_text())
         browser, hub = data["releases"][0]["artifacts"]
@@ -754,7 +759,7 @@ printf '%s\\n' "$MALLEABLE_CONFIG" "$@"
     def test_optional_sq_session(self):
         directory = self.input / "0.2.0"
         directory.mkdir()
-        (directory / "malleable-browser-linux.tar.gz").write_bytes(b"browser")
+        (directory / "squishy-browser-linux.tar.gz").write_bytes(b"browser")
         self.build()
         skill = (self.site / "SKILL.md").read_text()
         self.assertNotIn("ALPHA_HOME", skill)
@@ -807,7 +812,7 @@ if [ "$1" = wait ]; then test "$#" = 3 && exit "$WAIT_STATUS"; fi
         for version in ("0.1.0", "0.1.1"):
             directory = self.input / version
             directory.mkdir()
-            (directory / "malleable-browser-linux.tar.gz").write_bytes(b"browser")
+            (directory / "squishy-browser-linux.tar.gz").write_bytes(b"browser")
         (self.input / "0.1.0" / "squishy-hub-linux-x64.tar.gz").write_bytes(b"hub")
         self.build()
         skill = (self.site / "SKILL.md").read_text()
@@ -834,8 +839,8 @@ if [ "$1" = wait ]; then test "$#" = 3 && exit "$WAIT_STATUS"; fi
         for version in ["0.1.2", "0.2.0"]:
             directory = self.input / version
             directory.mkdir()
-            (directory / "malleable-browser-linux.tar.gz").write_bytes(b"portable")
-        (self.input / "0.2.0" / "Malleable.dmg").write_bytes(b"disk")
+            (directory / "squishy-browser-linux.tar.gz").write_bytes(b"portable")
+        (self.input / "0.2.0" / "Squishy-Browser.dmg").write_bytes(b"disk")
         (self.input / "0.1.2" / "squishy-hub-linux-x64.tar.gz").write_bytes(b"hub")
         self.build()
         guide = (self.site / "SKILL.md").read_text()
@@ -927,7 +932,7 @@ if [ "$1" = wait ]; then test "$#" = 3 && exit "$WAIT_STATUS"; fi
         directory = self.input / "1.0.0"
         directory.mkdir()
         self.build(success=False)
-        artifact = directory / "Malleable.dmg"
+        artifact = directory / "Squishy-Browser.dmg"
         artifact.touch()
         self.build(success=False)
         artifact.unlink()

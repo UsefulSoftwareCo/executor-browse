@@ -126,7 +126,7 @@ find "$bundle/resources" -type f -exec chmod 0644 {} +
   cd "$bundle"
   find . -type f ! -path ./SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
 )
-archive=malleable-browser-linux.tar.gz
+archive=squishy-browser-linux.tar.gz
 tar --sort=name --mtime="@${SOURCE_DATE_EPOCH:-0}" --owner=0 --group=0 --numeric-owner \
   -C "$stage" -cf - malleable-browser | gzip -n > "$stage/$archive"
 mv "$stage/$archive" "$out/$archive"

@@ -2,7 +2,7 @@
 set -euo pipefail
 export LC_ALL=C
 if (( $# != 1 )); then
-  echo "Usage: $0 <malleable-browser-linux.tar.gz>" >&2
+  echo "Usage: $0 <squishy-browser-linux.tar.gz>" >&2
   exit 2
 fi
 

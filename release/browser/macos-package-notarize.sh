@@ -149,7 +149,7 @@ codesign "${signing[@]}" --options runtime "$sparkle"
 # Signing the bundle signs its main Mach-O and sets the browser entitlements.
 codesign "${signing[@]}" --options "$full" --entitlements "$entitlements/app-entitlements.plist" "$bundle"
 codesign --verify --deep --strict --verbose=2 "$bundle"
-dmg="$stage/Malleable.dmg"
+dmg="$stage/Squishy-Browser.dmg"
 hdiutil create -volname "Squishy Browser" -srcfolder "$stage/image" -format UDZO -fs HFS+ "$dmg"
 codesign "${signing[@]}" "$dmg"
 codesign --verify --strict "$dmg"
@@ -172,5 +172,5 @@ assess() {
 }
 assess --type execute "$bundle"
 assess --type open --context context:primary-signature "$dmg"
-mv "$dmg" "$out/Malleable.dmg"
-echo "$out/Malleable.dmg"
+mv "$dmg" "$out/Squishy-Browser.dmg"
+echo "$out/Squishy-Browser.dmg"

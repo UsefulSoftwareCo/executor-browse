@@ -20,8 +20,8 @@ Include every previously released version in the private input before building t
 
 ```text
 builds/0.2.0/
-  Malleable.dmg
-  malleable-browser-linux.tar.gz
+  Squishy-Browser.dmg
+  squishy-browser-linux.tar.gz
 ```
 
 Apply the [Chromium recipe](../../browser/chromium/README.md) to a verified upstream source tree. Use [mac-release.gn](../../browser/chromium/args/mac-release.gn) or [linux-release.gn](../../browser/chromium/args/linux-release.gn) for a non-component build with credits enabled. Build `chrome`, `squishy_host_unittests` and, on Linux, `chrome_sandbox`. Run the native test binary. From the root of the checkout used for packaging, install the workspace dependencies and build the shell bundle.
@@ -39,7 +39,7 @@ Packaging requires the compiled Rust `sq` sidecar (the unified daemon and CLI). 
 
 ## Publish a native release
 
-Rebuild the site into a fresh directory. The packagers' internal names become `Squishy-Browser.dmg` and `squishy-browser-linux.tar.gz`. Stage the signed `appcast.xml` and `apt/` tree for the platforms in the native catalog under `public/browser/`. Set `SPARKLE_PUBLIC_ED_KEY` to the trusted base64 public key for macOS and `SQUISHY_APT_FINGERPRINT` to the trusted primary fingerprint for Linux. Deploy the updated Worker before the first native release. Follow the [publication and verification steps](../../site/cloudflare/README.md) for each promotion.
+Rebuild the site into a fresh directory. Use the filenames from the public catalog for every version in staging. If older local archives use different names, copy the original bytes under their published filenames without unpacking or re-signing them. Stage the signed `appcast.xml` and `apt/` tree for the platforms in the native catalog under `public/browser/`. Set `SPARKLE_PUBLIC_ED_KEY` to the trusted base64 public key for macOS and `SQUISHY_APT_FINGERPRINT` to the trusted primary fingerprint for Linux. Deploy the updated Worker before the first native release. Follow the [publication and verification steps](../../site/cloudflare/README.md) for each promotion.
 
 The publisher preserves the alpha catalog and signed feed and signs `native-releases.json` separately. Existing alpha users install the first native release explicitly. Keep published archives immutable and issue a new version for corrections. See [runtime and recovery](updater/README.md) for profile paths, pairing and rollback.
 
