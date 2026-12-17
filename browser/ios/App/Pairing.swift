@@ -78,7 +78,7 @@ struct Pairing: View {
                             .accessibilityHidden(true)
                     }
                     .overlay(alignment: .bottom) {
-                        Text("Point the camera at the other device’s Squishy code.")
+                        Text("Point the camera at the other device’s Executor Browse code.")
                             .multilineTextAlignment(.center)
                             .font(.callout.weight(.medium))
                             .padding(16).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
@@ -195,7 +195,7 @@ struct Pairing: View {
     private func invitation(_ ticket: Invitation) -> some View {
         ScrollView {
             VStack(spacing: 16) {
-                Text("Scan with Squishy on your other device.")
+                Text("Scan with Executor Browse on your other device.")
                     .font(.headline).multilineTextAlignment(.center)
                 if let qr = Self.qr(ticket.code) {
                     Image(uiImage: qr).interpolation(.none).resizable().scaledToFit()

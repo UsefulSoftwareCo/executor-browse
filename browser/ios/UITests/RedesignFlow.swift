@@ -20,7 +20,7 @@ final class RedesignFlow: XCTestCase {
             XCTAssertTrue(app.wait(for: .runningBackground, timeout: 5))
             app.activate()
             XCTAssertTrue(address.waitForExistence(timeout: 5))
-            XCTAssertFalse(app.alerts["Squishy"].exists)
+            XCTAssertFalse(app.alerts["Executor Browse"].exists)
             XCTAssertTrue(address.isHittable)
             XCTAssertEqual(address.value as? String, "resume.example.invalid")
         }
@@ -30,6 +30,7 @@ final class RedesignFlow: XCTestCase {
         let app = open()
         let search = app.buttons["New tab"]
         XCTAssertTrue(search.waitForExistence(timeout: 15))
+        XCTAssertTrue(app.staticTexts["Executor Browse"].exists)
         XCTAssertTrue(search.isHittable)
         XCTAssertEqual(app.buttons.matching(identifier: "New tab").count, 1)
         XCTAssertFalse(app.buttons["Address bar"].exists)

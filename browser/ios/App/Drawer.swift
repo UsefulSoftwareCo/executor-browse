@@ -126,7 +126,7 @@ private struct SpacePage: View {
             .listRowInsets(EdgeInsets(top: 14, leading: 22, bottom: 0, trailing: 22))
             if space.tabs.isEmpty {
                 VStack(spacing: 10) {
-                    Image("Pip").resizable().scaledToFit().frame(width: 66).accessibilityHidden(true)
+                    Image("ExecutorMark").resizable().scaledToFit().frame(width: 66).accessibilityHidden(true)
                     Text("No open tabs").font(.headline)
                     Text("Open a new tab in \(space.name) to get started.")
                         .font(.subheadline).multilineTextAlignment(.center).foregroundStyle(.secondary)

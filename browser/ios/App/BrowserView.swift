@@ -29,7 +29,6 @@ struct BrowserView: View {
                                 page.ignoresSafeArea(.container, edges: .bottom)
                                 toolbar
                             }
-                            .toolbarVisibility(tab.collapseProgress > 0.5 ? .hidden : .automatic, for: .statusBar)
                         } else if #available(iOS 26, *) {
                             ZStack(alignment: .bottom) {
                                 page.ignoresSafeArea(.container, edges: .bottom)
@@ -109,9 +108,9 @@ private struct Startup: View {
 
     var body: some View {
         VStack(spacing: 18) {
-            Image("Pip").resizable().scaledToFit().frame(width: 76).accessibilityHidden(true)
+            Image("ExecutorMark").resizable().scaledToFit().frame(width: 76).accessibilityHidden(true)
             if let failure = engine.failure {
-                Text("Couldn’t open Squishy").font(.title2.bold())
+                Text("Couldn’t open Executor Browse").font(.title2.bold())
                 Text(failure).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 Button("Try again") {
                     engine.failure = nil
@@ -119,7 +118,7 @@ private struct Startup: View {
                 }
                 .buttonStyle(.borderedProminent).controlSize(.large).tint(.indigo)
             } else {
-                ProgressView().accessibilityLabel("Opening Squishy")
+                ProgressView().accessibilityLabel("Opening Executor Browse")
             }
         }
         .padding(24)

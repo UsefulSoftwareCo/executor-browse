@@ -1,10 +1,12 @@
-# Squishy for iPhone
+# Executor Browse for iPhone
 
-Squishy uses SwiftUI and WebKit on iOS 17 or later. The same Rust code that runs the desktop `sq` daemon runs inside the app. No computer or separate server is required for local browsing.
+[Executor Browse](https://executor.sh/browse) uses SwiftUI and WebKit on iOS 17 or later. The same Rust code that runs the desktop `sq` daemon runs inside the app. No computer or separate server is required for local browsing.
 
 ## Build and run
 
-Use an Apple Silicon Mac with Xcode, the iOS SDK, an installed iPhone simulator runtime, Homebrew and a recent stable Rust toolchain. Run these commands from the repository root.
+Use an Apple Silicon Mac with Xcode, the iOS SDK, an installed iPhone simulator runtime, Homebrew and a recent stable Rust toolchain. For iPhone Duo, use Xcode 27.3 or later. The 27.0 beta SDK puts the app in a shorter window on the unfolded display. The build script prefers `/Applications/Xcode.app` when installed. Set `DEVELOPER_DIR` to select another Xcode.
+
+Run these commands from the repository root.
 
 ```sh
 brew install xcodegen
@@ -26,10 +28,27 @@ browser/ios/run.sh test
 For a phone, sign in to Xcode, connect and trust the iPhone, and enable Developer Mode. Use the phone identifier from `xcrun xctrace list devices` and your Apple development team ID. Replace all three example values with your own. Xcode manages signing and provisioning.
 
 ```sh
-BUNDLE_ID=com.example.squishy browser/ios/run.sh device YOUR_PHONE_UDID YOUR_TEAM_ID
+BUNDLE_ID=com.example.browse browser/ios/run.sh device YOUR_PHONE_UDID YOUR_TEAM_ID
 ```
 
 The script runs XcodeGen and builds the app. The app target invokes Cargo with the appropriate arm64 target and links the static library. The simulator uses Debug and a phone uses Release. To work in Xcode, run `cd browser/ios && xcodegen generate && open Squishy.xcodeproj`. The generated project and derived products are ignored.
+
+## TestFlight
+
+The [company App Store Connect record](https://appstoreconnect.apple.com/apps/6848562119/testflight/ios) for Executor Browse uses `sh.executor.squishy.browser`. Archive with that bundle ID as a build override so local installations retain their own identifier. From `browser/ios` on a Mac signed into the Useful Software Company team, run the following commands.
+
+```sh
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+xcodegen generate
+xcodebuild archive -project Squishy.xcodeproj -scheme Squishy -configuration Release \
+  -destination 'generic/platform=iOS' -archivePath "$PWD/build/Squishy.xcarchive" \
+  -allowProvisioningUpdates DEVELOPMENT_TEAM=LYG573WH7F \
+  PRODUCT_BUNDLE_IDENTIFIER=sh.executor.squishy.browser
+```
+
+Use App Store Connect distribution. Uploading a build and assigning it to a beta group are separate steps. Keep the build number from `project.yml` and verify the team and bundle before upload. The embedded Rust library includes AES-256-GCM and encrypted peer transport. Review Apple’s export questions for the build.
+
+The iOS target links the system SQLite library. Bundled SQLite calls disk-space APIs to determine filesystem locking behavior. The app’s privacy manifest covers app-local preferences and file metadata inside its container.
 
 ## Browsing and pairing
 

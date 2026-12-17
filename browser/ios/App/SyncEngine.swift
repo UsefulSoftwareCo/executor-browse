@@ -328,7 +328,7 @@ final class SyncEngine {
     private func beginCheckpointTask(generation: Int) {
         endCheckpointTask()
         backgroundTaskGeneration = generation
-        backgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "Squishy checkpoint") {
+        backgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "Executor Browse checkpoint") {
             [weak self] in
             MainActor.assumeIsolated {
                 if let self { self.expireBackground() }
@@ -505,7 +505,7 @@ final class SyncEngine {
     }
 
     func requireClient() throws -> Daemon {
-        guard let daemon else { throw BrowserError("Squishy is starting. Please try again.") }
+        guard let daemon else { throw BrowserError("Executor Browse is starting. Please try again.") }
         return daemon
     }
 
@@ -847,7 +847,7 @@ final class SyncEngine {
 
     func join(_ code: String) async throws {
         let code = code.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard code.hasPrefix("sq-pair:") else { throw BrowserError("Enter a Squishy pairing code.") }
+        guard code.hasPrefix("sq-pair:") else { throw BrowserError("Enter an Executor Browse pairing code.") }
         let client = try requireClient()
         if hosting?.running != true { try await setSync(true) }
         try await client.change("hosting/connect", ["host": "iroh", "code": code])

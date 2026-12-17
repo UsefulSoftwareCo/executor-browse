@@ -29,7 +29,7 @@ struct Notice: ViewModifier {
     @Bindable var engine: SyncEngine
     func body(content: Content) -> some View {
         content.alert(
-            "Squishy",
+            "Executor Browse",
             isPresented: Binding(get: { engine.failure != nil }, set: { if !$0 { engine.failure = nil } })
         ) {
             Button("OK") { engine.failure = nil }

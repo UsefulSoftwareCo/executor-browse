@@ -8,7 +8,7 @@ settings:
     SWIFT_VERSION: "5.0"
     LM_SKIP_METADATA_EXTRACTION: YES
     GENERATE_INFOPLIST_FILE: YES
-    CURRENT_PROJECT_VERSION: "10"
+    CURRENT_PROJECT_VERSION: "13"
     MARKETING_VERSION: 0.1.0
     CODE_SIGN_STYLE: Automatic
     ENABLE_USER_SCRIPT_SANDBOXING: NO
@@ -18,24 +18,27 @@ settings:
 targets:
   Squishy:
     type: application
+    productName: Executor Browse
     platform: iOS
     sources: [App, Core]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.squishy.browser
+        PRODUCT_NAME: Executor Browse
+        PRODUCT_MODULE_NAME: Squishy
         TARGETED_DEVICE_FAMILY: "1"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_FILE: Info.plist
-        INFOPLIST_KEY_NSCameraUsageDescription: Scan a private Squishy pairing code to link your devices.
-        INFOPLIST_KEY_NSLocalNetworkUsageDescription: Connect directly to devices you pair with Squishy.
+        INFOPLIST_KEY_NSCameraUsageDescription: Scan a private Executor Browse pairing code to link your devices.
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: Connect directly to devices you pair with Executor Browse.
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
         SWIFT_OBJC_BRIDGING_HEADER: Core/sq_ios.h
         "SQ_TARGET[sdk=iphonesimulator*]": aarch64-apple-ios-sim
         "SQ_TARGET[sdk=iphoneos*]": aarch64-apple-ios
         LIBRARY_SEARCH_PATHS: "$(inherited) $(SRCROOT)/../../target/$(SQ_TARGET)/$(SQ_PROFILE)"
-        OTHER_LDFLAGS: "$(inherited) -lsquishy -lc++ -lz -lresolv -framework Security -framework SystemConfiguration"
+        OTHER_LDFLAGS: "$(inherited) -lsquishy -lsqlite3 -lc++ -lz -lresolv -framework Security -framework SystemConfiguration"
       configs:
         Debug:
           SQ_PROFILE: debug
@@ -51,6 +54,7 @@ targets:
           unset SDKROOT
           export CARGO_TARGET_DIR="$PWD/target"
           export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-8}"
+          export LIBSQLITE3_SYS_USE_PKG_CONFIG=1
           cargo build --locked --lib --target "$SQ_TARGET" $(if [ "$SQ_PROFILE" = release ]; then echo --release; fi)
   SquishyTests:
     type: bundle.unit-test

@@ -36,7 +36,7 @@ actor EmbeddedCore {
         }
         guard let result, let token, port != 0 else {
             sq_ios_stop(result)
-            throw BrowserError(error.map { String(cString: $0) } ?? "Couldn’t start Squishy.")
+            throw BrowserError(error.map { String(cString: $0) } ?? "Couldn’t start Executor Browse.")
         }
         handle = result
         let endpoint = Endpoint(port: port, token: String(cString: token))
@@ -174,7 +174,7 @@ final class Daemon {
         try await write(hello, to: ws)
         let welcome = try await Self.readFrame(ws)
         guard welcome["tag"] as? String == "Welcome", welcome["protocolVersion"] as? Int == 1 else {
-            throw BrowserError(welcome["message"] as? String ?? "Unexpected Squishy protocol version.")
+            throw BrowserError(welcome["message"] as? String ?? "Unexpected Executor Browse protocol version.")
         }
         guard ws === socket else { throw CancellationError() }
         supportsFileRanges = (welcome["acceptedCapabilities"] as? [String])?.contains("opfs-ranges") == true
@@ -197,7 +197,7 @@ final class Daemon {
         guard case .string(let text) = try await ws.receive(),
             let object = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? Object
         else {
-            throw BrowserError("Invalid Squishy frame.")
+            throw BrowserError("Invalid Executor Browse frame.")
         }
         return object
     }
