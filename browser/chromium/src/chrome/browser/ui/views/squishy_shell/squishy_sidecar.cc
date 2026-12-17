@@ -254,8 +254,9 @@ std::optional<base::FilePath> FindBundledBinary(
     bool (*exists)(const base::FilePath&)) {
   std::vector<base::FilePath> candidates;
 #if BUILDFLAG(IS_MAC)
-  // exe_dir is Contents/MacOS of the outer bundle (or of the framework's
-  // helper when run from inside it): try the app bundle's own directories.
+  // macos-package-notarize.sh signs sq in the outer app's Contents/Helpers.
+  candidates.push_back(
+      exe_dir.DirName().AppendASCII("Helpers").AppendASCII(kBinaryName));
   candidates.push_back(exe_dir.AppendASCII(kBinaryName));
   candidates.push_back(
       exe_dir.DirName().AppendASCII("Resources").AppendASCII(kBinaryName));

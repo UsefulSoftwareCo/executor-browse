@@ -117,6 +117,7 @@ for helper in helpers.glob("*.app"):
     else:
         check(helper)
 PY
+python3 -B "$(dirname "$0")/smoke_macos_sidecar.py" "$bundle"
 hdiutil detach "$work/mount"
 mounted=false
 CFFIXED_USER_HOME="$work" python3 -B "$(dirname "$0")/test-sparkle.py" "$work"

@@ -38,10 +38,9 @@ inline constexpr char kControlTokenFile[] = "control.token";
 // control token.
 inline constexpr char kRecoveryKeyFile[] = "sync-recovery.key";
 
-// The `sq` shipped next to the browser (`exe_dir`): Contents/MacOS/sq or
-// Contents/Resources/sq in a macOS bundle, `sq[.exe]` or resources/sq[.exe]
-// elsewhere. `exists` is the file test (a seam for tests). Its presence is
-// what makes a build a packaged Squishy Browser.
+// macOS ships sq in Contents/Helpers, with Contents/MacOS and
+// Contents/Resources also supported. Other platforms look beside the browser
+// and in resources. A bundled sq identifies a packaged Squishy Browser.
 std::optional<base::FilePath> FindBundledBinary(
     const base::FilePath& exe_dir,
     bool (*exists)(const base::FilePath&));

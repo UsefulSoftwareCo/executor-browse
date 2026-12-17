@@ -116,6 +116,23 @@ TEST(SquishySidecar, FindsTheBundledBinary) {
   EXPECT_EQ(beside, FindBundledBinary(exe, &FakeExists));
 }
 
+#if BUILDFLAG(IS_MAC)
+TEST(SquishySidecar, FindsInstalledMacHelperWithoutOverrides) {
+  const auto contents = Abs("/Applications/Squishy Browser.app/Contents");
+  const auto exe = contents.AppendASCII("MacOS");
+  const auto helper = contents.AppendASCII("Helpers/sq");
+  FakeEnvironment env;
+  base::CommandLine command(base::CommandLine::NO_PROGRAM);
+  Files() = {helper};
+  EXPECT_EQ(helper, FindBundledBinary(exe, &FakeExists));
+  EXPECT_EQ(helper, FindBinary(command, env, exe, &FakeExists));
+
+  Files().insert(exe.AppendASCII("sq"));
+  Files().insert(contents.AppendASCII("Resources/sq"));
+  EXPECT_EQ(helper, FindBundledBinary(exe, &FakeExists));
+}
+#endif
+
 TEST(SquishySidecar, PortAndDataDir) {
   FakeEnvironment env;
   base::CommandLine command(base::CommandLine::NO_PROGRAM);
