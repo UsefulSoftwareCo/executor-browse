@@ -509,7 +509,13 @@ const verify = Effect.fn("verify")(
         yield* Effect.promise(() => sheet.getByText("Access & tokens").waitFor());
         yield* Effect.promise(() => sheet.getByRole("heading", { name: "Sync", exact: true }).waitFor());
         yield* Effect.promise(() => sheet.getByText("Connect an agent").waitFor());
-        yield* Effect.promise(() => sheet.getByText("MCP server URL").waitFor());
+        const manual = sheet.getByText("Set up manually", { exact: true });
+        const endpoint = sheet.getByText("MCP server URL");
+        yield* Effect.promise(() => sheet.getByRole("button", { name: "Copy Agent prompt" }).waitFor());
+        yield* Effect.promise(() => endpoint.waitFor({ state: "hidden" }));
+        yield* Effect.promise(() => manual.click());
+        yield* Effect.promise(() => endpoint.waitFor());
+        yield* Effect.promise(() => manual.click());
         yield* Effect.promise(() => sheet.getByRole("button", { name: "Recover Stock UI" }).waitFor());
 
         const bounds = yield* Effect.promise(() =>

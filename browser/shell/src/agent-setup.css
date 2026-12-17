@@ -35,13 +35,13 @@
 .settings-row .setup-copy {
   margin-inline-start: auto;
 }
-.settings-page section .setup-copy {
+.settings-page section .setup-copy:not(.primary) {
   width: 36px;
   height: 36px;
   padding: 0;
   justify-content: center;
 }
-.setup-copy.copied {
+.setup-copy.copied:not(.primary) {
   color: light-dark(#167457, #74dfb6);
 }
 @media (prefers-reduced-motion: no-preference) {
@@ -61,4 +61,34 @@
   font-size: 13px;
   line-height: 1.6;
   user-select: text;
+}
+
+.settings-page section .setup-copy.primary {
+  min-width: min(156px, 100%);
+  min-height: 38px;
+}
+.agent-next {
+  padding: 12px 14px;
+  background: light-dark(#f6f4fb, #302b3c);
+  border-radius: 10px;
+}
+.agent-help summary {
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 550;
+}
+.agent-help[open] > :not(summary) {
+  margin-block-start: 10px;
+  display: block;
+}
+.agent-help .setup-row {
+  padding: 0;
+  border: 0;
+}
+@container (max-width: 540px) {
+  .settings-page section .setup-copy.primary,
+  .agent-next button {
+    width: 100%;
+  }
 }

@@ -1063,7 +1063,7 @@ it.effect(
         Locator.fire(base.get(label("Agent or script name")), "input", { value: "  Backup  " });
         yield* TestHost.settle;
         yield* pageClick(text("Create token"));
-        expect(params("agentAccess.createHeadlessToken")).toEqual([{ name: "Backup" }]);
+        expect(params("agentAccess.createHeadlessToken")).toEqual([{ name: "Backup", vaultIds: ["personal"] }]);
         expect(base.text()).toContain("won’t be shown again");
         const token = Locator.textOf(base.get(Locator.and(Locator.tag("code"), Locator.text("preview-"))));
         expect(token).toMatch(/^preview-/);

@@ -271,6 +271,7 @@ function welcome(h: H, live: Live, completed: readonly (typeof SetupStep.Type)[]
 
   return h.div.class("welcome").children(
     h.h1("Welcome to Squishy"),
+    h.p.class("welcome-hint").children("Start browsing now or set up any of these."),
     h.ul
       .class("welcome-setup")
       .attr("aria-label", "Set up Squishy")

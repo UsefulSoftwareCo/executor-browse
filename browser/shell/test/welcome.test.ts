@@ -187,12 +187,15 @@ it("only checks connected agents and paired devices, including offline peers", (
   expect(checked("Connect an agent")).toBe(false);
   expect(checked("Sync devices")).toBe(false);
   scene
-    .loaded("access", { clients: [client], pending: [] })
+    .loaded("access", { clients: [client], pending: [] });
+  expect(checked("Connect an agent")).toBe(false);
+  scene
+    .loaded("access", { clients: [{ ...client, lastUsedAt: 1 }], pending: [] })
     .loaded("hosting", { ...hosting, pairedDevices: [{ deviceId: "peer", address: "desktop" }] });
   expect(checked("Connect an agent")).toBe(true);
   expect(checked("Sync devices")).toBe(true);
   scene
-    .loaded("access", { clients: [{ ...client, revokedAt: 100 }], pending: [] })
+    .loaded("access", { clients: [{ ...client, lastUsedAt: 1, revokedAt: 100 }], pending: [] })
     .loaded("hosting", { ...hosting, remoteHost: "desktop", remoteRejected: true });
   expect(checked("Connect an agent")).toBe(false);
   expect(checked("Sync devices")).toBe(false);

@@ -68,7 +68,6 @@ const SetupState = S.Struct({
   copied: S.NullOr(copyKind),
   manual: S.NullOr(SetupCopy),
   cli: S.Boolean,
-
   access: S.Boolean,
 });
 
@@ -87,7 +86,7 @@ const Msg = UiSchema.TaggedEnum({
   BindContext: { vaultId: S.String, contextId: S.String, instanceId: S.optionalKey(S.String) },
   TogglePairVault: { vaultId: S.String },
   ToggleTokenVault: { vaultId: S.String },
-  SetTokenScope: { vaultIds: S.Array(S.String) },
+  SetTokenScope: { vaultIds: S.NullOr(S.Array(S.String)) },
   RestoreConflict: { conflictId: S.String },
   DismissConflict: { conflictId: S.String },
   Approve: { requestId: S.String },
@@ -362,8 +361,8 @@ function vaultSelection(
           h.input
             .attr("type", "checkbox")
             .attr("aria-label", labelPrefix + " " + vault.name)
-            .checked(selected.length === 0 || Array.contains(selected, vault.vaultId))
-            .disabled(busy || vaults.length === 1 || (selected.length === 1 && selected[0] === vault.vaultId))
+            .checked(Array.contains(selected, vault.vaultId))
+            .disabled(busy || (selected.length === 1 && selected[0] === vault.vaultId))
             .on("change", () => toggle(vault.vaultId)),
           spaceSymbol(h, "lucide:check"),
           icon(h, "plus"),
@@ -724,26 +723,29 @@ function copyIcon(h: H, setup: Setup, kind: typeof copyKind.Type, action: typeof
   const label = done ? kind + " copied" : "Copy " + name;
 
   return h.button
-    .class("setup-copy", done && "copied")
+    .class("setup-copy", kind === "Agent prompt" && "primary", done && "copied")
     .attr("title", label)
     .attr("aria-label", label)
     .attr("aria-live", "polite")
     .on("click", action)
-    .children(spaceSymbol(h, done ? "lucide:check" : "lucide:copy"));
+    .children(
+      spaceSymbol(h, done ? "lucide:check" : "lucide:copy"),
+      kind === "Agent prompt" && (done ? "Copied" : "Copy agent prompt"),
+    );
 }
 
 function agentPrompt(port: number, stdioPath?: string) {
   const url = localUrl(port);
   const transport =
     stdioPath === undefined
-      ? `Add that URL as an HTTP MCP server named “squishy”. If my client supports Squishy access requests, request only that Identity. Have me choose Check requests → Review request and verify the client and request ID. For a matching request, wait for me to approve. Stop if I decline.`
+      ? `Add that URL as an HTTP MCP server named “squishy”. If my client supports Squishy access requests, request only that Identity. Have me choose Check requests → Review request and verify the client, request ID and Identity. Stop if the scope is unclear or broader than requested. For a matching request, wait for me to approve. Stop if I decline.`
       : `Use the absolute path to the bundled ${stdioPath} as a stdio MCP server named “squishy” with arguments mcp --port ${port}. Only launch it with a scoped SQ_TOKEN from my client’s secret manager.`;
   const credential = stdioPath === undefined ? "HTTP bearer token" : "SQ_TOKEN";
 
   return `Connect to Squishy Browser on ${device}. Ask which Identity I want to use. Confirm Settings shows Local MCP ready at ${url}. If unavailable, help me reopen Squishy and choose Check again. Don’t start another service.
 ${transport}
-If no request appears or you get a 401, don’t wait for a dialog. Guide me to Settings → Access & tokens → Manage. I’ll name the agent, choose Limit to current Identities, select only the approved Identity, then choose Create token. I’ll save it privately as the ${credential} in my client’s secret manager. Never ask for secrets in chat, read the control token or log credentials. Stop if secure setup is unsupported.
-Reload MCP and list the available tools. Use the approved Identity and target “native” throughout. Open https://example.com/ in a new tab with browser_open_tab, omitting tabId. Use only the returned tabId to verify the heading “Example Domain” with browser_snapshot and close only that tab with browser_close_tab, even if verification fails. If no ID is returned, stop without guessing. Report the browser, heading and whether the tab closed.`;
+If this client needs a token or gets a 401 without a pending request, don’t wait for a dialog. Guide me to Settings → Access & tokens → Manage. I’ll name the agent, select only the approved Identity, then choose Create token. I’ll save it privately as the ${credential} in my client’s secret manager. Never ask for secrets in chat, read the control token or log credentials. Stop if secure setup is unsupported.
+Reload MCP and list the available tools. Use the approved Identity and target “native” throughout. Open https://example.com/ in a new tab with browser_open_tab, omitting tabId. If no new tabId is returned, stop without guessing. Use browser_snapshot on that ID to verify the title “Example Domain” and the example.com host. Close only that tab with browser_close_tab even if verification fails. Report the browser, title and whether the tab closed. Never claim success just because the server was saved.`;
 }
 
 function setupCopyRow(
@@ -767,35 +769,51 @@ function setupCopyRow(
     );
 }
 
-function agentSetup(h: H, setup: Setup, port: number, pending: boolean) {
+function agentSetup(h: H, setup: Setup, port: number, access: Shell.AgentAccess) {
   const url = localUrl(port);
+  const pending = access.pending.length > 0;
+  const approved = Array.filter(
+    access.clients,
+    (client) => client.revokedAt === undefined && client.expiresAt === undefined,
+  );
+  const used = Array.some(approved, (client) => client.lastUsedAt !== undefined);
+  const status = pending
+    ? "Request pending"
+    : used
+      ? "Agent authenticated"
+      : approved.length > 0
+        ? "Access granted"
+        : "No pending requests";
+  const next = pending
+    ? "Choose Review request above. Check the agent and Identity before approving."
+    : approved.length > 0
+      ? "Ask your agent to open example.com, read the title “Example Domain” and close its test tab."
+      : "When a request appears, choose Review request. If your agent needs a token, use Manage below.";
 
   return [
     setupCopyRow(
       h,
       setup,
       "Connect an agent",
-      `Paste this prompt into your agent on ${device}.`,
+      setup.copied === "Agent prompt"
+        ? "Paste it into your agent to start. You’ll approve access here."
+        : `Paste this into your agent on ${device}.`,
       "Agent prompt",
       agentPrompt(port),
     ),
-    h.div
-      .class("settings-row")
-      .children(
-        h.div.children(
-          h.b.attr("aria-live", "polite").children(pending ? "Request pending" : "No pending requests"),
-          h.small(
-            "If your client sends a Squishy access request, choose Review request under Agent Access. Verify the client and request ID before approving.",
-          ),
-        ),
-        h.button.on("click", Msg.RefreshAccess()).children("Check requests"),
-      ),
-    h.small(
-      "No request or a 401 error? Choose Manage under Access & tokens. Name the agent, choose Limit to current Identities and select only what it needs. Choose Create token and save it as a bearer token in your client’s secret manager. Never paste it into chat.",
+    h.div.class("settings-row", "agent-next").children(
+      h.div.children(h.b.attr("aria-live", "polite").children(status), h.small(next)),
+      h.button.on("click", Msg.RefreshAccess()).children("Check requests"),
     ),
-    setupCopyRow(h, setup, "MCP server URL", url, "MCP URL", url),
-    h.small(
-      "Reload MCP. Your agent should open example.com in a new Squishy tab, verify “Example Domain” and close only that tab.",
+    h.details.class("agent-help").children(
+      h.summary("Set up manually"),
+      h.small(
+        "No request or a 401 error? Open Access & tokens → Manage. Name the agent, choose one Identity and create a token. Save it in the client’s secret manager as a bearer token. Never paste it into chat.",
+      ),
+      setupCopyRow(h, setup, "MCP server URL", url, "MCP URL", url),
+      h.small(
+        "Reload MCP. Your agent should open example.com in Squishy, check the title “Example Domain” and close only that tab.",
+      ),
     ),
   ];
 }
@@ -873,13 +891,31 @@ function commandLine(h: H, port: number, setup: Setup) {
     );
 }
 
+function availableVaults(
+  vaults: AsyncResult.AsyncResult<{ readonly vaults: readonly Shell.Vault[] }, string>,
+  host: AsyncResult.AsyncResult<Shell.HostingStatus, string>,
+) {
+  if (AsyncResult.isSuccess(vaults)) return vaults.value.vaults;
+  return AsyncResult.isSuccess(host) ? (host.value.vaults ?? []) : [];
+}
+
+function initialTokenScope(vaults: readonly Shell.Vault[]) {
+  return vaults.length === 1 ? [vaults[0].vaultId] : [];
+}
+
+function validTokenScope(vaults: readonly Shell.Vault[], ids: readonly string[] | null) {
+  if (vaults.length === 0) return false;
+  return ids === null ||
+    (ids.length > 0 && Array.every(ids, (id) => Array.some(vaults, (v) => v.vaultId === id)));
+}
+
 function tokenForm(
   h: H,
   setup: Setup,
   issued: typeof Issued.Type,
   name: string,
   vaults: readonly Shell.Vault[],
-  selected: readonly string[],
+  selected: readonly string[] | null,
   busy: boolean,
 ) {
   if (issued !== null) {
@@ -898,27 +934,27 @@ function tokenForm(
       );
   }
 
+  const current = Array.map(vaults, (vault) => vault.vaultId);
+  const scope = selected ?? current;
+  const valid = validTokenScope(vaults, selected);
+
   return h.div.class("token-create").children(
-    vaultSelection(h, "Allow access to", vaults, selected, busy, "Scope token to", (vaultId) =>
+    vaultSelection(h, "Allow access to", vaults, scope, busy, "Scope token to", (vaultId) =>
       Msg.ToggleTokenVault({ vaultId }),
     ),
     h.div.class("settings-row").children(
       h.small(
-        selected.length === 0
+        selected === null
           ? "This token grants access to all current and future Identities."
-          : "This token grants access only to the selected Identities.",
+          : !valid
+            ? "Choose which Identity this agent can use."
+            : "Only selected Identities are shared. You can revoke access here at any time.",
       ),
-      vaults.length > 0 &&
-        (selected.length === 0 || selected.length === vaults.length) &&
+      valid && scope.length === current.length &&
         h.button
           .disabled(busy)
-          .on(
-            "click",
-            Msg.SetTokenScope({
-              vaultIds: selected.length === 0 ? Array.map(vaults, (vault) => vault.vaultId) : [],
-            }),
-          )
-          .children(selected.length === 0 ? "Limit to current Identities" : "Include future Identities"),
+          .on("click", Msg.SetTokenScope({ vaultIds: selected === null ? current : null }))
+          .children(selected === null ? "Limit to current Identities" : "Include future Identities"),
     ),
     h.div.class("settings-form").children(
       h.input
@@ -929,7 +965,7 @@ function tokenForm(
         .value(name)
         .on("input", ({ value }) => Msg.Name({ value })),
       h.button
-        .disabled(busy || Str.trim(name) === "")
+        .disabled(busy || !valid || Str.trim(name) === "")
         .on("click", Msg.Generate())
         .children("Create token"),
       h.small("Scripts can use this token to control the browser and access signed-in accounts."),
@@ -1258,7 +1294,7 @@ function pairingSetup(h: H, status: Shell.HostingStatus, m: SyncModel, vaults: r
             h,
             "Share",
             vaults,
-            m.pairVaultIds,
+            m.pairVaultIds.length === 0 ? Array.map(vaults, (vault) => vault.vaultId) : m.pairVaultIds,
             busy || pairing !== null,
             "Share identity",
             (vaultId) => Msg.TogglePairVault({ vaultId }),
@@ -1414,7 +1450,8 @@ const Settings = Html.component({
     dir: S.String,
     vaultName: S.String,
     pairVaultIds: S.Array(S.String),
-    tokenVaultIds: S.Array(S.String),
+    // Only an explicit choice of all current and future Identities sets null.
+    tokenVaultIds: S.NullOr(S.Array(S.String)),
     issued: Issued,
     setup: SetupState,
     clientOffset: S.Natural,
@@ -1470,7 +1507,6 @@ const Settings = Html.component({
         copied: null,
         manual: null,
         cli: false,
-
         access: false,
       },
       clientOffset: 0,
@@ -1603,13 +1639,14 @@ const Settings = Html.component({
     },
     SetTokenScope: ($, { vaultIds }) => $.evolve({ tokenVaultIds: vaultIds }),
     ToggleTokenVault: ($, { vaultId }) => {
-      const all = AsyncResult.isSuccess($.queries.vaults)
-        ? Array.map($.queries.vaults.value.vaults, (vault) => vault.vaultId)
-        : AsyncResult.isSuccess($.queries.hosting)
-          ? Array.map($.queries.hosting.value.vaults ?? [], (vault) => vault.vaultId)
-          : [];
-
-      return $.evolve({ tokenVaultIds: toggleVaultSelection(all, $.model.tokenVaultIds, vaultId) });
+      const current = Array.map(availableVaults($.queries.vaults, $.queries.hosting), (v) => v.vaultId);
+      const selected = Array.filter($.model.tokenVaultIds ?? current, (id) => Array.contains(current, id));
+      if (!Array.contains(current, vaultId)) return $.model;
+      return $.evolve({
+        tokenVaultIds: Array.contains(selected, vaultId)
+          ? Array.filter(selected, (id) => id !== vaultId)
+          : [...selected, vaultId],
+      });
     },
     ShowConfirmation: ($, { confirmation, open }) => {
       if (!open) {
@@ -1708,21 +1745,28 @@ const Settings = Html.component({
         ? $.model
         : $.evolve({ busy: true }).run(finish(Shell.DenyRequest.make({ requestId }), "Request denied")),
     Revoke: ($, { clientId }) =>
-      $.evolve({ busy: true, issued: $.model.issued?.clientId === clientId ? null : $.model.issued }).run(
+      $.evolve({
+        busy: true,
+        issued: $.model.issued?.clientId === clientId ? null : $.model.issued,
+        tokenVaultIds: initialTokenScope(availableVaults($.queries.vaults, $.queries.hosting)),
+      }).run(
         finish(Shell.RevokeClient.make({ clientId }), "Access revoked"),
       ),
     Name: ($, { value }) => $.evolve({ name: value }),
     Generate: ($) => {
       const name = Str.trim($.model.name);
 
+      const ids = $.model.tokenVaultIds;
+      const vaults = availableVaults($.queries.vaults, $.queries.hosting);
+      if (!validTokenScope(vaults, ids)) {
+        return $.model;
+      }
       if ($.model.busy || $.model.issued !== null || name === "") {
         return $.model;
       }
 
       return $.evolve({ busy: true }).run(
-        Shell.CreateHeadlessToken.make(
-          $.model.tokenVaultIds.length === 0 ? { name } : { name, vaultIds: $.model.tokenVaultIds },
-        ).pipe(
+        Shell.CreateHeadlessToken.make(ids === null ? { name } : { name, vaultIds: ids }).pipe(
           Command.match({
             onSuccess: ({ token, clientId }) => Msg.Created({ token: Redacted.make(token), clientId }),
             onFailure: () =>
@@ -1741,11 +1785,19 @@ const Settings = Html.component({
         busy: false,
         error: "",
       }),
-    Forget: ($) => $.evolve({ issued: null, error: "" }),
+    Forget: ($) => {
+      const vaults = availableVaults($.queries.vaults, $.queries.hosting);
+      return $.evolve({ issued: null, error: "", tokenVaultIds: initialTokenScope(vaults) });
+    },
     Copy: ($) =>
       $.model.issued === null ? $.model : $.run(copy.make({ value: $.model.issued.token, kind: "Token" })),
     CopySetup: ($, { kind, value }) => $.run(copy.make({ value: Redacted.make(value), kind })),
-    Expand: ($, { row, open }) => $.evolve({ setup: { ...$.model.setup, [row]: open } }),
+    Expand: ($, { row, open }) => {
+      const setup = { ...$.model.setup, [row]: open };
+      if (row !== "access" || !open) return $.evolve({ setup });
+      const vaults = availableVaults($.queries.vaults, $.queries.hosting);
+      return $.evolve({ setup, tokenVaultIds: initialTokenScope(vaults) });
+    },
     CopyDeviceId: ($, { id }) => $.run(copy.make({ value: Redacted.make(id), kind: "Device ID" })),
     CopyPair: ($) =>
       $.model.pairing === null
@@ -1802,7 +1854,7 @@ const Settings = Html.component({
 
     const review = h.props.reviewRequestId;
     const status = AsyncResult.isSuccess(host) ? host.value : undefined;
-    const vaults = AsyncResult.isSuccess(vaultsQuery) ? vaultsQuery.value.vaults : (status?.vaults ?? []);
+    const vaults = availableVaults(vaultsQuery, host);
 
     if (review !== undefined) {
       return reviewPrompt(h, review, access, vaults, m, true);
@@ -1866,8 +1918,8 @@ const Settings = Html.component({
             .attr("role", "status")
             .children(ready ? "Local MCP ready" : unavailable),
         ),
-        h.small("Only approve agents you trust. They can control tabs and use signed-in accounts."),
-        canConnect ? agentSetup(h, m.setup, port, clients.pending.length > 0) : h.b("Connect an agent"),
+        h.small("Agents can control tabs and use signed-in accounts. Revoke access anytime under Manage."),
+        canConnect ? agentSetup(h, m.setup, port, clients) : h.b("Connect an agent"),
         !canConnect &&
           h.div.class("settings-row", "settings-feedback").children(
             h.small(

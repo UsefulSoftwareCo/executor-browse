@@ -191,12 +191,15 @@ it.effect("both setup rows use the current endpoint and copy prompts without gra
     const prompt = writeText.mock.calls[0][0];
     expect(prompt).toContain("http://127.0.0.1:8137/mcp");
     expect(prompt).toContain("wait for me to approve");
+    expect(prompt).toContain("title “Example Domain”");
+    expect(prompt).toContain("target “native”");
+    expect(page.text()).toContain("Paste it into your agent");
     expect(prompt).toMatchInlineSnapshot(
       `
       "Connect to Squishy Browser on this computer. Ask which Identity I want to use. Confirm Settings shows Local MCP ready at http://127.0.0.1:8137/mcp. If unavailable, help me reopen Squishy and choose Check again. Don’t start another service.
-      Add that URL as an HTTP MCP server named “squishy”. If my client supports Squishy access requests, request only that Identity. Have me choose Check requests → Review request and verify the client and request ID. For a matching request, wait for me to approve. Stop if I decline.
-      If no request appears or you get a 401, don’t wait for a dialog. Guide me to Settings → Access & tokens → Manage. I’ll name the agent, choose Limit to current Identities, select only the approved Identity, then choose Create token. I’ll save it privately as the HTTP bearer token in my client’s secret manager. Never ask for secrets in chat, read the control token or log credentials. Stop if secure setup is unsupported.
-      Reload MCP and list the available tools. Use the approved Identity and target “native” throughout. Open https://example.com/ in a new tab with browser_open_tab, omitting tabId. Use only the returned tabId to verify the heading “Example Domain” with browser_snapshot and close only that tab with browser_close_tab, even if verification fails. If no ID is returned, stop without guessing. Report the browser, heading and whether the tab closed."
+      Add that URL as an HTTP MCP server named “squishy”. If my client supports Squishy access requests, request only that Identity. Have me choose Check requests → Review request and verify the client, request ID and Identity. Stop if the scope is unclear or broader than requested. For a matching request, wait for me to approve. Stop if I decline.
+      If this client needs a token or gets a 401 without a pending request, don’t wait for a dialog. Guide me to Settings → Access & tokens → Manage. I’ll name the agent, select only the approved Identity, then choose Create token. I’ll save it privately as the HTTP bearer token in my client’s secret manager. Never ask for secrets in chat, read the control token or log credentials. Stop if secure setup is unsupported.
+      Reload MCP and list the available tools. Use the approved Identity and target “native” throughout. Open https://example.com/ in a new tab with browser_open_tab, omitting tabId. If no new tabId is returned, stop without guessing. Use browser_snapshot on that ID to verify the title “Example Domain” and the example.com host. Close only that tab with browser_close_tab even if verification fails. Report the browser, title and whether the tab closed. Never claim success just because the server was saved."
     `,
     );
     expect(page.text()).toContain("Review request");
@@ -1251,6 +1254,13 @@ it.effect("headless tokens can be scoped to selected identities", () =>
     const { page, click, enter } = yield* settings;
     yield* click(text("Manage"));
     yield* enter("Agent or script name", "Scoped");
+    expect(page.get(text("Create token")).attrs?.disabled).toBeDefined();
+    expect(page.get(label("Scope token to Personal")).props?.checked).toBe(false);
+    expect(page.get(label("Scope token to Work")).props?.checked).toBe(false);
+    for (const identity of ["Personal", "Work"]) {
+      Locator.fire(page.get(label("Scope token to " + identity)), "change", { checked: true });
+      yield* TestHost.settle;
+    }
     Locator.fire(page.get(label("Scope token to Personal")), "change", { checked: false });
     yield* TestHost.settle;
     yield* click(text("Create token"));
@@ -1270,6 +1280,9 @@ it.effect("a fresh install can restrict a grant to its one current Identity", ()
     const { page, click, enter } = yield* settings;
     expect(page.text()).toContain("No approved clients");
     yield* click(text("Manage"));
+    expect(page.text()).not.toContain("all current and future Identities");
+    expect(page.get(label("Scope token to Personal")).props?.checked).toBe(true);
+    yield* click(text("Include future Identities"));
     expect(page.text()).toContain("all current and future Identities");
     yield* click(text("Limit to current Identities"));
     expect(page.text()).not.toContain("all current and future Identities");
@@ -1323,6 +1336,10 @@ it.effect("reselecting every current Identity does not extend the grant to futur
     }).install;
     const { page, click, enter } = yield* settings;
     yield* click(text("Manage"));
+    for (const identity of ["Personal", "Work"]) {
+      Locator.fire(page.get(label("Scope token to " + identity)), "change", { checked: true });
+      yield* TestHost.settle;
+    }
     for (const checked of [false, true]) {
       Locator.fire(page.get(label("Scope token to Personal")), "change", { checked });
       yield* TestHost.settle;
@@ -1332,5 +1349,43 @@ it.effect("reselecting every current Identity does not extend the grant to futur
     yield* enter("Agent or script name", "Scoped");
     yield* click(text("Create token"));
     expect(create).toHaveBeenCalledExactlyOnceWith({ name: "Scoped", vaultIds: ["work", "personal"] });
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("a saved grant, actual use and revocation show different next steps", () =>
+  Effect.gen(function* () {
+    let clients: Shell.AgentAccess["clients"] = [client(1)];
+    yield* recordingBridge({ "agentAccess.listClients": () => ({ clients, pending: [] }) }).install;
+    const { page, click } = yield* settings;
+    expect(page.text()).toContain("Access granted");
+    expect(page.text()).not.toContain("Agent authenticated");
+    clients = [{ ...client(1), lastUsedAt: 900 }];
+    yield* click(text("Check requests"));
+    expect(page.text()).toContain("Agent authenticated");
+    expect(page.text()).toContain("close its test tab");
+    clients = [];
+    yield* click(text("Check requests"));
+    expect(page.text()).not.toContain("Agent authenticated");
+    expect(page.text()).toContain("No pending requests");
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("granting future Identities is explicit and resets for the next token", () =>
+  Effect.gen(function* () {
+    const create = vi.fn(({ name }: { name: string }) => ({
+      clientId: "client", name, token: "fixture", createdAt: 1,
+    }));
+    yield* recordingBridge({ "agentAccess.createHeadlessToken": create }).install;
+    const { page, click, enter } = yield* settings;
+    yield* click(text("Manage"));
+    yield* click(text("Include future Identities"));
+    yield* enter("Agent or script name", "All");
+    yield* click(text("Create token"));
+    expect(create).toHaveBeenCalledExactlyOnceWith({ name: "All" });
+    yield* click(text("Done"));
+    expect(page.text()).not.toContain("all current and future Identities");
+    yield* enter("Agent or script name", "Next");
+    yield* click(text("Create token"));
+    expect(create).toHaveBeenLastCalledWith({ name: "Next", vaultIds: ["personal"] });
   }).pipe(Effect.provide(layer)),
 );

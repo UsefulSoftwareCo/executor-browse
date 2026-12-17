@@ -1261,6 +1261,17 @@ html.overlay-page body {
   margin: 0 0 8px;
   text-align: center;
 }
+.welcome-hint {
+  color: var(--muted);
+  font-size: 13px;
+  margin: 0 0 14px;
+  text-align: center;
+}
+@container new-tab (height < 400px) {
+  .welcome-hint {
+    display: none;
+  }
+}
 .welcome-setup {
   display: grid;
   gap: 6px;

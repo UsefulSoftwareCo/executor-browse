@@ -1618,7 +1618,7 @@ const ShellAppRoot = Html.component({
         AsyncResult.isSuccess(access) &&
         Array.some(
           access.value.clients,
-          (client) => client.revokedAt === undefined && client.expiresAt === undefined,
+          (client) => client.lastUsedAt !== undefined && client.revokedAt === undefined && client.expiresAt === undefined,
         ),
       devicePaired:
         AsyncResult.isSuccess(hosting) &&
