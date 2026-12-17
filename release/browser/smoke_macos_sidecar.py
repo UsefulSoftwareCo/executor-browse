@@ -48,6 +48,26 @@ def wait_for_sidecar(browser, port, token_file):
     raise ValueError(f"Timed out waiting for {waiting}")
 
 
+def wait_for_shutdown(browser):
+    # sq and Chromium helpers may still hold the mounted image after the
+    # browser exits. The smoke test owns a separate process group.
+    with suppress(ProcessLookupError):
+        os.killpg(browser.pid, signal.SIGTERM)
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        browser.poll()
+        try:
+            os.killpg(browser.pid, 0)
+        except ProcessLookupError:
+            browser.wait()
+            return
+        time.sleep(0.05)
+    with suppress(ProcessLookupError):
+        os.killpg(browser.pid, signal.SIGKILL)
+    browser.wait()
+    raise ValueError("Timed out waiting for the browser process group to exit")
+
+
 def smoke(app):
     contents = app.resolve() / "Contents"
     helper = contents / "Helpers/sq"
@@ -79,13 +99,7 @@ def smoke(app):
         try:
             wait_for_sidecar(browser, port, profile / "squishy/control.token")
         finally:
-            with suppress(ProcessLookupError):
-                os.killpg(browser.pid, signal.SIGTERM)
-            try:
-                browser.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                os.killpg(browser.pid, signal.SIGKILL)
-                browser.wait()
+            wait_for_shutdown(browser)
 
 
 if __name__ == "__main__":
