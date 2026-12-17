@@ -37,6 +37,34 @@
         color: #38536d;
         text-wrap: balance;
       }
+      #sign-in-sync {
+        max-width: 580px;
+        margin: 20px auto 0;
+        font-size: 15px;
+        line-height: 1.5;
+        color: var(--ink);
+      }
+      #sign-in-sync summary {
+        width: fit-content;
+        margin: auto;
+        padding: 5px 0;
+        font-weight: 600;
+      }
+      #sign-in-sync .glass {
+        border-radius: 20px;
+        margin-top: 8px;
+        padding: clamp(16px, 3vw, 24px);
+        text-align: left;
+        background: var(--panel);
+        border-color: var(--rim);
+      }
+      #sign-in-sync p { margin: 0; }
+      #sign-in-sync p + p { margin-top: 10px; }
+      #sign-in-sync + #install { margin-top: 20px; }
+      #sign-in-sync summary:hover, #sign-in-sync a {
+        text-decoration: underline;
+        text-underline-offset: 3px;
+      }
       #agent-prompt {
         overflow-wrap: anywhere;
         max-width: 620px;
@@ -147,6 +175,25 @@
         font-size: 14px;
         min-height: 42px;
       }
+      .windows-beta { width: 100%; }
+      #windows-beta-note {
+        display: block;
+        margin: 8px auto 0;
+        max-width: 34ch;
+        color: var(--muted);
+        font-size: 12px;
+        line-height: 1.45;
+        text-align: center;
+        text-wrap: pretty;
+      }
+      #windows-beta-note strong { display: block; margin-bottom: 3px; color: var(--ink); }
+      .latest a small, .platforms #windows-beta-note strong { display: none; }
+      .platforms #windows-beta-note {
+        margin: 4px 10px 6px;
+        padding-top: 10px;
+        border-top: 1px solid var(--divider);
+        text-align: left;
+      }
       .platforms, .server-steps {
         width: 100%;
         position: relative;
@@ -166,10 +213,21 @@
       }
       .platforms a {
         display: flex;
+        justify-content: space-between;
+        text-align: left;
+        line-height: 1.35;
         padding: 10px;
         border-radius: 10px;
       }
-      .platforms a:hover {
+      .platforms a svg { order: 1; }
+      .platforms a small {
+        display: block;
+        margin-top: 2px;
+        font-size: 12px;
+        font-weight: 450;
+        color: var(--muted);
+      }
+      .platforms a:is(:hover, :focus-visible) {
         text-decoration: none;
         background: var(--action);
       }
@@ -673,14 +731,22 @@
     <main>
       <section class="hero">
         <h1>Your browser, <em>everywhere.</em></h1>
-        <p class="lead">Sync your tabs, bookmarks, and logins across devices.</p>
+        <p class="lead">Sync your history, bookmarks, and logins across devices.</p>
         <button class="cta" id="agent-start" data-copy="agent-prompt" aria-label="Copy setup prompt for your agent">
           Set up with your agent
         </button>
         <p class="helper" id="agent-hint" role="status">Paste the prompt into your agent’s chat.</p>
-        <p id="agent-prompt" hidden>Walk me through setting up Squishy, one step at a time. Read https://squishy.software/browser/SKILL.md first. Ask where I want to browse and where my agent runs, then help me choose the Chrome extension, Squishy Browser or a headless server. Check what’s installed. Ask before installing, importing data, granting access or starting sync. Keep pairing codes and tokens out of chat. Help me verify the connection with a first task.</p>
+        <p id="agent-prompt" hidden>Walk me through setting up Squishy, one step at a time. Read https://squishy.software/browser/SKILL.md first. Ask what I want to do, which devices I use and where my agent runs. I can keep using Chrome with the extension, use Squishy Browser and add an always-on sync server for my agent. I may want any combination, including all three. Even if I’m on a desktop, ask if I want the server so my agent can browse while my computer sleeps. Check what’s installed and tell me which machine to use for each step. Before pairing, explain what the other device will keep and who can use it. Get my OK before installing, importing data, granting access or starting sync. Keep pairing codes and tokens out of chat. Never share secrets. Verify the setup with a safe first task.</p>
       </section>
       <!-- DEMO -->
+      <details id="sign-in-sync">
+        <summary>Where do my sign-ins go?</summary>
+        <div class="glass">
+          <p><strong>Your devices.</strong> Paired devices sync cookies and site storage with end-to-end encryption. Squishy keeps no central copy.</p>
+          <p><strong>Your server.</strong> An authorized agent or server administrator may be able to act as you. Some sites ask you to sign in again.</p>
+          <p><strong>After disconnecting.</strong> Each device keeps its copy. <a href="/privacy">How to remove access</a></p>
+        </div>
+      </details>
       <section id="install" aria-label="Set up Squishy">
         <div class="choices" id="downloads">
           <article class="choice" id="chrome" aria-labelledby="chrome-label">
@@ -780,7 +846,7 @@
             </svg>
             Separate Identities
           </h2>
-          <p>Share your work tabs and keep personal ones private.</p>
+          <p>Sync your work history and keep personal browsing private.</p>
         </div>
         <div>
           <h2>

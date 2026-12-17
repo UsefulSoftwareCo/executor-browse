@@ -16,7 +16,7 @@ def metadata(template):
     path, title, description = {
         "home.html": (
             "/", "Squishy Software · Your browser, everywhere.",
-            "Sync your tabs, bookmarks, and logins across devices and give agents access on your terms.",
+            "Sync your history, bookmarks, and logins across devices. Give agents access on your terms.",
         ),
         "privacy.html": (
             "/privacy", "Squishy Privacy Policy · Useful Software Company",
@@ -30,7 +30,7 @@ def metadata(template):
         "social_title": "Squishy Browser · Your browser, everywhere." if path == "/" else title,
         "description": description,
         "image": origin + "/browser/squishy.png",
-        "alt": ("Your browser, everywhere. Sync your tabs, bookmarks, and logins across devices. "
+        "alt": ("Your browser, everywhere. Sync your history, bookmarks, and logins across devices. "
                 "Pip floats among clouds in a synced browser window."),
     }
     html = read_template("metadata.html").strip()

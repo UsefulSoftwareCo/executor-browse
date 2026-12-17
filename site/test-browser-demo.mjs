@@ -20,7 +20,7 @@ function build() {
   }
 }
 const home = process.env.SQUISHY_TEST_URL ? null : build();
-test("The tabbed browser mirrors actions between three devices", async (t) => {
+test("The browser demo keeps synced history separate from open tabs", async (t) => {
   const b = await webkit.launch();
   t.after(() => b.close());
   const url = process.env.SQUISHY_TEST_URL || "https://preview.test/";
@@ -41,12 +41,14 @@ test("The tabbed browser mirrors actions between three devices", async (t) => {
     const l = (x) => p.locator("#browser-demo " + x),
       click = (x) => l(x).click(),
       txt = (x) => l(x).textContent();
+    const visits = () => l(".linux-history button").allTextContents();
     const top = await l(".window").boundingBox();
     const check = async (key) => {
       const domain = key === "home" ? "squishy.software" : key + ".com";
       assert.equal(await txt(".url"), domain);
       assert.equal(await txt(".address span"), domain);
-      assert.equal(await txt(".linux-tabs .current"), domain);
+      if (key === "home") assert.equal(await l(".linux-history .current").count(), 0);
+      else assert.equal(await txt(".linux-history .current"), domain);
       assert.equal(await l(".current [role=tab]").getAttribute("data-open"), key);
       assert.ok(await l("[data-panel=" + key + "]").isVisible());
       assert.equal(await p.evaluate(() => document.documentElement.scrollWidth), width);
@@ -54,6 +56,8 @@ test("The tabbed browser mirrors actions between three devices", async (t) => {
       assert.ok(await l("#pip-toy").isVisible());
     };
     await check("amazon");
+    assert.match(await txt(".termtext"), /\$ sq history/);
+    assert.deepEqual(await visits(), ["amazon.com", "reddit.com", "youtube.com"]);
     assert.equal(await p.locator("#browser-demo [role=tab]").count(), 3);
     await click("#pip-toy");
     await click('[data-color="1"]');
@@ -69,17 +73,19 @@ test("The tabbed browser mirrors actions between three devices", async (t) => {
     await click(".search-demo button");
     await click(".contents [data-open=amazon]");
     await click(".synced");
+    assert.equal(await txt(".contents strong"), "Synced history");
     assert.match(await txt(".contents"), /Linux box/);
     await p.keyboard.press("Escape");
     await click("#tab-reddit");
     await check("reddit");
+    assert.deepEqual(await visits(), ["reddit.com", "amazon.com", "youtube.com"]);
     await click(".post-actions [data-action=vote]");
     assert.equal(await txt(".phone-action b"), "249");
     await click(".phone-action [data-action=vote]");
     assert.equal(await txt(".post-actions b"), "248");
     await click(".post-actions [data-action=comments]");
     await click(".dismiss");
-    await click(".linux-tabs [data-open=youtube]");
+    await click(".linux-history [data-open=youtube]");
     await check("youtube");
 
     assert.equal(await l(".video > button").count(), 0);
@@ -101,16 +107,23 @@ test("The tabbed browser mirrors actions between three devices", async (t) => {
     await check("youtube");
     await click(".reload");
     assert.equal(await txt(".phone-action time"), "0:00");
+    const beforeNewTab = await visits();
     await click(".tabstrip .plus");
     await check("home");
+    assert.deepEqual(await visits(), beforeNewTab);
     await click(".shortcuts [data-open=amazon]");
     await check("amazon");
     await click("#tab-amazon");
     await p.keyboard.press("ArrowRight");
     await check("reddit");
+    const beforeClose = await visits();
     if (width > 720) await click("[data-close=reddit]");
     else await p.keyboard.press("Delete");
     assert.equal(await l("#tab-reddit").count(), 0);
+    assert.deepEqual(await visits(), beforeClose);
+    await click(".linux-history [data-open=reddit]");
+    await check("reddit");
+    assert.equal((await visits()).length, 3);
     await click(".phone-tabs");
     await click(".contents [data-open=reddit]");
     await check("reddit");

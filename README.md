@@ -1,7 +1,7 @@
 <h1 align="center">Squishy</h1>
 
 <p align="center">
-  <a href="https://squishy.software/"><img src="site/pages/squishy.png" width="760" alt="Your browser, everywhere. Sync your tabs, bookmarks, and logins across devices."></a>
+  <a href="https://squishy.software/"><img src="site/pages/squishy.png" width="760" alt="Your browser, everywhere. Sync your history, bookmarks, and logins across devices."></a>
 </p>
 
 <p align="center">
@@ -16,13 +16,13 @@
 
 Sign in to a dashboard on your laptop. Pick up where you left off on your desktop, or let an agent on your server check the dashboard while your laptop sleeps.
 
-Squishy syncs tabs, bookmarks, history, cookies and site storage between computers you pair. Each **Identity** holds a separate set of browsing data. You can share Work with your server and keep Personal on your laptop. Some sites will still ask you to sign in again.
+Squishy syncs history, bookmarks, cookies and site storage between computers you pair. Each **Identity** holds a separate set of browsing data. You can share Work with your server and keep Personal on your laptop. Some sites will still ask you to sign in again.
 
 ## Get started
 
 | Where you want to browse | What to install |
 | --- | --- |
-| **Squishy Browser** | [Mac · Apple silicon](https://squishy.software/browser/releases/0.2.0/Squishy-Browser.dmg) or [Linux · x86-64](https://squishy.software/browser/releases/0.2.0/squishy-browser-linux.tar.gz) |
+| **Squishy Browser** | [Mac · Apple silicon](https://squishy.software/browser/releases/0.2.0/Squishy-Browser.dmg), [Linux · x86-64](https://squishy.software/browser/releases/0.2.0/squishy-browser-linux.tar.gz) or [Windows 11 · x64 · unsigned beta](https://squishy.software/browser/releases/0.7.7/Squishy-Browser-Setup.exe) |
 | **Your existing Chrome profile** | [Squishy for Chrome](#keep-using-chrome) and the local `sq` companion |
 | **An agent’s computer** | [Headless Chromium and `sq`](#give-an-agent-a-browser) on macOS or Linux |
 
@@ -30,7 +30,7 @@ Squishy syncs tabs, bookmarks, history, cookies and site storage between compute
 
 Squishy Browser is built on Chromium. Group vertical tabs into Spaces, pin favorites and choose **Split Right** to read two pages side by side. Start fresh or choose **Import from another browser** and review which data to bring over, including signed-in sessions.
 
-The app comes with a built-in copy of `sq`, the local sync service. **Google Safe Browsing is off** in these builds. See [all releases](https://squishy.software/#releases) and [how to verify and install a download](https://squishy.software/browser/SKILL.md). The [Windows x64 port](browser/chromium/windows.md) is experimental and has no public native download.
+The app comes with a built-in copy of `sq`, the local sync service. **Google Safe Browsing is off** in these builds. See [all releases](https://squishy.software/#releases) and [how to verify and install a download](https://squishy.software/browser/SKILL.md). The Windows beta is unsigned. Windows may display an unknown publisher warning. Check the SHA-256 under [Versions and checksums](https://squishy.software/#releases) before opening Setup.
 
 ### Keep using Chrome
 
@@ -60,7 +60,7 @@ To share just Work from Chrome with a [headless server](#give-an-agent-a-browser
 
 1. On your laptop, run `sq identities` and find the ID for Work. If it’s `work`, run `sq pair --share work`. Omitting `--share` shares **all current Identities**.
 2. On the server, run `sq join` and paste the code at the prompt. It works once and expires in 15 minutes. Keep it out of chat and shell history.
-3. Run `sq peers` on both computers. On the server, run `sq --identity work tabs --synced` to see the tabs your laptop shared. Wait for the first sync to finish before closing the laptop.
+3. Run `sq peers` on both computers. Visit `https://example.com/` in your Work profile on the laptop. On the server, run `sq --identity work history --q example.com` to check for the visit. Wait for the first sync to finish before closing the laptop.
 
 ## Give an agent a browser
 

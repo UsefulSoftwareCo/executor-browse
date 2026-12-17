@@ -24,7 +24,7 @@ SITE = "squishy.software"
 BROWSER = "browser." + SITE
 GIT = "git." + SITE
 ALIASES = [SITE + "/browser", "did:web:" + BROWSER]
-TYPES = {".html": "text/html", ".png": "image/png", ".json": "application/json", ".md": "text/markdown",
+TYPES = {".exe": "application/octet-stream", ".html": "text/html", ".png": "image/png", ".json": "application/json", ".md": "text/markdown",
          ".xml": "application/xml", ".deb": "application/vnd.debian.binary-package",
          ".zip": "application/zip", ".gz": "application/gzip", ".dmg": "application/x-apple-diskimage"}
 
@@ -172,7 +172,7 @@ def main():
         if file.is_file():
             relative = file.relative_to(site).as_posix()
             path = "/" if relative == "index.html" else "/" + quote(relative)
-            if file.suffix in (".gz", ".dmg", ".deb", ".zip"):
+            if file.suffix in (".gz", ".dmg", ".deb", ".zip", ".exe"):
                 target.archive(path, file)
             else:
                 target.exact(SITE, path, TYPES.get(file.suffix, "application/octet-stream"), file.read_bytes())

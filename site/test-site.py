@@ -24,6 +24,8 @@ ROOT = SITE.parent
 PAGES = SITE / "pages"
 RELEASE = ROOT / "release/browser"
 UPDATER = RELEASE / "updater"
+REPOSITORY = "https://github.com/UsefulSoftwareCo/squishy"
+SYNC_MESSAGE = "Sync your history, bookmarks, and logins across devices."
 
 
 class Page(HTMLParser):
@@ -91,6 +93,10 @@ class Distribution(unittest.TestCase):
         self.assertEqual({p.name for p in root.iterdir()}, {"index.html", "browser", "chrome", "privacy.html"})
         page = (root / "index.html").read_text()
         self.assertIn("Squishy Software · Your browser, everywhere.", page)
+        self.assertIn(f'<p class="lead">{SYNC_MESSAGE}</p>', page)
+        self.assertIn("sq history", page)
+        self.assertNotIn("sq tabs --synced", page)
+        self.assertNotIn("Share your work tabs", page)
         self.assertIn('href="https://squishy.software/browser/SKILL.md"', page)
         self.assertLess(page.index('id="agent-start"'), page.index('id="pip-toy"'))
         self.assertLess(page.index('id="pip-toy"'), page.index('id="downloads"'))
@@ -211,6 +217,10 @@ class Distribution(unittest.TestCase):
     def test_shared_site_layout(self):
         self.build()
         home = (self.site.parent / "index.html").read_text()
+        nav, = re.findall(r"<nav>(.*?)</nav>", home, re.S)
+        footer, = re.findall(r"<footer>(.*?)</footer>", home, re.S)
+        self.assertEqual(Page(nav).links, ["/#install", REPOSITORY])
+        self.assertIn("/privacy", Page(footer).links)
         for path in (self.site / "index.html", self.site.parent / "privacy.html"):
             html = path.read_text()
             self.assertIn((PAGES / "site.css").read_text(), html)
@@ -241,7 +251,9 @@ class Distribution(unittest.TestCase):
                 self.assertTrue(meta["og:title"].startswith(expected[route]))
                 self.assertEqual(meta["twitter:title"], meta["og:title"])
                 self.assertTrue(meta["description"])
-                self.assertTrue(meta["og:image:alt"])
+                self.assertIn(SYNC_MESSAGE, meta["og:image:alt"])
+                if route == "/":
+                    self.assertTrue(meta["description"].startswith(SYNC_MESSAGE))
                 for prefix in ("og:", "twitter:"):
                     self.assertEqual(meta[prefix + "description"], meta["description"])
                     self.assertEqual(meta[prefix + "image"], origin + "/browser/squishy.png")
@@ -287,6 +299,9 @@ class Distribution(unittest.TestCase):
                 if dest.scheme in ("data", "mailto"):
                     continue
                 self.assertEqual(dest.scheme, "https", link)
+                if dest.hostname == "github.com":
+                    self.assertEqual(link, REPOSITORY)
+                    continue
                 if dest.hostname != "squishy.software":
                     self.assertIn(dest.hostname, ("git.squishy.software", "developer.chrome.com"))
                     continue
@@ -489,6 +504,36 @@ exit 42
         self.assertEqual(feed.read_text(),"previous feed")
         for name in files:
             self.assertEqual((live / name).read_text(), "previous " + name)
+
+    def test_windows_beta_is_a_verified_platform_specific_download(self):
+        for version, name in [("0.2.0", "Malleable.dmg"), ("0.7.7", "Squishy-Browser-Setup.exe")]:
+            directory = self.input / version
+            directory.mkdir()
+            (directory / name).write_bytes(name.encode())
+        self.build()
+        html = (self.site / "index.html").read_text()
+        self.assertIn('/browser/releases/0.2.0/Squishy-Browser.dmg', html)
+        self.assertIn('Download for Windows', html)
+        self.assertIn('Windows 11 · x64 · Beta', html)
+        self.assertIn('unknown publisher', html)
+        path = 'releases/0.7.7/Squishy-Browser-Setup.exe'
+        self.assertIn('/browser/' + path, html)
+        digest = hashlib.sha256(b'Squishy-Browser-Setup.exe').hexdigest()
+        self.assertIn(digest, html)
+        release = json.loads((self.site / 'native-releases.json').read_bytes())['releases'][0]
+        self.assertEqual(release['artifacts'], [dict(target='windows-x64', url=path,
+                          bytes=len(b'Squishy-Browser-Setup.exe'), sha256=digest)])
+        guide = (self.site / 'SKILL.md').read_text()
+        self.assertIn("0.7.7 windows-x64", guide)
+        self.assertIn("0.2.0 darwin-arm64", guide)
+        self.assertNotIn("no native Windows release", guide)
+        self.assertIn("unsigned", guide)
+
+    def test_windows_setup_is_never_an_alpha_artifact(self):
+        folder = self.input / "0.1.2"
+        folder.mkdir()
+        (folder / "Squishy-Browser-Setup.exe").write_bytes(b'fixture')
+        self.build(success=False)
 
     def test_newest_compatible_release(self):
         for version in ["0.9.0", "0.10.0"]:

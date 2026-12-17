@@ -5,7 +5,7 @@ function setupForm(copy) {
   const get = (id) => document.getElementById(id);
   get("consent").innerHTML = `
     <div id="disclosure">
-      <p>Squishy automatically syncs tabs, bookmarks, history, cookies and site data with devices paired to this Identity.</p>
+      <p>Paired devices auto-sync this Identity’s history, bookmarks, cookies and site data. They can see open tabs.</p>
       <p><strong>This includes signed-in sessions.</strong> Paired devices may be able to access your accounts and read private messages or documents.</p>
     </div>
     <p id="switchHint" hidden>Switching syncs this browser’s current data to the new Identity. Use separate browser profiles to keep data apart.</p>

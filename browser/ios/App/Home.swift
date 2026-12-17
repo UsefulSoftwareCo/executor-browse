@@ -150,7 +150,7 @@ struct Home: View {
                 .accessibilityAddTraits(.isHeader)
             let layout = wide ? AnyLayout(HStackLayout(spacing: 40)) : AnyLayout(VStackLayout(spacing: 0))
             layout {
-                homeLink("Pair a device", "Sync tabs, favorites and sign-ins.", "qrcode.viewfinder", .pairing)
+                homeLink("Pair a device", "Sync history, favorites and sign-ins.", "qrcode.viewfinder", .pairing)
                 if !wide { Divider().padding(.leading, 60) }
                 if engine.spaces.count == 1 {
                     homeLink("New Space", "Keep your accounts separate.", "square.stack.3d.up", .newSpace)
