@@ -140,8 +140,8 @@ const main = Effect.gen(function* () {
       name: "browser",
       did: browser,
       defaultBranch: "main",
-      description: "Squishy Browser installation instructions and release catalog",
-      website: "https://squishy.software/browser/",
+      description: "Executor Browse installation instructions and release catalog",
+      website: "https://executor.sh/browse",
     });
 
     yield* Response.schemaBodyJson(S.Struct({ did: S.Literal(browser) }))(created);
@@ -171,9 +171,9 @@ const main = Effect.gen(function* () {
             PATH: executablePath,
             GIT_CONFIG_NOSYSTEM: "1",
             GIT_CONFIG_GLOBAL: "/dev/null",
-            GIT_AUTHOR_NAME: "Squishy Software",
+            GIT_AUTHOR_NAME: "Executor Browse",
             GIT_AUTHOR_EMAIL: "publisher@squishy.software",
-            GIT_COMMITTER_NAME: "Squishy Software",
+            GIT_COMMITTER_NAME: "Executor Browse",
             GIT_COMMITTER_EMAIL: "publisher@squishy.software",
             GIT_CONFIG_COUNT: header === undefined ? "0" : "1",
             GIT_CONFIG_KEY_0: "http.extraHeader",

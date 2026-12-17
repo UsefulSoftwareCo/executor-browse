@@ -16,7 +16,7 @@ DOMAINS = {ALPHA: b"squishy-browser-releases-v1\n", NATIVE: b"squishy-browser-na
 TARGETS = {
     "Malleable.dmg": ("darwin-arm64", "macOS · Apple silicon", "Squishy-Browser.dmg"),
     "malleable-browser-linux.tar.gz": ("linux-x64", "Linux · x86-64", "squishy-browser-linux.tar.gz"),
-    "squishy-hub-linux-x64.tar.gz": ("hub-linux-x64", "Squishy Hub · Linux x86-64", "squishy-hub-linux-x64.tar.gz"),
+    "squishy-hub-linux-x64.tar.gz": ("hub-linux-x64", "Sync hub · Linux x86-64", "squishy-hub-linux-x64.tar.gz"),
     "Squishy-Browser-Setup.exe": ("windows-x64", "Windows 11 · x64 · Beta (unsigned)", "Squishy-Browser-Setup.exe"),
     "source.tar.gz": ("source", "Source code", "source.tar.gz"),
 }

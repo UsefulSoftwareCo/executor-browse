@@ -14,6 +14,7 @@ test("toolbar distinguishes healthy, partial, offline and unpaired devices", () 
   const healthy = snapshot(true);
   healthy.summary.p2p.peers.push({ revoked: true, connected: false });
   assert.equal(badge(healthy).text, "✓");
+  assert.equal(badge(healthy).title, "Executor Browse · Up to date");
   assert.equal(badge(snapshot(false, true)).text, "!");
   assert.match(badge(snapshot(false, true)).title, /Some devices/);
   assert.equal(badge(snapshot(false)).text, "×");

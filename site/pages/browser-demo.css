@@ -72,10 +72,6 @@
 #devices .toolbar > svg {
   display: block;
 }
-#devices #pip-toy {
-  width: 27cqw;
-  max-width: none;
-}
 .cell,
 .server {
   z-index: 2;
@@ -135,13 +131,6 @@
   height: 1.1cqw;
   border-radius: 4cqw;
   background: #11141d;
-}
-.little-pip {
-  width: 73%;
-  height: auto;
-  transform: translateY(-8%);
-  stroke: none;
-  filter: drop-shadow(0 0.6cqw 0.25cqw #34238638);
 }
 .phone-bar {
   position: absolute;
@@ -243,7 +232,6 @@
 }
 #devices {
   height: 45cqw;
-  --toy: 0deg;
 }
 #devices .machine {
   left: 12%;
@@ -493,13 +481,26 @@
 #devices .stage .daylight {
   background: linear-gradient(var(--sky-top), var(--glow));
 }
-#devices .stage #pip-toy {
-  width: 35%;
-  max-width: none;
-  filter: hue-rotate(var(--toy));
+.demo-mark {
+  width: 18%;
+  height: auto;
+  border-radius: 50%;
+  box-shadow: 0 .55cqw 1.2cqw -.25cqw #131b3b40;
+  pointer-events: none;
 }
-#devices .stage #pip-toy:focus-visible {
-  outline: 2px solid #7672ef;
+.mini-art .demo-mark {
+  position: absolute;
+  width: 48%;
+}
+[data-site="amazon"] .demo-mark {
+  width: 56%;
+  border: 1cqw solid var(--sticker-edge, #b997ff);
+  padding: .45cqw;
+  background: white;
+}
+[data-site="amazon"] .mini-art .demo-mark {
+  border-width: .44cqw;
+  padding: .19cqw;
 }
 .page {
   position: absolute;
@@ -523,9 +524,6 @@
 #browser-demo[data-site="amazon"] .stage {
   inset: 14% 51% 0 6%;
   background: white;
-}
-#browser-demo[data-site="amazon"] #devices .stage #pip-toy {
-  width: 84%;
 }
 [data-site="amazon"] .daylight,
 [data-site="amazon"] #devices .handset .daylight {
@@ -728,9 +726,6 @@
   inset: 34% 17% 15% 16%;
   border-radius: 1.6cqw;
 }
-#browser-demo[data-site="reddit"] #devices .stage #pip-toy {
-  width: 32%;
-}
 .post-actions {
   position: absolute;
   bottom: 2.5%;
@@ -761,10 +756,6 @@
 }
 #browser-demo[data-site="youtube"] .stage {
   inset: 14.5% 0 0;
-}
-#browser-demo[data-site="youtube"] #devices .stage #pip-toy {
-  width: 25%;
-  translate: 0 var(--jump, 0%);
 }
 .yt-head {
   color: white;
@@ -913,11 +904,6 @@
   place-items: center;
   width: 100%;
   overflow: hidden;
-}
-#devices .little-pip {
-  position: absolute;
-  transform: translateY(var(--jump, 0%));
-  filter: hue-rotate(var(--toy)) drop-shadow(0 0.58cqw 0.35cqw #5e578e47);
 }
 .phone-action {
   width: 100%;
@@ -1307,10 +1293,6 @@
   min-height: 0;
   grid-template-rows: minmax(0, 1fr);
   grid-template-columns: minmax(0, 1fr);
-}
-#devices .stage #pip-toy {
-  align-self: center;
-  justify-self: center;
 }
 #devices .server {
   right: 2.8%;

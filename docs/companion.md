@@ -1,18 +1,18 @@
-# The Squishy companion
+# The Executor Browse companion
 
-[Getting started](../README.md) covers installation and pairing. These commands are for the standalone `sq` service. Squishy Browser manages its own copy. Use the app’s Settings for pairing and agent access.
+[Getting started](../README.md) covers installation and pairing. These commands are for the standalone `sq` service. Executor Browse manages its own copy. Use the app’s Settings for pairing and agent access.
 
 ## Connect Chrome
 
-The [installer](../release/sq/install) downloads the macOS or Linux binary, checks its SHA-256 against a manifest from the same HTTPS host and installs it at `~/.local/bin/sq`. It starts a background service. Check `sq --help` for Squishy’s commands, since other programs use the same name. Use the full path if necessary.
+The [installer](../release/sq/install) downloads the macOS or Linux binary, checks its SHA-256 against a manifest from the same HTTPS host and installs it at `~/.local/bin/sq`. It starts a background service. Check that `sq --help` lists `identities`, `pair` and `join`, since other programs use the same name. Use the full path if necessary.
 
-If the unpacked extension asks for a token, open `chrome://extensions` and copy the ID from **Squishy**. Replace `ID` below with that value. Register only an extension you trust. This lets it connect through Chrome’s native messaging system.
+If the unpacked extension asks for a token, open `chrome://extensions` and copy the ID from **Executor Browse**. Replace `ID` below with that value. Register only an extension you trust. This lets it connect through Chrome’s native messaging system.
 
 ```sh
 ~/.local/bin/sq install --extension-id ID --agent none
 ```
 
-Click **Check connection** in Squishy. Keep the local control token private. If the connection fails, try `~/.local/bin/sq doctor`. For instructions on updating an unpacked extension while preserving your exclusions, see the [installation guide](https://squishy.software/browser/SKILL.md).
+Click **Check connection** in the extension. Keep the local control token private. If the connection fails, try `~/.local/bin/sq doctor`. For instructions on updating an unpacked extension while preserving your exclusions, see the [installation guide](https://squishy.software/browser/SKILL.md).
 
 ## Choose an Identity
 
@@ -57,7 +57,7 @@ Run `sq cookies`, `sq origins`, `sq bookmarks` or `sq history` privately to insp
 - **Conflicting edits** can leave an alternative version. Review `sq --identity work conflicts` before choosing `sq --identity work conflicts restore ID` to replace the active version or `sq --identity work conflicts dismiss ID` to discard the alternative.
 - **Deleted Identities** pause sync for linked profiles. Unlink and select an Identity to reconnect. Reusing an ID won’t bring back the old recovery copy.
 
-Pausing the extension stops sync for that profile. Other peers and agent grants remain active. Revoking a pairing stops that link and leaves copies on both ends. Check other devices that can still pass along updates. See the [privacy policy](https://squishy.software/privacy) for removal steps.
+Pausing the extension stops sync for that profile. Other peers and agent grants remain active. Revoking a pairing stops that link and leaves copies on both ends. Check other devices that can still pass along updates. See the [privacy policy](https://executor.sh/browse/privacy) for removal steps.
 
 ## Run and maintain the service
 

@@ -1,6 +1,6 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import * as Str from "effect/String";
-import { serve } from "./public.mjs";
+import { isMarketingPath, serve } from "./public.mjs";
 
 const encoder = new TextEncoder();
 
@@ -166,7 +166,7 @@ export class Knot extends DurableObject {
 }
 
 function gateway(url, generation) {
-  const match = /^\/([a-f0-9]{32})\/((?:browser\.|git\.)?squishy\.software)(\/.*)$/.exec(url.pathname);
+  const match = /^\/([a-f0-9]{32})\/((?:browser\.|git\.)?squishy\.software|executor\.sh)(\/.*)$/.exec(url.pathname);
 
   if (match === null || match[1] !== generation) {
     return false;
@@ -181,6 +181,10 @@ function gateway(url, generation) {
 export default {
   fetch(request, env) {
     const url = new URL(request.url);
+
+    if (isMarketingPath(url)) {
+      return env.MARKETING.fetch(request);
+    }
 
     const preview = Str.endsWith(url.hostname, ".workers.dev");
 

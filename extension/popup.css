@@ -132,21 +132,20 @@ h3 {
 .hero.resting {
   background: linear-gradient(127deg, #24232a, #36313b);
 }
-.mochi {
+.hero .mark {
   position: absolute;
-  right: 1%;
-  width: 46%;
-  bottom: -1%;
-  pointer-events: none;
+  right: 26px;
+  bottom: 16px;
+  width: 80px;
+  height: 80px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px #ffffff24;
 }
-.resting .mochi {
-  --sleep: inline;
-  --awake: none;
-  filter: grayscale(0.65);
+.resting .mark {
+  opacity: 0.65;
 }
-.issue .mochi {
-  --smile: none;
-  --frown: inline;
+.issue .mark {
+  box-shadow: 0 0 0 2px #ffaaa6;
 }
 .hero .info {
   display: grid;
@@ -154,7 +153,7 @@ h3 {
   align-content: center;
   min-height: 107px;
   padding: 8px 0 16px 20px;
-  width: 53%;
+  width: calc(100% - 116px);
 }
 .hero h1 {
   font-size: 26px;

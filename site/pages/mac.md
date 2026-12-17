@@ -1,8 +1,8 @@
 ## Install on Apple silicon
 
-These checks apply to Squishy Browser on Apple silicon. Intel Macs can use the separate `sq` installer above.
+These checks apply to Executor Browse on Apple silicon. Intel Macs can use the separate `sq` installer above.
 
-Run `hdiutil verify Squishy-Browser.dmg`, then `hdiutil attach -readonly -nobrowse Squishy-Browser.dmg`. Set `APP` to the absolute path of `Squishy Browser.app` on the newly mounted volume. Require all three checks to pass.
+Run `hdiutil verify Squishy-Browser.dmg`, then `hdiutil attach -readonly -nobrowse Squishy-Browser.dmg`. Set `APP` to the absolute path of the browser’s `.app` bundle on the newly mounted volume. Require all three checks to pass.
 
 ```sh
 codesign --verify --deep --strict "$APP" &&
@@ -12,7 +12,15 @@ codesign --verify --deep --strict "$APP" &&
 
 Check `sw_vers -productVersion` meets the minimum macOS version shown by `plutil -extract LSMinimumSystemVersion raw "$APP/Contents/Info.plist"`.
 
-Copy the verified app to Applications as a complete bundle. Repeat the checks on the installed copy. Detach the volume even if a check fails. Set `SQ="/Applications/Squishy Browser.app/Contents/MacOS/Squishy Browser"`.
+Copy the verified app to Applications as a complete bundle. Set `APP` to the absolute path of the **installed** bundle and repeat the checks on that copy. Detach the volume even if a check fails. Read the executable name from the verified bundle and check that the executable exists. Stop if any step fails.
+
+```sh
+EXECUTABLE=$(plutil -extract CFBundleExecutable raw "$APP/Contents/Info.plist") &&
+  SQ="$APP/Contents/MacOS/$EXECUTABLE" &&
+  test -x "$SQ"
+```
+
+For example, older builds use `/Applications/Squishy Browser.app/Contents/MacOS/Squishy Browser`.
 
 <!-- ALPHA DESKTOP -->
 

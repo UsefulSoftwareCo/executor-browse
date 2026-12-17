@@ -195,7 +195,7 @@ async function companionRequest(path, { daemonToken, port }, { method, body, con
     if (err instanceof TypeError && !ctrl.signal.aborted &&
         !(await chrome.permissions.contains({ origins: ["http://127.0.0.1/*"] })))
       throw new SiteAccessError(
-        "Chrome is limiting site access. Open chrome://extensions and check Squishy’s access to 127.0.0.1.",
+        "Chrome is limiting site access. Open chrome://extensions and check Executor Browse’s access to 127.0.0.1.",
       );
     if (err instanceof TypeError || ctrl.signal.aborted)
       throw new CompanionUnavailable("Can’t reach sq. Run sq serve on this computer.");
@@ -418,7 +418,7 @@ function connect(s) {
         if (["unknown_vault", "vault_deleted", "vault_replaced"].includes(msg.code)) return await lostLink(s);
         if (msg.requestId) {
           rejectBundle(s, msg.requestId);
-          throw new PublicError("Squishy could not save local changes. Sync again to retry.");
+          throw new PublicError("Executor Browse could not save local changes. Sync again to retry.");
         }
         if (msg.message === "Invalid binding.") throw new PublicError("Invalid binding.");
         if (msg.message === "Could not save bookmarks.") throw new PublicError("Could not save bookmarks.");
@@ -705,7 +705,7 @@ async function enable(message) {
   const generation = revision;
   let nextPolicy = policy;
   if (message.type === "enableWithPreferences") {
-    if (config.consented) throw new PublicError("Already linked. Reopen Squishy to review your settings.");
+    if (config.consented) throw new PublicError("Already linked. Reopen Executor Browse to review your settings.");
     if (typeof message.startPaused !== "boolean") throw new PublicError("Invalid pause preference.");
     try {
       const hosts = message.excludedSites.map(exclusionHost);
@@ -981,7 +981,7 @@ const ready = (async () => {
   return { firstRun: stored.consented === undefined };
 })();
 
-// Only Squishy's own pages may change settings: the toolbar popup and the full-page setup tab.
+// Only Executor Browse's own pages may change settings: the toolbar popup and the full-page setup tab.
 function pagePath(href) {
   const url = new URL(href);
   return url.protocol + "//" + url.host + url.pathname;
@@ -1019,7 +1019,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
       if (fromPage(sender)) return popup(message);
       if (["getHydrationData", "readRestoreChunk", "continueRestore", "hydrationComplete"].includes(message.type))
         return hydrationMessage(current, message, sender);
-      throw new PublicError("Open the Squishy popup.");
+      throw new PublicError("Open the Executor Browse popup.");
     })
     .then(respond, (e) => respond({
       ok: false,

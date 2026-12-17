@@ -1,4 +1,4 @@
-# Developing Squishy
+# Developing Executor Browse
 
 Start in the repository root. Use a fresh browser profile and synthetic data for tests. The [companion guide](companion.md) explains how the installed service behaves.
 
@@ -19,7 +19,7 @@ For a release binary, run `cargo build --release --locked --bin sq`. The [local 
 - The [Rust daemon](../src/daemon.rs) stores sync data under `~/.squishy` by default. Each Identity has a separate AES-256-GCM key wrapped by the local master key. Protect the keys, profiles and backups as well as the database.
 - The [sync engine](../src/sync.rs) versions cookies and storage together per site. It tracks bookmarks and history individually. The [peer transport](../src/p2p.rs) uses iroh and limits each link to shared Identities.
 - The [local protocol](../src/protocol.rs) uses loopback. Standalone `sq` defaults to `127.0.0.1:7543`. The unauthenticated `GET /v1/health` reports protocol and authentication status. Data and control routes require authentication. Keep the control token in `local.token` private.
-- The [Chrome extension](../extension/) links one Chrome profile to an Identity after consent. Squishy Browser supervises its own `sq` process with a separate control token. The [agent browser](../src/browser.rs) keeps one Chromium profile per Identity.
+- The [Chrome extension](../extension/) links one Chrome profile to an Identity after consent. Executor Browse supervises its own `sq` process with a separate control token. The [agent browser](../src/browser.rs) keeps one Chromium profile per Identity.
 - The [MCP bridge](../src/mcp.rs) passes stdio requests to the authenticated `/mcp` endpoint. [Tool definitions](../src/tools.rs) describe the browser operations and arguments.
 
 ## Work on a client
@@ -59,12 +59,12 @@ python3 -B tests/release.py
 python3 -B tests/publish.py
 bash tests/bootstrap.sh
 python3 site/test-site.py
-node --test site/test-setup.mjs site/test-daylight.mjs site/test-browser-demo.mjs site/test-pip.mjs
+node --test site/test-setup.mjs site/test-daylight.mjs site/test-browser-demo.mjs site/test-brand.mjs
 ```
 
 ## Stage a release locally
 
-For the desktop app, follow the [Squishy Browser packaging guide](../release/browser/README.md). For standalone `sq`, the [manual release workflow](../.github/workflows/release.yml) builds four binaries. Put `sq-darwin-arm64`, `sq-darwin-x64`, `sq-linux-arm64` and `sq-linux-x64` in `dist/input/`. Use a fresh output directory.
+For the desktop app, follow the [Executor Browse packaging guide](../release/browser/README.md). For standalone `sq`, the [manual release workflow](../.github/workflows/release.yml) builds four binaries. Put `sq-darwin-arm64`, `sq-darwin-x64`, `sq-linux-arm64` and `sq-linux-x64` in `dist/input/`. Use a fresh output directory.
 
 ```sh
 version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')

@@ -66,8 +66,8 @@ test("the agent prompt sits above the preview and the three aligned choices sit 
   assert.equal(await page.locator(".platforms a").isVisible(), false);
   await page.click("#agent-start");
   const promptText = await page.evaluate(() => window.copied);
-  assert.match(promptText, /Walk me through setting up Squishy/);
-  assert.match(promptText, /Chrome.*extension.*Squishy Browser.*always-on sync server/);
+  assert.match(promptText, /Walk me through setting up Executor Browse/);
+  assert.match(promptText, /Chrome.*extension.*Executor Browse.*always-on sync server/);
   assert.match(promptText, /any combination, including all three/i);
   assert.match(promptText, /even if .*desktop, ask if I want the server/i);
   assert.equal(await page.locator("#agent-start.copied").count(), 1);
@@ -95,7 +95,7 @@ test("visitors can inspect what a paired server keeps before setup", async t => 
   assert.match(text, /administrator/i);
   assert.match(text, /sign in again/i);
   assert.match(text, /keeps its copy/i);
-  assert.equal(await body.locator("a").getAttribute("href"), "/privacy");
+  assert.equal(await body.locator("a").getAttribute("href"), "https://executor.sh/browse/privacy");
   assert.equal(await page.evaluate(() => window.copied), undefined);
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await page.keyboard.press("Enter");
@@ -136,7 +136,7 @@ test("the four Chrome steps copy platform-specific paths and keep navigation sti
     await page.selectOption(".setup-os", os);
     const next = page.locator("#setup-next");
     const start = await next.boundingBox();
-    const folder = downloads + "squishy-chrome-extension";
+    const folder = downloads + "executor-browse";
     for (const value of [folder + ".zip", "chrome://extensions", folder, "curl -fsSL https://squishy.software/sq/install | bash"]) {
       await page.click("#chrome-setup [data-copy]:visible");
       assert.equal(await page.evaluate(() => window.copied), value);
@@ -162,7 +162,7 @@ test("Windows beta warnings follow the installer in the primary and alternative 
     }
     const link = page.locator(group + ' a[data-platform="Windows"]');
     assert.equal(await link.isVisible(), true);
-    assert.equal(await link.getAttribute("href"), "/browser/releases/0.7.7/Squishy-Browser-Setup.exe");
+    assert.equal(await link.getAttribute("href"), "https://squishy.software/browser/releases/0.7.7/Squishy-Browser-Setup.exe");
     assert.equal(await link.getAttribute("aria-describedby"), "windows-beta-note");
     const note = page.locator(group + " #windows-beta-note");
     assert.equal(await note.isVisible(), true);

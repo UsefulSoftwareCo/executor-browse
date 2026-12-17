@@ -1,4 +1,4 @@
-"""Build the Squishy website, privacy policy and /browser/ release directory."""
+"""Build the Executor Browse website, privacy policy and /browser/ release directory."""
 
 import argparse
 import hashlib
@@ -93,7 +93,7 @@ def stage_release(directory, site):
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
         artifacts.append({"target": target, "url": url, "bytes": size, "sha256": digest})
         rows.append(
-            f'<li><a href="/browser/{url}">{label}</a><span>{size / 1_000_000:.1f} MB</span>'
+            f'<li><a href="https://squishy.software/browser/{url}">{label}</a><span>{size / 1_000_000:.1f} MB</span>'
             f'<details><summary>SHA-256</summary><code>{digest}</code></details></li>'
         )
     version = directory.name
@@ -169,6 +169,7 @@ def build(source, output):
             catalogs[catalog_for(directory.name)].append(release)
             sections.append(section)
         for name, releases in catalogs.items():
+            # The signed catalog name is part of the updater protocol.
             manifest = {"name": "Squishy Browser", "releases": releases}
             (site / name).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
@@ -185,7 +186,7 @@ def build(source, output):
         body = "\n".join(sections) or '<p class="empty">No builds have been published yet.</p>'
         available = []
         for target, label in [("darwin-arm64", "Mac · Apple silicon"), ("linux-x64", "Linux x86-64"),
-                              ("windows-x64", "Windows 11 x64 beta"), ("hub-linux-x64", "Squishy Hub")]:
+                              ("windows-x64", "Windows 11 x64 beta"), ("hub-linux-x64", "Sync hub")]:
             if target in targets:
                 available.append(label if target in native else label + " (alpha)")
         status = " + ".join(available) if available else "First browser build coming soon"
@@ -210,7 +211,7 @@ def build(source, output):
             title = f' title="{description}"' if caption != description else ""
             notice = ' aria-describedby="windows-beta-note"' if target == "windows-x64" else ""
             link = (
-                f'<a data-platform="{platforms[target]}" href="/browser/releases/{version}/{filename}"{title}{notice}>'
+                f'<a data-platform="{platforms[target]}" href="https://squishy.software/browser/releases/{version}/{filename}"{title}{notice}>'
                 f'<svg aria-hidden="true" viewBox="0 0 24 24"><use href="#download"/></svg>'
                 f'<span>{caption}<small>{detail}{channel}</small></span></a>'
             )

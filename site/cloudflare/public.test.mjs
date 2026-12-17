@@ -6,7 +6,7 @@ import * as Schema from "effect/Schema";
 import { isString } from "effect/Predicate";
 import test from "node:test";
 import * as Str from "effect/String";
-import { serve } from "./public.mjs";
+import { isMarketingPath, serve } from "./public.mjs";
 
 const site = "https://squishy.software";
 
@@ -126,12 +126,29 @@ function fixture() {
   return { request, reads, SITE, files };
 }
 
+await test("campaign links reach Browse while similar paths stay with marketing", () => {
+  for (const path of ["/browse", "/browse?utm_source=launch", "/browse/", "/browse/privacy?from=app"]) {
+    assert.equal(isMarketingPath(new URL(path, "https://executor.sh")), false);
+  }
+  for (const path of ["/browser", "/browse-other", "/browse.html", "/"]) {
+    assert.equal(isMarketingPath(new URL(path, "https://executor.sh")), true);
+  }
+  assert.equal(isMarketingPath(new URL(site + "/browser/")), false);
+});
+
 await test("public sites expose only their own files and redirects", () =>
   Effect.gen(function* () {
     const { request } = fixture();
 
     yield* Effect.forEach(
       [
+        ["https://executor.sh/browse", "home", "text/html"],
+        ["https://executor.sh/browse/", "home", "text/html"],
+        ["https://executor.sh/browse?utm_source=launch", "home", "text/html"],
+        ["https://executor.sh/browse/preview.png", "card", "image/png"],
+        ["https://executor.sh/browse/SKILL.md", "install", "text/markdown"],
+        ["https://executor.sh/browse/privacy", "policy", "text/html"],
+        ["https://executor.sh/browse/privacy/", "policy", "text/html"],
         [site + "/", "home", "text/html"],
         [site + "/privacy", "policy", "text/html"],
         [site + "/privacy/", "policy", "text/html"],
@@ -187,6 +204,11 @@ await test("public sites expose only their own files and redirects", () =>
 
     yield* Effect.forEach(
       [
+        "https://executor.sh/browse/identity/records.json",
+        "https://executor.sh/browse/browser/native-releases.json",
+        "https://executor.sh/browse/other",
+        "https://executor.sh/browser",
+        "https://executor.sh/",
         site + "/identity/records.json",
         site + "/index.html",
         site + "/privacy/private",
@@ -210,6 +232,11 @@ await test("public sites expose only their own files and redirects", () =>
 await test("Chrome download serves the selected generation as a ZIP", () =>
   Effect.gen(function* () {
     const { request, reads } = fixture();
+    const branded = "https://executor.sh/browse/executor-browse.zip";
+    const download = yield* request(branded, { method: "HEAD" });
+    assert.equal(download.status, 200);
+    assert.equal(download.headers.get("content-disposition"), 'attachment; filename="executor-browse.zip"');
+    assert.equal((yield* request(branded, { method: "POST" })).status, 405);
     const url = site + extension;
     const head = yield* request(url, { method: "HEAD" });
     assert.equal(head.status, 200);
@@ -221,6 +248,8 @@ await test("Chrome download serves the selected generation as a ZIP", () =>
     assert.equal(response.status, 200);
     assert.equal(response.headers.get("content-type"), "application/zip");
     assert.deepEqual(yield* Effect.promise(() => response.bytes()), bytes);
+    const zip = yield* request(branded);
+    assert.deepEqual(yield* Effect.promise(() => zip.bytes()), bytes);
     const part = yield* request(url, { headers: { range: "bytes=1-2" } });
     assert.equal(part.status, 206);
     assert.deepEqual(yield* Effect.promise(() => part.bytes()), bytes.slice(1, 3));

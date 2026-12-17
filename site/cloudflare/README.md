@@ -1,12 +1,14 @@
-# Squishy distribution on Cloudflare
+# Executor Browse distribution on Cloudflare
 
-The three proxied hostnames have Worker Routes and originless AAAA records
+The three squishy.software hostnames have Worker Routes and originless AAAA records
 pointing to the reserved discard address `100::`. Route failure is closed.
 Neither public traffic nor publishing needs the previous origin. The Worker
 serves the homepage, downloads, DIDs and publisher reads from the private
 `squishy-public-release` R2 bucket. The Git hostname forwards only discovery,
 read-only XRPC and Git fetches to a real Knot 2 container. The four HTTPS
 clone aliases share one repository DID. SSH and administration stay private.
+
+The Executor Browse homepage, privacy policy, setup guide, social image and extension ZIP are served from the same generation at `executor.sh/browse` and `executor.sh/browse/*`. Cloudflare includes the query string when matching routes, so the route ends in `browse*` to cover campaign links. The Worker passes other paths with the same prefix, such as `/browser`, unchanged to the existing marketing Worker. Older links, signed feeds and native installation URLs remain on squishy.software.
 
 A release has one random generation ID. The `active` object selects both
 website and Knot for each request. Versioned archives have permanent keys.
@@ -38,12 +40,12 @@ python3 -B -m unittest test_release.py
 python3 ../test-site.py
 ```
 
-To check Pip’s two-finger gestures in Chromium and WebKit, run these commands from the repository root.
+To check the header and navigation in Chromium and WebKit, run these commands from the repository root.
 
 ```sh
 bun install --frozen-lockfile --ignore-scripts
 bunx playwright install chromium webkit
-node --test site/test-pip.mjs
+node --test site/test-brand.mjs
 ```
 
 ## Publish a reviewed release

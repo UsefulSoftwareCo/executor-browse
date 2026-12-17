@@ -45,7 +45,7 @@ try {
     window.requests = [];
     window.chrome = {
       runtime: {
-        getManifest: () => ({ version: "0.10.2" }),
+        getManifest: () => ({ version: "0.10.4" }),
         sendMessage: async (message) => {
           window.requests.push(structuredClone(message));
           // Keep the submit button disabled across a paint, as with a slow worker reply.
@@ -181,7 +181,10 @@ try {
   assert.equal(await page.getAttribute("#agent", "aria-pressed"), "true");
   assert.equal(await page.locator("#step1 select").count(), 0);
   await step(1);
-  await page.waitForFunction(() => document.querySelector(".mochi use").getBBox().width > 30);
+  assert.equal(await page.title(), "Set up Executor Browse");
+  assert.equal(await page.innerText("h1"), "Set up Executor Browse");
+  assert.equal(await page.getAttribute("h1 .mark", "src"), "icons/mark.svg");
+  await page.waitForFunction(() => document.querySelector(".mark").naturalWidth > 30);
   await page.locator(".next a").click();
   await step(2);
   assert.deepEqual(await page.locator("#choices span").allInnerTexts(), ["Default", "Personal", "Work", "New"]);
@@ -192,7 +195,7 @@ try {
   ]);
   assert.equal(await page.innerText("#disclosure strong"), "This includes signed-in sessions.");
   assert.doesNotMatch(await page.textContent("#consent"), /signed-in sessions and private messages|What gets synced/);
-  assert.equal(await page.getAttribute("#privacy", "href"), "https://squishy.software/privacy");
+  assert.equal(await page.getAttribute("#privacy", "href"), "https://executor.sh/browse/privacy");
   assert.equal(await page.isVisible("#tokenField"), false);
   assert.equal(await page.innerText("#syncOptions summary"), "Exclude sites or start paused");
   assert.doesNotMatch(consent, /local\.token/);

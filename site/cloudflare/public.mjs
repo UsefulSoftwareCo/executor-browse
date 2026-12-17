@@ -252,6 +252,10 @@ function git(request, { pathname, search }, knot) {
   return request.method === "POST" ? forward(request, catalog + "/git-upload-pack", knot) : empty(405);
 }
 
+export function isMarketingPath(url) {
+  return url.hostname === "executor.sh" && url.pathname !== "/browse" && !Str.startsWith(url.pathname, "/browse/");
+}
+
 function route(request, bucket, generation, knot) {
   const url = new URL(request.url);
   const { hostname, pathname } = url;
@@ -262,6 +266,31 @@ function route(request, bucket, generation, knot) {
 
   if (hostname === "git.squishy.software") {
     return git(request, url, knot);
+  }
+
+  if (hostname === "executor.sh") {
+    if (request.method !== "GET" && request.method !== "HEAD") {
+      return empty(405);
+    }
+    if (pathname === "/browse" || pathname === "/browse/") {
+      return file(request, bucket, generation + "/site/index.html").then((response) => homepage(request, response));
+    }
+    if (pathname === "/browse/executor-browse.zip") {
+      return file(request, bucket, generation + "/site/chrome/squishy-chrome-extension.zip").then((response) => {
+        if (response.ok) response.headers.set("Content-Disposition", 'attachment; filename="executor-browse.zip"');
+        return response;
+      });
+    }
+    if (pathname === "/browse/SKILL.md") {
+      return file(request, bucket, generation + "/site/browser/SKILL.md");
+    }
+    if (pathname === "/browse/preview.png") {
+      return file(request, bucket, generation + "/site/browser/squishy.png");
+    }
+    if (pathname === "/browse/privacy" || pathname === "/browse/privacy/") {
+      return file(request, bucket, generation + "/site/privacy.html");
+    }
+    return empty(404);
   }
 
   if (hostname !== handle && hostname !== "browser.squishy.software") {
@@ -365,7 +394,7 @@ export function serve(request, env, generation, knot) {
       }
       response.headers.set(
         "Content-Security-Policy",
-        "default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'sha256-yd1vqzwyDg1DPhlAwbJZ0yDMiRMD4FcPXHhlztD1FGw=' 'sha256-9H2iEM6cW76KRQgGZ9ssLTj8WS3Vbfc87b9c3ocPx8Q='; frame-ancestors 'none'",
+        "default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'sha256-yd1vqzwyDg1DPhlAwbJZ0yDMiRMD4FcPXHhlztD1FGw=' 'sha256-DAoOxH6Xk0NCTg/DxpQ7oGKCeYpVmc0mkyFmbJFpMVE='; frame-ancestors 'none'",
       );
 
       return response;

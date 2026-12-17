@@ -1,8 +1,8 @@
-# Squishy Browser distribution
+# Executor Browse distribution
 
 The [Cloudflare deployment](../../site/cloudflare/README.md) serves the public site, downloads and read-only [Tangled repository](../../site/tangled/README.md).
 
-The public tree contains the [Squishy Software homepage and downloads](../../site/pages/home.html), [agent instructions](https://squishy.software/browser/SKILL.md), signed release catalogs and versioned files. It works on a static HTTPS host that serves large files. No accounts or upload service are involved.
+The public tree contains the [Executor Browse homepage and downloads](../../site/pages/home.html), [agent instructions](https://executor.sh/browse/SKILL.md), signed release catalogs and versioned files. It works on a static HTTPS host that serves large files. No accounts or upload service are involved.
 
 For Windows 11 x64, follow the [Windows build and verification guide](../../browser/chromium/windows.md) to prepare the per-user installer and portable ZIP. Windows updates use Setup. Keep unsigned test builds out of the download catalog.
 

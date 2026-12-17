@@ -1,6 +1,6 @@
-## Verify a Squishy Browser download
+## Verify an Executor Browse download
 
-These signed catalogs cover Squishy Browser. The standalone companion has its own installer and checksum manifest. Never substitute an alpha hub for a unified companion.
+The signed catalogs for Executor Browse identify the product as `Squishy Browser`. The standalone companion has its own installer and checksum manifest. Never substitute an alpha hub for a unified companion.
 
 Initial installation trusts this HTTPS guide and its public key. Use Python 3.9+ with `cryptography`. If needed, run `python3 -m venv .venv && . .venv/bin/activate && python3 -m pip install cryptography` in your private download directory.
 

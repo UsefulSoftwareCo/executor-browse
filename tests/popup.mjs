@@ -48,7 +48,7 @@ try {
         },
       },
       runtime: {
-        getManifest: () => ({ version: "0.10.2" }),
+        getManifest: () => ({ version: "0.10.4" }),
         getURL: (path) => "chrome-extension://fixture/" + path.replace(/^\//, ""),
         sendMessage: async (msg) => {
           window.messages.push(msg.type);
@@ -119,7 +119,6 @@ try {
         "setup.js",
         "shared.css",
         "icons/mark.svg",
-        "icons/mochi.svg",
         "devices.svg",
       ].includes(name)
     )
@@ -185,16 +184,19 @@ try {
   assert.equal(await page.inputValue("#newIdentity"), "In progress");
   await click("#decline");
   assert.ok(!(await page.locator("body").innerText()).includes("Cookies"));
-  const mascot = async (face = "ok") => {
-    assert.equal(await page.getAttribute("#hero", "class"), "hero " + face);
-    await page.waitForFunction(() => document.querySelector(".mochi use").getBBox().width > 30);
-    const art = await page.locator(".mochi").boundingBox();
+  const checkHero = async (state = "ok") => {
+    assert.equal(await page.getAttribute("#hero", "class"), "hero " + state);
+    await page.waitForFunction(() => document.querySelector(".mark").naturalWidth > 30);
+    assert.equal(await page.title(), "Executor Browse");
+    assert.equal(await page.innerText("#hero .word"), "Executor Browse");
+    assert.equal(await page.getAttribute("#hero .mark", "src"), "icons/mark.svg");
+    const art = await page.locator("#hero .mark").boundingBox();
     const title = await page.locator("#status").boundingBox();
-    assert.ok(art.width > 140 && art.x + 1 >= title.x + title.width, "mascot beside the headline");
-    const filter = await page.locator(".mochi").evaluate((img) => getComputedStyle(img).filter);
-    assert.equal(filter.includes("grayscale"), face === "resting");
+    assert.ok(art.width === 80 && art.height === art.width && art.x > title.x + title.width, "E beside the headline");
+    const opacity = await page.locator("#hero .mark").evaluate((img) => getComputedStyle(img).opacity);
+    assert.equal(opacity, state === "resting" ? "0.65" : "1");
   };
-  await mascot();
+  await checkHero();
   assert.equal(await page.innerText("#identity"), "Personal");
   await shot("home");
   await update(() => {
@@ -263,7 +265,7 @@ try {
     model.error = "Could not save bookmarks. The disk is full.";
   });
   await title("Sync issue");
-  await mascot("issue");
+  await checkHero("issue");
   assert.equal(await page.innerText("#statusLink"), "View error details");
   await shot("issue");
   assert.equal(await page.getAttribute("#statusLink", "aria-controls"), "advanced");
@@ -323,7 +325,7 @@ try {
   assert.equal(await page.isVisible("#statusLink"), false);
   await click("#pause");
   await title("Sync paused");
-  await mascot("resting");
+  await checkHero("resting");
   await shot("paused");
   await update(() => (model.error = "Could not read saved data. Check your local sq token before resuming."));
   await title("Sync paused");
@@ -333,7 +335,7 @@ try {
   await click("#back");
   await update(() => (model.error = ""));
   await click("#pause");
-  await mascot();
+  await checkHero();
   await update(() => {
     model.error = "Restore interrupted.";
     model.recoveryOrigin = "https://draft.test";
@@ -351,7 +353,7 @@ try {
     model.recoveryOrigin = null;
     model.pendingReloadOrigins = [];
   });
-  await mascot();
+  await checkHero();
   await click("#site");
   assert.equal(await page.getAttribute("#site", "aria-checked"), "false");
   const checkSharingNotice = async (control) => {
@@ -776,7 +778,7 @@ try {
   assert.equal(await page.isVisible("#daemonToken"), false);
   assert.equal(await page.isVisible("#tokenField"), false);
   assert.equal(await page.innerText("#syncOptions summary"), "Exclude sites or start paused");
-  assert.equal(await page.getAttribute("#setup a", "href"), "https://squishy.software/privacy");
+  assert.equal(await page.getAttribute("#setup a", "href"), "https://executor.sh/browse/privacy");
   assert.deepEqual([...new Set(await page.evaluate(() => window.messages))], ["status"]);
   await click("#checkCompanion");
   await click("#copyToken");

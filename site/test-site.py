@@ -24,6 +24,7 @@ ROOT = SITE.parent
 PAGES = SITE / "pages"
 RELEASE = ROOT / "release/browser"
 UPDATER = RELEASE / "updater"
+HOME = "https://executor.sh/browse"
 REPOSITORY = "https://github.com/UsefulSoftwareCo/squishy"
 SYNC_MESSAGE = "Sync your history, bookmarks, and logins across devices."
 
@@ -77,8 +78,9 @@ class Distribution(unittest.TestCase):
         page = (self.site / "index.html").read_text()
         self.assertIn('id="browser-label"', page)
         self.assertIn("No builds have been published", page)
-        for link in ["SKILL.md", "releases.json", "native-releases.json"]:
-            self.assertIn('href="/browser/' + link + '"', page)
+        self.assertIn(f'href="{HOME}/SKILL.md"', page)
+        for link in ["releases.json", "native-releases.json"]:
+            self.assertIn('href="https://squishy.software/browser/' + link + '"', page)
         skill = (self.site / "SKILL.md").read_text()
         self.assertIn("name: squishy-browser", skill)
         self.assertIn("https://squishy.software/browser/releases.json", skill)
@@ -92,26 +94,26 @@ class Distribution(unittest.TestCase):
         root = self.site.parent
         self.assertEqual({p.name for p in root.iterdir()}, {"index.html", "browser", "chrome", "privacy.html"})
         page = (root / "index.html").read_text()
-        self.assertIn("Squishy Software · Your browser, everywhere.", page)
+        self.assertIn("Executor Browse · Your browser, everywhere.", page)
         self.assertIn(f'<p class="lead">{SYNC_MESSAGE}</p>', page)
         self.assertIn("sq history", page)
         self.assertNotIn("sq tabs --synced", page)
         self.assertNotIn("Share your work tabs", page)
-        self.assertIn('href="https://squishy.software/browser/SKILL.md"', page)
-        self.assertLess(page.index('id="agent-start"'), page.index('id="pip-toy"'))
-        self.assertLess(page.index('id="pip-toy"'), page.index('id="downloads"'))
+        self.assertIn('href="https://executor.sh/browse/SKILL.md"', page)
+        self.assertLess(page.index('id="agent-start"'), page.index('id="browser-demo"'))
+        self.assertLess(page.index('id="browser-demo"'), page.index('id="downloads"'))
         self.assertEqual(page.count('<article class="choice"'), 3)
         for mode in ("browser", "chrome", "headless"):
             self.assertIn(f'id="{mode}" aria-labelledby="{mode}-label"', page)
         for term in ("Other platforms", "Chrome Extension", "chrome://extensions", "Set up with your agent",
                      'data-copy="agent-prompt"', "one step at a time", "Keep pairing codes and tokens out of chat",
-                     "Download extension (.zip)", 'href="/chrome/squishy-chrome-extension.zip"',
+                     "Download extension (.zip)", 'href="https://executor.sh/browse/executor-browse.zip"',
                      "Encrypted P2P", "Separate Identities", 'id="identities"', "Built for agents",
-                     "sq mcp", "Squeeze Pip"):
+                     "sq mcp", "Executor Browse"):
             self.assertIn(term, page)
         guide = (self.site / "SKILL.md").read_text()
         hero = page.split('id="chrome"')[1].split('</article>')[0]
-        self.assertIn('id="chrome-download" href="/chrome/squishy-chrome-extension.zip" download', hero)
+        self.assertIn('id="chrome-download" href="https://executor.sh/browse/executor-browse.zip" download', hero)
         self.assertIn("Open setup guide", hero)
         self.assertNotIn('class="command"', hero)
         modal = page.split('<dialog id="chrome-setup"')[1].split("</dialog>")[0]
@@ -123,11 +125,11 @@ class Distribution(unittest.TestCase):
         self.assertNotIn("⌘V", modal)
         self.assertNotIn("press <kbd", modal)
         for step, terms in zip(steps, [
-            ("Unzip in Finder", "Downloads", "squishy-chrome-extension.zip", "Download again",
-             "~/Downloads/squishy-chrome-extension.zip", "File Explorer", "Extract All…", 'data-os="Linux"'),
+            ("Unzip in Finder", "Downloads", "executor-browse.zip", "Download again",
+             "~/Downloads/executor-browse.zip", "File Explorer", "Extract All…", 'data-os="Linux"'),
             ("Open Chrome Extensions", '<code id="chrome-extensions-url">chrome://extensions</code>',
              "Developer mode"),
-            ("Load unpacked", "~/Downloads/squishy-chrome-extension", r"%USERPROFILE%\Downloads\squishy-chrome-extension"),
+            ("Load unpacked", "~/Downloads/executor-browse", r"%USERPROFILE%\Downloads\executor-browse"),
             ("Terminal", "WSL", 'id="chrome-install"', "Identity", "Enable Sync"),
         ]):
             for term in terms:
@@ -157,8 +159,8 @@ class Distribution(unittest.TestCase):
         self.assertNotRegex(page, r"(?i)\son\w+\s*=")
         browser = (self.site / "index.html").read_text()
         self.assertEqual(browser, page)
-        self.assertIn('href="/#install"', page)
-        self.assertIn('href="/#releases"', page)
+        self.assertIn('href="#install"', page)
+        self.assertIn('href="#releases"', page)
         self.assertIn('id="downloads"', page)
         self.assertIn("sq --identity work conflicts", guide)
 
@@ -170,7 +172,7 @@ class Distribution(unittest.TestCase):
             (directory / name).write_bytes(version.encode())
         self.build()
         page = (self.site.parent / "index.html").read_text()
-        self.assertIn('href="/browser/releases/0.3.0/Squishy-Browser.dmg"', page)
+        self.assertIn('href="https://squishy.software/browser/releases/0.3.0/Squishy-Browser.dmg"', page)
 
     def test_extension_download(self):
         self.build()
@@ -219,13 +221,17 @@ class Distribution(unittest.TestCase):
         home = (self.site.parent / "index.html").read_text()
         nav, = re.findall(r"<nav>(.*?)</nav>", home, re.S)
         footer, = re.findall(r"<footer>(.*?)</footer>", home, re.S)
-        self.assertEqual(Page(nav).links, ["/#install", REPOSITORY])
-        self.assertIn("/privacy", Page(footer).links)
+        self.assertEqual(Page(nav).links, ["#install", REPOSITORY])
+        self.assertEqual(Page(footer).links, ["#releases", "https://executor.sh/browse/SKILL.md", HOME + "/privacy"])
         for path in (self.site / "index.html", self.site.parent / "privacy.html"):
             html = path.read_text()
             self.assertIn((PAGES / "site.css").read_text(), html)
             for tag in ("header", "footer"):
                 block, = re.findall(f"<{tag}>.*?</{tag}>", home, re.S)
+                if path.name == "privacy.html":
+                    block = block.replace('href="#top"', f'href="{HOME}"')
+                    for fragment in ("install", "releases"):
+                        block = block.replace(f'href="#{fragment}"', f'href="{HOME}#{fragment}"')
                 self.assertIn(block, html)
         self.assertNotIn("signed APT setup", (self.site / "index.html").read_text())
 
@@ -234,29 +240,28 @@ class Distribution(unittest.TestCase):
         image = (self.site / "squishy.png").read_bytes()
         self.assertTrue(image.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"))
         self.assertEqual(struct.unpack(">II", image[16:24]), (1200, 630))
-        origin = "https://squishy.software"
-        for path, route in (("index.html", "/"), ("browser/index.html", "/"), ("privacy.html", "/privacy")):
+        for path, route in (("index.html", ""), ("browser/index.html", ""), ("privacy.html", "/privacy")):
             with self.subTest(path=path):
                 head = (self.site.parent / path).read_text().split("</head>")[0]
                 page = Page(head)
-                self.assertEqual(page.canonicals, [origin + route])
+                self.assertEqual(page.canonicals, [HOME + route])
                 meta = dict(page.meta)
                 self.assertEqual(len(page.meta), len(meta))
-                self.assertEqual(meta["og:url"], origin + route)
+                self.assertEqual(meta["og:url"], HOME + route)
                 self.assertEqual(meta["og:type"], "website")
-                self.assertEqual(meta["og:site_name"], "Squishy Software")
+                self.assertEqual(meta["og:site_name"], "Executor Browse")
                 self.assertEqual(meta["og:locale"], "en_US")
                 self.assertEqual(meta["twitter:card"], "summary_large_image")
-                expected = {"/": "Squishy Browser", "/privacy": "Squishy Privacy Policy"}
+                expected = {"": "Executor Browse · Your browser, everywhere.", "/privacy": "Executor Browse Privacy Policy"}
                 self.assertTrue(meta["og:title"].startswith(expected[route]))
                 self.assertEqual(meta["twitter:title"], meta["og:title"])
                 self.assertTrue(meta["description"])
                 self.assertIn(SYNC_MESSAGE, meta["og:image:alt"])
-                if route == "/":
+                if not route:
                     self.assertTrue(meta["description"].startswith(SYNC_MESSAGE))
                 for prefix in ("og:", "twitter:"):
                     self.assertEqual(meta[prefix + "description"], meta["description"])
-                    self.assertEqual(meta[prefix + "image"], origin + "/browser/squishy.png")
+                    self.assertEqual(meta[prefix + "image"], "https://executor.sh/browse/preview.png")
                 self.assertEqual(meta["twitter:image:alt"], meta["og:image:alt"])
                 self.assertEqual(meta["og:image:secure_url"], meta["og:image"])
                 self.assertEqual(meta["og:image:type"], "image/png")
@@ -265,7 +270,7 @@ class Distribution(unittest.TestCase):
     def test_privacy(self):
         self.build()
         for location in (self.site.parent, self.site):
-            self.assertIn('href="/privacy"', (location / "index.html").read_text())
+            self.assertIn('href="https://executor.sh/browse/privacy"', (location / "index.html").read_text())
         policy = " ".join((self.site.parent / "privacy.html").read_text().split())
         self.assertNotIn("<script", policy)
         for term in ("Useful Software Company", "mailto:rhys@executor.sh", "Enable Sync", "Decline",
@@ -292,8 +297,21 @@ class Distribution(unittest.TestCase):
             self.assertEqual(len(page.ids), len(set(page.ids)), path)
             for tag in ("html", "head", "title", "body", "main", "h1", "footer"):
                 self.assertEqual(page.tags.count(tag), 1, (path, tag))
-        for path, page in pages.items():
-            url = "https://squishy.software/" + path.relative_to(root).as_posix().removesuffix("index.html")
+        routes = {
+            "https://squishy.software/": root / "index.html",
+            "https://squishy.software/browser/": root / "browser/index.html",
+            "https://squishy.software/privacy": root / "privacy.html",
+            HOME: root / "index.html",
+            HOME + "/privacy": root / "privacy.html",
+        }
+        self.assertEqual(set(routes.values()), set(pages))
+        assets = {
+            HOME + "/executor-browse.zip": root / "chrome/squishy-chrome-extension.zip",
+            HOME + "/SKILL.md": root / "browser/SKILL.md",
+            HOME + "/preview.png": root / "browser/squishy.png",
+        }
+        for url, path in routes.items():
+            page = pages[path]
             for link in page.links:
                 dest = urlsplit(urljoin(url, link))
                 if dest.scheme in ("data", "mailto"):
@@ -302,14 +320,12 @@ class Distribution(unittest.TestCase):
                 if dest.hostname == "github.com":
                     self.assertEqual(link, REPOSITORY)
                     continue
-                if dest.hostname != "squishy.software":
-                    self.assertIn(dest.hostname, ("git.squishy.software", "developer.chrome.com"))
+                if dest.hostname in ("git.squishy.software", "developer.chrome.com"):
                     continue
-                target = root / dest.path.lstrip("/")
-                if dest.path == "/privacy":
-                    target = root / "privacy.html"
-                elif dest.path.endswith("/"):
-                    target /= "index.html"
+                target = routes.get(dest._replace(fragment="").geturl()) or assets.get(link)
+                if target is None:
+                    self.assertEqual(dest.hostname, "squishy.software", (url, link))
+                    target = root / dest.path.lstrip("/")
                 self.assertTrue(target.is_file(), (url, link))
                 if dest.fragment:
                     self.assertIn(dest.fragment, pages[target].ids, (url, link))
@@ -317,12 +333,12 @@ class Distribution(unittest.TestCase):
     def test_unified_setup_without_browser_artifacts(self):
         self.build()
         guide = (self.site / "SKILL.md").read_text()
-        for text in ["Squishy for Chrome", "Squishy Headless", "sq serve", "sq mcp", "SQ_TOKEN",
+        for text in ["Executor Browse for Chrome", "Headless Chromium", "sq serve", "sq mcp", "SQ_TOKEN",
                      "curl -fsSL https://squishy.software/sq/install | bash", "--headless", "sq doctor",
-                     "Load unpacked", "Enable Sync", "local.token", "https://squishy.software/privacy",
+                     "Load unpacked", "Enable Sync", "local.token", "https://executor.sh/browse/privacy",
                      "sq pair --share work", "sq-pair:...", "sq join TICKET", "sq peers", "iroh",
                      "sq identities create Work --id work", "sq --identity work conflicts restore ID",
-                     "https://squishy.software/chrome/squishy-chrome-extension.zip", "Native Messaging",
+                     "https://executor.sh/browse/executor-browse.zip", "Native Messaging",
                      "curl -fsSL https://squishy.software/sq/install | bash -s -- --headless --join <ticket>",
                      "sq tokens create coding --allow work", "sq tokens revoke CLIENT_ID", "sq revoke NODE_ID",
                      "browser_devices"]:
@@ -338,16 +354,20 @@ class Distribution(unittest.TestCase):
                 "identity": "work", "target": "headless", "url": "https://example.com/"}},
         ])
 
-    def test_pip_matches_the_browser(self):
+    def test_executor_mark_matches_the_browser(self):
         self.build()
         mark = (ROOT / "browser/shell/public/mark.svg").read_bytes()
-        favicon = base64.b64encode(mark).decode()
-        for root in (self.site.parent, self.site):
-            html = (root / "index.html").read_text()
-            self.assertIn(f'href="data:image/svg+xml;base64,{favicon}"', html)
-            self.assertIn(mark.decode().split(">", 1)[1].split("</svg>")[0].strip(), html)
-            self.assertEqual(html.count('id="pip"'), 1)
-            self.assertGreaterEqual(html.count('href="#pip"'), 2)
+        favicon = "data:image/svg+xml;base64," + base64.b64encode(mark).decode()
+        for path in self.site.parent.rglob("*.html"):
+            html = path.read_text()
+            self.assertIn(f'<link rel="icon" type="image/svg+xml" href="{favicon}"', html)
+            self.assertIn(f'<image id="executor-mark" width="24" height="24" href="{favicon}"', html)
+            self.assertEqual(html.count('id="executor-mark"'), 1)
+            self.assertNotRegex(html, r"(?i)\bpip\b|squeeze|stress toy|Executor Browser")
+            if path.name == "index.html":
+                self.assertGreaterEqual(html.count('href="#executor-mark"'), 6)
+                self.assertNotIn("setPointerCapture", html)
+                self.assertEqual(html.count("<canvas>"), 3)
         for name in ("tangled/nginx.conf", "cloudflare/public.mjs"):
             self.assertIn("img-src data:;", (SITE / name).read_text())
 
@@ -357,7 +377,7 @@ class Distribution(unittest.TestCase):
             cwd=SITE / "cloudflare",
             check=True,
         )
-        self.assertIn('id="pip"', (self.site / "index.html").read_text())
+        self.assertIn('id="executor-mark"', (self.site / "index.html").read_text())
 
     def test_release_build_installs_dependencies_before_vite(self):
         guide = (RELEASE / "README.md").read_text(encoding="utf-8")
@@ -384,7 +404,7 @@ class Distribution(unittest.TestCase):
             self.build()
         guide = (self.site / "SKILL.md").read_text(encoding="utf-8")
         self.assertIn("Native · macOS · Apple silicon", guide)
-        self.assertIn("Alpha · Squishy Hub", guide)
+        self.assertIn("Alpha · Sync hub · Linux x86-64", guide)
 
     def test_browser_page(self):
         self.build()
@@ -392,7 +412,7 @@ class Distribution(unittest.TestCase):
         self.assertIn("Your browser, <em>everywhere.</em>", page)
         self.assertIn('id="downloads"', page)
         self.assertIn('id="releases"', page)
-        self.assertIn("https://squishy.software/browser/SKILL.md", page)
+        self.assertIn("https://executor.sh/browse/SKILL.md", page)
         head, script = re.findall(r"<script>(.*?)</script>", page, re.S)
         self.assertIn(f"<script>{head}</script>", page.split("</head>")[0])
         self.assertEqual(head, (PAGES / "daylight.js").read_text())
@@ -512,12 +532,12 @@ exit 42
             (directory / name).write_bytes(name.encode())
         self.build()
         html = (self.site / "index.html").read_text()
-        self.assertIn('/browser/releases/0.2.0/Squishy-Browser.dmg', html)
+        self.assertIn('https://squishy.software/browser/releases/0.2.0/Squishy-Browser.dmg', html)
         self.assertIn('Download for Windows', html)
         self.assertIn('Windows 11 · x64 · Beta', html)
         self.assertIn('unknown publisher', html)
         path = 'releases/0.7.7/Squishy-Browser-Setup.exe'
-        self.assertIn('/browser/' + path, html)
+        self.assertIn('https://squishy.software/browser/' + path, html)
         digest = hashlib.sha256(b'Squishy-Browser-Setup.exe').hexdigest()
         self.assertIn(digest, html)
         release = json.loads((self.site / 'native-releases.json').read_bytes())['releases'][0]
@@ -555,7 +575,8 @@ exit 42
         self.assertEqual(linux["url"], "releases/0.9.0/squishy-browser-linux.tar.gz")
         self.assertEqual(files[0]["url"], "releases/0.10.0/Squishy-Browser.dmg")
         latest = page.split('<div class="latest">')[1].split("</div>")[0]
-        self.assertEqual(re.findall(r'<a [^>]*href="([^"]+)"', latest), ["/browser/" + files[0]["url"], "/browser/" + linux["url"]])
+        self.assertEqual(re.findall(r'<a [^>]*href="([^"]+)"', latest),
+                         ["https://squishy.software/browser/" + file["url"] for file in (files[0], linux)])
         guide = (self.site / "SKILL.md").read_text()
         self.assertIn("python3 fetch.py 0.10.0 darwin-arm64", guide)
         self.assertIn("python3 fetch.py 0.9.0 linux-x64", guide)
@@ -573,7 +594,7 @@ exit 42
             self.assertEqual(data, (self.input / Path(path).parent.name / inputs[Path(path).name]).read_bytes())
             self.assertEqual(len(data), artifact["bytes"])
             self.assertEqual(hashlib.sha256(data).hexdigest(), artifact["sha256"])
-            self.assertIn('href="/browser/' + path + '"', page)
+            self.assertIn('href="https://squishy.software/browser/' + path + '"', page)
             self.assertIn(artifact["sha256"], page)
         self.build(success=False)
         self.assertEqual((self.site / files[0]["url"]).read_bytes(), b"0.10.0")
@@ -777,7 +798,7 @@ printf '%s\\n' "$MALLEABLE_CONFIG" "$@"
         self.assertEqual(hub["bytes"], 3)
         html = (self.site / "index.html").read_text()
         self.assertIn("Mac coming soon", html)
-        self.assertIn('href="/browser/' + hub["url"] + '"', html)
+        self.assertIn('href="https://squishy.software/browser/' + hub["url"] + '"', html)
         skill = (self.site / "SKILL.md").read_text()
         self.assertIn("hub-linux-x64", skill)
         for text in ["Node.js 24", "MALLEABLE_SYNC_TOKEN", "SuccessExitStatus=130", "127.0.0.1:17520:127.0.0.1:7520",
@@ -792,7 +813,7 @@ printf '%s\\n' "$MALLEABLE_CONFIG" "$@"
             "hub PID", "http://127.0.0.1:7520/healthz", "MALLEABLE_SYNC_TOKEN", "--headless=new",
         ]]
         self.assertEqual(steps, sorted(steps))
-        self.assertNotIn("SQ_TOKEN", html + skill.split("## Choose one Squishy Browser build")[1])
+        self.assertNotIn("SQ_TOKEN", html + skill.split("## Choose one Executor Browse build")[1])
         for unsupported in ["Sparkle", "APT", "mcp token create", "service install", "sq.mjs", "SQ_ENTRY"]:
             self.assertNotIn(unsupported, html + skill)
 
@@ -860,7 +881,7 @@ if [ "$1" = wait ]; then test "$#" = 3 && exit "$WAIT_STATUS"; fi
         self.assertIn("python3 fetch.py 0.1.0 linux-x64", skill)
         self.assertIn("python3 fetch.py 0.1.0 hub-linux-x64", skill)
         self.assertNotIn("python3 fetch.py 0.1.1 hub-linux-x64", skill)
-        self.assertNotIn("browser_devices", skill.split("## Choose one Squishy Browser build")[1])
+        self.assertNotIn("browser_devices", skill.split("## Choose one Executor Browse build")[1])
 
     def test_source_is_not_an_installer(self):
         directory = self.input / "0.2.0"

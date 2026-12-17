@@ -8,7 +8,7 @@
       rel="alternate"
       type="text/markdown"
       title="Browser installation for agents"
-      href="https://squishy.software/browser/SKILL.md"
+      href="https://executor.sh/browse/SKILL.md"
     />
     <style>
       /* SITE */
@@ -582,47 +582,6 @@
         overflow: hidden;
         height: clamp(280px, 39vh, 400px);
       }
-      #pip-toy {
-        position: relative;
-        aspect-ratio: 5/4;
-        width: min(74%, clamp(248px, 36vh, 350px));
-        cursor: grab;
-        touch-action: none;
-        border-radius: 50%;
-      }
-      #pip-toy:active {
-        cursor: grabbing;
-      }
-      #pip-toy:focus,
-      #pip-toy:focus-visible {
-        outline: none;
-      }
-      #pip-toy::before {
-        content: "";
-        position: absolute;
-        inset: 77% 15% 7%;
-        background: radial-gradient(ellipse, #4659ae5e, transparent 70%);
-      }
-      #pip-toy canvas,
-      #pip-toy svg {
-        position: absolute;
-        inset: 0;
-        width: 100%;
-        height: 100%;
-        user-select: none;
-      }
-      #pip-toy canvas {
-        touch-action: none;
-        width: 138%;
-        height: 154%;
-        inset: -27% -19%;
-      }
-      #pip-toy svg {
-        width: 60%;
-        height: auto;
-        margin: auto;
-        filter: drop-shadow(0 12px 8px #33328426);
-      }
       h2 {
         display: flex;
         align-items: center;
@@ -716,16 +675,13 @@
           border-radius: 15px;
           height: 296px;
         }
-        #pip-toy {
-          max-width: 270px;
-        }
       }
       /* DAYLIGHT */
       /* DEMO */
     </style>
     <!-- DAYLIGHT -->
   </head>
-  <body>
+  <body id="top">
     <div class="daylight" aria-hidden="true"><canvas></canvas></div>
     <!-- HEADER -->
     <main>
@@ -736,18 +692,18 @@
           Set up with your agent
         </button>
         <p class="helper" id="agent-hint" role="status">Paste the prompt into your agent’s chat.</p>
-        <p id="agent-prompt" hidden>Walk me through setting up Squishy, one step at a time. Read https://squishy.software/browser/SKILL.md first. Ask what I want to do, which devices I use and where my agent runs. I can keep using Chrome with the extension, use Squishy Browser and add an always-on sync server for my agent. I may want any combination, including all three. Even if I’m on a desktop, ask if I want the server so my agent can browse while my computer sleeps. Check what’s installed and tell me which machine to use for each step. Before pairing, explain what the other device will keep and who can use it. Get my OK before installing, importing data, granting access or starting sync. Keep pairing codes and tokens out of chat. Never share secrets. Verify the setup with a safe first task.</p>
+        <p id="agent-prompt" hidden>Walk me through setting up Executor Browse, one step at a time. Read https://executor.sh/browse/SKILL.md first. Ask what I want to do, which devices I use and where my agent runs. I can keep using Chrome with the extension, use Executor Browse and add an always-on sync server for my agent. I may want any combination, including all three. Even if I’m on a desktop, ask if I want the server so my agent can browse while my computer sleeps. Check what’s installed and tell me which machine to use for each step. Before pairing, explain what the other device will keep and who can use it. Get my OK before installing, importing data, granting access or starting sync. Keep pairing codes and tokens out of chat. Never share secrets. Verify the setup with a safe first task.</p>
       </section>
       <!-- DEMO -->
       <details id="sign-in-sync">
         <summary>Where do my sign-ins go?</summary>
         <div class="glass">
-          <p><strong>Your devices.</strong> Paired devices sync cookies and site storage with end-to-end encryption. Squishy keeps no central copy.</p>
+          <p><strong>Your devices.</strong> Paired devices sync cookies and site storage with end-to-end encryption. Executor Browse keeps no central copy.</p>
           <p><strong>Your server.</strong> An authorized agent or server administrator may be able to act as you. Some sites ask you to sign in again.</p>
-          <p><strong>After disconnecting.</strong> Each device keeps its copy. <a href="/privacy">How to remove access</a></p>
+          <p><strong>After disconnecting.</strong> Each device keeps its copy. <a href="{{privacy}}">How to remove access</a></p>
         </div>
       </details>
-      <section id="install" aria-label="Set up Squishy">
+      <section id="install" aria-label="Set up Executor Browse">
         <div class="choices" id="downloads">
           <article class="choice" id="chrome" aria-labelledby="chrome-label">
             <h2 id="chrome-label">
@@ -770,7 +726,7 @@
             </h2>
             <p>Sync the Chrome profile you already use.</p>
             <div class="controls">
-              <a id="chrome-download" href="/chrome/squishy-chrome-extension.zip" download>
+              <a id="chrome-download" href="https://executor.sh/browse/executor-browse.zip" download>
                 <svg aria-hidden="true" viewBox="0 0 24 24"><use href="#download"/></svg>
                 Download extension (.zip)
               </a>
@@ -779,8 +735,8 @@
           </article>
           <article class="choice" id="browser" aria-labelledby="browser-label">
             <h2 id="browser-label">
-              <svg aria-hidden="true" viewBox="0 0 48 48"><use href="#pip"/></svg>
-              Squishy Browser
+              <svg aria-hidden="true" viewBox="0 0 24 24"><use href="#executor-mark"/></svg>
+              Executor Browse
             </h2>
             <p>Keep work and personal tabs in separate spaces.</p>
             <div class="controls">
@@ -861,16 +817,16 @@
       </section>
       <details id="releases">
         <summary>Versions and checksums</summary>
-        <p><!-- AVAILABILITY -->. See the <a href="/browser/SKILL.md">install guide</a> for verification<!-- APT -->.
+        <p><!-- AVAILABILITY -->. See the <a href="https://executor.sh/browse/SKILL.md">install guide</a> for verification<!-- APT -->.
           Linux archives require Chromium sandbox support and manual updates. Google Safe Browsing is off.</p>
         <!-- RELEASES -->
-        <a href="/browser/native-releases.json">Native releases</a> · <a href="/browser/releases.json">Alpha releases</a>
+        <a href="https://squishy.software/browser/native-releases.json">Native releases</a> · <a href="https://squishy.software/browser/releases.json">Alpha releases</a>
       </details>
     </main>
     <!-- FOOTER -->
     <dialog id="chrome-setup" aria-labelledby="setup-title">
       <div class="setup-heading">
-        <svg aria-hidden="true" viewBox="0 0 48 48"><use href="#pip" /></svg>
+        <svg aria-hidden="true" viewBox="0 0 24 24"><use href="#executor-mark" /></svg>
         <h2 id="setup-title">Chrome setup</h2>
         <select class="setup-os" aria-label="Operating system">
           <option>macOS</option>
@@ -893,9 +849,9 @@
               <div><i class="dots"></i>Downloads <kbd data-os="macOS">⌥⌘L</kbd><kbd data-os="Windows">Win + E</kbd></div>
               <div>
                 <svg viewBox="0 0 24 24"><path d="M5 2h10l4 4v16H5zM10 2v3h3v3h-3v3h3v3h-3v3h3"/></svg>
-                squishy-chrome-extension.zip
+                executor-browse.zip
               </div>
-              <div>↳ <svg viewBox="0 0 24 24"><path id="setup-folder" fill="#58bdff" stroke="#39a8ec" d="M2 5h8l2 2h10v13H2zM2 9h20"/></svg>squishy-chrome-extension</div>
+              <div>↳ <svg viewBox="0 0 24 24"><path id="setup-folder" fill="#58bdff" stroke="#39a8ec" d="M2 5h8l2 2h10v13H2zM2 9h20"/></svg>executor-browse</div>
             </div>
           </div>
           <h3 tabindex="-1" data-os="macOS">Unzip in Finder</h3>
@@ -903,13 +859,13 @@
           <p data-os="macOS">Double-click the ZIP in Downloads to extract the folder.</p>
           <p data-os="Linux">Extract the ZIP in Downloads.</p>
           <p data-os="Windows">In File Explorer, right-click the ZIP and choose <strong>Extract All…</strong>.</p>
-          <div class="command" data-os="macOS"><code id="archive-macOS">~/Downloads/squishy-chrome-extension.zip</code></div>
-          <div class="command" data-os="Linux"><code id="archive-Linux">~/Downloads/squishy-chrome-extension.zip</code></div>
-          <div class="command" data-os="Windows"><code id="archive-Windows">%USERPROFILE%\Downloads\squishy-chrome-extension.zip</code></div>
-          <p><a href="/chrome/squishy-chrome-extension.zip" download>Download again</a></p>
+          <div class="command" data-os="macOS"><code id="archive-macOS">~/Downloads/executor-browse.zip</code></div>
+          <div class="command" data-os="Linux"><code id="archive-Linux">~/Downloads/executor-browse.zip</code></div>
+          <div class="command" data-os="Windows"><code id="archive-Windows">%USERPROFILE%\Downloads\executor-browse.zip</code></div>
+          <p><a href="https://executor.sh/browse/executor-browse.zip" download>Download again</a></p>
           <details>
             <summary>Updating an unpacked copy?</summary>
-            <p>Check Squishy’s ID in <strong>chrome://extensions</strong> with Developer mode on. If it’s <code>fpgplhakaeodbmdpikmmnfakohejdmlj</code>, replace the files in the same folder and click <strong>Reload</strong> on Squishy’s card. Restarting Chrome alone can leave the old version running.</p>
+            <p>Check the extension ID in <strong>chrome://extensions</strong> with Developer mode on. If it’s <code>fpgplhakaeodbmdpikmmnfakohejdmlj</code>, replace the files in the same folder and click <strong>Reload</strong> on the extension’s card. Restarting Chrome alone can leave the old version running.</p>
             <p>For a different ID, note your Identity, excluded sites and pause setting. Keep the old folder, switch off that copy and load the new ZIP from a separate folder. Re-enter your exclusions and pause setting <strong>before enabling sync</strong>. Chrome keeps each copy’s settings separate.</p>
           </details>
         </section>
@@ -929,25 +885,25 @@
             <div class="mini">
               <div><b>Load unpacked</b></div>
               <div>Downloads</div>
-              <div class="selected"><svg viewBox="0 0 24 24"><use href="#setup-folder" /></svg>squishy-chrome-extension</div>
+              <div class="selected"><svg viewBox="0 0 24 24"><use href="#setup-folder" /></svg>executor-browse</div>
             </div>
           </div>
           <h3 tabindex="-1">Load unpacked</h3>
           <p>Click <strong>Load unpacked</strong> and choose the extracted folder.</p>
-          <div class="command" data-os="macOS"><code id="folder-macOS">~/Downloads/squishy-chrome-extension</code></div>
-          <div class="command" data-os="Linux"><code id="folder-Linux">~/Downloads/squishy-chrome-extension</code></div>
-          <div class="command" data-os="Windows"><code id="folder-Windows">%USERPROFILE%\Downloads\squishy-chrome-extension</code></div>
+          <div class="command" data-os="macOS"><code id="folder-macOS">~/Downloads/executor-browse</code></div>
+          <div class="command" data-os="Linux"><code id="folder-Linux">~/Downloads/executor-browse</code></div>
+          <div class="command" data-os="Windows"><code id="folder-Windows">%USERPROFILE%\Downloads\executor-browse</code></div>
         </section>
         <section hidden>
           <div class="diagram" aria-hidden="true">
             <div class="mini">
               <div>
                 <i class="dots"></i><span class="mini-url"></span>
-                <svg viewBox="0 0 48 48"><use href="#pip" /></svg>
+                <svg viewBox="0 0 24 24"><use href="#executor-mark" /></svg>
                 <svg viewBox="0 0 24 24"><path d="M3 6h6V4a2.5 2.5 0 0 1 5 0v2h5v5h1a2.5 2.5 0 0 1 0 5h-1v5h-6a3 3 0 1 0-6 0H3v-6a3 3 0 1 0 0-6Z"/></svg>
               </div>
               <div>
-                Squishy
+                Executor Browse
                 <svg viewBox="0 0 24 24"><path d="M7 3h10l-1 9 3 4H5l3-4zM12 16v6"/></svg>
                 <b>Enable Sync</b>
               </div>
@@ -957,7 +913,7 @@
           <p data-os="macOS Linux">Run this command in <strong>Terminal</strong> to install <strong>sq</strong>.</p>
           <p data-os="Windows"><strong>sq</strong> runs on macOS, Linux and <strong>WSL</strong>. Run this in WSL on this PC. You can then pair with a Mac or Linux machine.</p>
           <div class="command"><code id="chrome-install">curl -fsSL https://squishy.software/sq/install | bash</code></div>
-          <p>In Squishy, choose an <strong>Identity</strong>. Review <strong>Exclude sites or start paused</strong> before you select <strong>Enable Sync</strong>.</p>
+          <p>In Executor Browse, choose an <strong>Identity</strong>. Review <strong>Exclude sites or start paused</strong> before you select <strong>Enable Sync</strong>.</p>
         </section>
       </div>
       <div class="setup-actions">
