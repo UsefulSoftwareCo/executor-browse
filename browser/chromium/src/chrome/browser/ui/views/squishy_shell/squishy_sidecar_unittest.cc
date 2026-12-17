@@ -517,6 +517,30 @@ TEST(SquishySidecar, PublicRepliesOnlyCarryProtocolFields) {
   EXPECT_EQ(3, conflict.FindInt("winnerEpoch"));
 }
 
+TEST(SquishySidecar, PendingScopesArePublicOnlyAsCompleteLists) {
+  const auto result = PublicReply("agentAccess.listClients", Json(R"({
+    "pending": [
+      {"requestId":"one", "clientName":"Editor", "requestedAt":1, "expiresAt":2,
+       "redirectUri":"http://localhost/cb", "vaultIds":["work","home-2"],
+       "pollSecret":"private", "token":"private", "scope":"full"},
+      {"requestId":"all", "vaultIds":["*"]},
+      {"requestId":"old"},
+      {"requestId":"bad", "vaultIds":["work", {"key":"private"}]},
+      {"requestId":"invalid", "vaultIds":["work", "bad id"]},
+      {"requestId":"empty", "vaultIds":[]},
+      {"requestId":"wrong", "vaultIds":"work"}
+    ]})"));
+  ASSERT_TRUE(result.has_value());
+  EXPECT_EQ(Json(R"({"clients":[], "pending":[
+      {"requestId":"one", "clientName":"Editor", "requestedAt":1, "expiresAt":2,
+       "redirectUri":"http://localhost/cb", "vaultIds":["work","home-2"]},
+      {"requestId":"all", "vaultIds":["*"]},
+      {"requestId":"old"}, {"requestId":"bad"}, {"requestId":"invalid"},
+      {"requestId":"empty"}, {"requestId":"wrong"}
+    ]})"),
+            *result);
+}
+
 TEST(SquishySidecar, CreateReturnsOnlyPublicFieldsOfNestedVault) {
   EXPECT_EQ(Json(R"({
     "vaultId":"work","instanceId":"chosen","name":"Work","color":"#4f46e5",

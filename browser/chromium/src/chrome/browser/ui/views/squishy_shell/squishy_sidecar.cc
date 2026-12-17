@@ -216,6 +216,33 @@ base::ListValue CopyList(const base::DictValue& from,
   return list;
 }
 
+base::ListValue CopyPendingRequests(const base::DictValue& response) {
+  base::ListValue pending;
+  const auto* requests = response.FindList("pending");
+  if (!requests) {
+    return pending;
+  }
+  for (const auto& request : *requests) {
+    const auto* entry = request.GetIfDict();
+    if (!entry) {
+      continue;
+    }
+    base::DictValue item;
+    CopyFields(*entry, item, {"requestId", "clientName", "redirectUri"},
+               {"requestedAt", "expiresAt"});
+    // Filtering individual IDs could make the grant appear narrower.
+    const auto* ids = entry->FindList("vaultIds");
+    if (ids && !ids->empty() && std::ranges::all_of(*ids, [](const auto& id) {
+          return id.is_string() &&
+                 (id.GetString() == "*" || IsIdentifier(id.GetString(), 64));
+        })) {
+      item.Set("vaultIds", ids->Clone());
+    }
+    pending.Append(std::move(item));
+  }
+  return pending;
+}
+
 base::ListValue CopyStrings(const base::DictValue& from, const char* key) {
   base::ListValue list;
   if (const base::ListValue* entries = from.FindList(key)) {
@@ -600,9 +627,7 @@ base::expected<base::DictValue, std::string> PublicReply(
     result.Set("clients",
                CopyList(response, "clients", {"id", "name", "kind", "scope"},
                         {"createdAt", "lastUsedAt", "revokedAt", "expiresAt"}));
-    result.Set("pending", CopyList(response, "pending",
-                                   {"requestId", "clientName", "redirectUri"},
-                                   {"requestedAt", "expiresAt"}));
+    result.Set("pending", CopyPendingRequests(response));
     return result;
   }
   if (method == "agentAccess.createHeadlessToken") {

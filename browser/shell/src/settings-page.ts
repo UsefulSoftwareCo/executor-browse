@@ -325,7 +325,7 @@ const modes = { bundled: "Stock Signed UI", override: "Custom Local Build", dev:
 type H = Html.H<typeof Msg.Type>;
 
 const warning =
-  "Only approve a request you started. This lets the client read and control tabs and use signed-in accounts.";
+  "Only approve a request you started. Check the client and request ID. The client can read and control tabs and use signed-in accounts. Once connected, access lasts until you revoke it in Settings → Access & tokens → Manage.";
 
 function shortId(id: string) {
   return id.length > 14 ? Str.slice(id, 0, 8) + "…" + Str.slice(id, -4) : id;
@@ -518,17 +518,50 @@ function pendingRequest(access: AsyncResult.AsyncResult<Shell.AgentAccess, strin
 
 function requestRow(
   h: H,
-  { requestId, clientName, redirectUri }: Shell.AgentAccess["pending"][number],
+  { requestId, clientName, redirectUri, vaultIds }: Shell.AgentAccess["pending"][number],
+  vaults: readonly Shell.Vault[],
   busy: boolean,
   review: boolean,
 ) {
+  function scope() {
+    if (vaultIds?.length === 1 && vaultIds[0] === "*") {
+      return h.small(
+        h.b("All current and future Identities"),
+        ". Admin access lets this client create and delete Identities and change the default. For less access, deny and ask for a limited request.",
+      );
+    }
+
+    if (
+      vaultIds === undefined ||
+      vaultIds.length === 0 ||
+      !Array.every(vaultIds, (id) => /^[a-z0-9][a-z0-9_-]{0,63}$/.test(id))
+    ) {
+      return h.small(
+        h.b("Identity scope unknown"),
+        ". Full browser access is possible. Deny and ask for a new request with a specific Identity.",
+      );
+    }
+
+    return [
+      h.small(h.b(vaultIds.length === 1 ? "Only this Identity" : "Only these Identities")),
+      ...Array.map(vaultIds, (id) => {
+        const vault = vaults.find((item) => item.vaultId === id);
+
+        return vault === undefined
+          ? h.small("Identity ID · ", h.code(id))
+          : h.small(h.bdi(vault.name), " (", h.code(id), ")");
+      }),
+    ];
+  }
+
   return h.div
     .key(requestId)
     .class("settings-row", "request")
     .children(
       h.div.children(
         h.b.children(h.bdi(clientName)),
-        h.small("Full browser access · Request ", h.code(Str.slice(requestId, 0, 6))),
+        scope(),
+        h.small("Request ", h.code(Str.slice(requestId, 0, 6))),
         redirectUri !== undefined && h.small.class("callback").children(redirectUri),
       ),
       !review
@@ -554,6 +587,7 @@ function reviewPrompt(
   h: H,
   review: string,
   access: AsyncResult.AsyncResult<Shell.AgentAccess, string>,
+  vaults: readonly Shell.Vault[],
   m: { readonly busy: boolean; readonly error: string },
   external: boolean,
 ) {
@@ -588,7 +622,7 @@ function reviewPrompt(
                       ? "Checking request…"
                       : "This request is no longer available. Check Agent Access in Squishy Settings.",
                   )
-                : [h.p(warning), requestRow(h, request, m.busy, true)],
+                : [h.p(warning), requestRow(h, request, vaults, m.busy, true)],
               m.error !== "" && h.p.attr("role", "alert").children(m.error),
             ),
         ),
@@ -1412,10 +1446,7 @@ const Settings = Html.component({
       query: Shell.GetUiSource,
       args: ({ props }) => (props.reviewRequestId === undefined ? {} : undefined),
     },
-    vaults: {
-      query: Shell.ListVaults,
-      args: ({ props }) => (props.reviewRequestId === undefined ? {} : undefined),
-    },
+    vaults: { query: Shell.ListVaults, args: () => ({}) },
     spaces: {
       query: Shell.ListSpaces,
       args: ({ props }) =>
@@ -1770,14 +1801,14 @@ const Settings = Html.component({
     } = h.queries;
 
     const review = h.props.reviewRequestId;
+    const status = AsyncResult.isSuccess(host) ? host.value : undefined;
+    const vaults = AsyncResult.isSuccess(vaultsQuery) ? vaultsQuery.value.vaults : (status?.vaults ?? []);
 
     if (review !== undefined) {
-      return reviewPrompt(h, review, access, m, true);
+      return reviewPrompt(h, review, access, vaults, m, true);
     }
 
-    const status = AsyncResult.isSuccess(host) ? host.value : undefined;
     const clients = AsyncResult.isSuccess(access) ? access.value : undefined;
-    const vaults = AsyncResult.isSuccess(vaultsQuery) ? vaultsQuery.value.vaults : (status?.vaults ?? []);
     const vaultsAvailable = AsyncResult.isSuccess(vaultsQuery) || status?.vaults !== undefined;
     const bindings = AsyncResult.isSuccess(vaultsQuery) ? vaultsQuery.value.bindings : undefined;
 
@@ -1893,7 +1924,7 @@ const Settings = Html.component({
               h.section.key("pending").children(
                 h.h3(icon(h, "lock"), "Agent Access"),
                 h.p(warning),
-                Array.map(clients.pending, (request) => requestRow(h, request, m.busy, false)),
+                Array.map(clients.pending, (request) => requestRow(h, request, vaults, m.busy, false)),
               ),
             h.props.syncFirst === true ? [sync, identityList, connect] : [connect, sync, identityList],
             h.props.canImport === true &&
@@ -1920,7 +1951,7 @@ const Settings = Html.component({
       .children(
         page,
         h.div.class("shell-notices").children(notices(h)),
-        m.reviewId !== null && reviewPrompt(h, m.reviewId, access, m, false),
+        m.reviewId !== null && reviewPrompt(h, m.reviewId, access, vaults, m, false),
       );
   },
 });
