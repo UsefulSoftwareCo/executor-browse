@@ -7,7 +7,7 @@ description: Install or verify Squishy Browser, Squishy for Chrome or Squishy He
 
 Choose the requested setup. Default to a local Squishy Browser desktop. Confirm the machine and owner before installing. Ask separately before importing data, configuring an agent, sharing an Identity, changing a service or restoring data. Keep tokens, tickets, browsing data and private URLs out of chat and logs.
 
-- **Squishy Browser** runs on Apple silicon and Linux x86-64. Use the signed browser downloads below. Unified packages already include and supervise `sq`. Skip the companion installer. Google Safe Browsing is off.
+- **Squishy Browser** — Choose a compatible build from the verified download catalog below. Unified packages already include and supervise `sq`. Skip the companion installer. Google Safe Browsing is off.
 - **Squishy for Chrome** keeps Chrome, Arc, Helium or Brave. Sync uses the local `sq` companion and matching Chrome extension on the same computer.
 - **Squishy Headless** runs Chromium on the machine where your agent works. Start with a separate browser profile. Pair only if needed.
 
@@ -87,7 +87,9 @@ Use the same Identity and target with the returned `tabId` for `browser_snapshot
 
 ## Choose one Squishy Browser build
 
-Check the OS and CPU. Use `darwin-arm64` for Apple silicon and `linux-x64` for Linux x86-64. There is no native Windows release. Stop if the requested platform, version or feature is unavailable.
+Check the OS and CPU. Use `darwin-arm64` for Apple silicon and `linux-x64` for Linux x86-64. Stop if the requested platform, version or feature is unavailable.
+
+<!-- WINDOWS -->
 
 Prefer [native releases](https://squishy.software/browser/native-releases.json) from 0.2.0 onward. Check the bundled executable’s capabilities before using unified features. [Alpha releases](https://squishy.software/browser/releases.json) use a different setup. An earlier alpha Linux server needs the matching browser and hub.
 

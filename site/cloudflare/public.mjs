@@ -365,7 +365,7 @@ export function serve(request, env, generation, knot) {
       }
       response.headers.set(
         "Content-Security-Policy",
-        "default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'sha256-yd1vqzwyDg1DPhlAwbJZ0yDMiRMD4FcPXHhlztD1FGw=' 'sha256-rDK3CuFkm/ex5lVUS5bxuO7KODneyT1ewySEtBCs43I='; frame-ancestors 'none'",
+        "default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'sha256-yd1vqzwyDg1DPhlAwbJZ0yDMiRMD4FcPXHhlztD1FGw=' 'sha256-EWMv2tGJ7Wr7VtHEYoti/0oF0dxRQk8B6rexVdXTDrg='; frame-ancestors 'none'",
       );
 
       return response;

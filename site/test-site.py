@@ -490,6 +490,36 @@ exit 42
         for name in files:
             self.assertEqual((live / name).read_text(), "previous " + name)
 
+    def test_windows_beta_is_a_verified_platform_specific_download(self):
+        for version, name in [("0.2.0", "Malleable.dmg"), ("0.7.7", "Squishy-Browser-Setup.exe")]:
+            directory = self.input / version
+            directory.mkdir()
+            (directory / name).write_bytes(name.encode())
+        self.build()
+        html = (self.site / "index.html").read_text()
+        self.assertIn('/browser/releases/0.2.0/Squishy-Browser.dmg', html)
+        self.assertIn('Download for Windows', html)
+        self.assertIn('Windows 11 · x64 · Beta', html)
+        self.assertIn('unknown publisher', html)
+        path = 'releases/0.7.7/Squishy-Browser-Setup.exe'
+        self.assertIn('/browser/' + path, html)
+        digest = hashlib.sha256(b'Squishy-Browser-Setup.exe').hexdigest()
+        self.assertIn(digest, html)
+        release = json.loads((self.site / 'native-releases.json').read_bytes())['releases'][0]
+        self.assertEqual(release['artifacts'], [dict(target='windows-x64', url=path,
+                          bytes=len(b'Squishy-Browser-Setup.exe'), sha256=digest)])
+        guide = (self.site / 'SKILL.md').read_text()
+        self.assertIn("0.7.7 windows-x64", guide)
+        self.assertIn("0.2.0 darwin-arm64", guide)
+        self.assertNotIn("no native Windows release", guide)
+        self.assertIn("unsigned", guide)
+
+    def test_windows_setup_is_never_an_alpha_artifact(self):
+        folder = self.input / "0.1.2"
+        folder.mkdir()
+        (folder / "Squishy-Browser-Setup.exe").write_bytes(b'fixture')
+        self.build(success=False)
+
     def test_newest_compatible_release(self):
         for version in ["0.9.0", "0.10.0"]:
             directory = self.input / version

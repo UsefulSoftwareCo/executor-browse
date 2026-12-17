@@ -17,6 +17,7 @@ TARGETS = {
     "Malleable.dmg": ("darwin-arm64", "macOS · Apple silicon", "Squishy-Browser.dmg"),
     "malleable-browser-linux.tar.gz": ("linux-x64", "Linux · x86-64", "squishy-browser-linux.tar.gz"),
     "squishy-hub-linux-x64.tar.gz": ("hub-linux-x64", "Squishy Hub · Linux x86-64", "squishy-hub-linux-x64.tar.gz"),
+    "Squishy-Browser-Setup.exe": ("windows-x64", "Windows 11 · x64 · Beta (unsigned)", "Squishy-Browser-Setup.exe"),
     "source.tar.gz": ("source", "Source code", "source.tar.gz"),
 }
 
@@ -48,6 +49,8 @@ def check_downloads(name, payload, origin=None):
             target = item["target"]
             if target not in downloads or target in targets or (name == NATIVE and target == "hub-linux-x64"):
                 raise ValueError(f"Invalid target {target} for {version}")
+            if name == ALPHA and target == "windows-x64":
+                raise ValueError("Windows Setup requires the native catalog")
             targets.add(target)
             rel = f"releases/{version}/{downloads[target]}"
             if (item["url"] != rel or type(item["bytes"]) is not int or item["bytes"] <= 0

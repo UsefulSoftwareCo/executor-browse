@@ -8,7 +8,7 @@
     const platforms = document.querySelector(".platforms");
     platforms.hidden = false;
     for (const link of builds) {
-      if (link.dataset.platform !== os) platforms.querySelector("div").append(link);
+      if (link.dataset.platform !== os) platforms.querySelector("div").append(link.closest(".windows-beta") || link);
     }
   }
   for (const menu of document.querySelectorAll(".choice details")) {

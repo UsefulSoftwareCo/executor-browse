@@ -7,13 +7,18 @@ import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { webkit } from "playwright";
 
-async function setup(t, platform, width = 1280) {
+async function setup(t, platform, width = 1280, windowsBeta = false) {
   const root = mkdtempSync(join(tmpdir(), "squishy-setup-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const release = join(root, "builds", "0.1.1");
   mkdirSync(release, { recursive: true });
   for (const name of ["Malleable.dmg", "malleable-browser-linux.tar.gz"]) {
     writeFileSync(join(release, name), "fixture");
+  }
+  if (windowsBeta) {
+    const beta = join(root, "builds", "0.7.7");
+    mkdirSync(beta);
+    writeFileSync(join(beta, "Squishy-Browser-Setup.exe"), "fixture");
   }
   execFileSync("python3", [join(import.meta.dirname, "build-site.py"), join(root, "builds"), join(root, "out")]);
   const browser = await webkit.launch();
@@ -118,4 +123,23 @@ test("the four Chrome steps copy platform-specific paths and keep navigation sti
   assert.ok(await page.locator("dialog").evaluate(node => node.scrollWidth <= node.clientWidth));
   await page.keyboard.press("Escape");
   assert.equal(await page.locator("dialog").isVisible(), false);
+});
+
+test("Windows beta warnings follow the installer in the primary and alternative downloads", async t => {
+  for (const [platform, width] of [["Win32", 1280], ["MacIntel", 1280], ["iPhone", 320]]) {
+    const page = await setup(t, platform, width, true);
+    const group = platform === "MacIntel" ? ".platforms" : ".latest";
+    if (platform === "MacIntel") {
+      assert.equal(await page.locator("#windows-beta-note").isVisible(), false);
+      await page.click(".platforms summary");
+    }
+    const link = page.locator(group + ' a[data-platform="Windows"]');
+    assert.equal(await link.isVisible(), true);
+    assert.equal(await link.getAttribute("href"), "/browser/releases/0.7.7/Squishy-Browser-Setup.exe");
+    assert.equal(await link.getAttribute("aria-describedby"), "windows-beta-note");
+    const note = page.locator(group + " #windows-beta-note");
+    assert.equal(await note.isVisible(), true);
+    assert.match(await note.textContent(), /Windows 11 · x64 · Beta.*unsigned/);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  }
 });
