@@ -33,6 +33,10 @@ Review access with `sq tokens`. Use `sq tokens revoke CLIENT_ID` to remove a gra
 
 The installer can also configure Codex, Claude Code, Cursor and OpenCode. The [quick start](../README.md) uses `--agent none` so you can set up scoped access yourself. Installer options include `--no-modify-path` to leave shell profiles alone and `--no-start` to install without starting the service.
 
+## Find a page in your history
+
+Run `sq --identity work history --q example.com` to search the titles and URLs in your synced Work history. A page can still appear here after you close its tab. Keep the results private.
+
 ## Find a tab
 
 | Command | What it shows |

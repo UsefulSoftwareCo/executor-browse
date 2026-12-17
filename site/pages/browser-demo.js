@@ -9,6 +9,7 @@
     key === "home" ? '<svg viewBox="0 0 48 48"><use href="#pip"/></svg>' : icon(key + "-mark");
   const defaults = ["amazon", "reddit", "youtube"];
   const tabs = [...defaults];
+  let visits = [...defaults];
   const choices = defaults
     .map((k) => '<button data-open="' + k + '">' + mark(k) + sites[k] + "</button>")
     .join("");
@@ -161,7 +162,7 @@
           "</button></div>",
       )
       .join("");
-    $(".linux-tabs").innerHTML = tabs
+    $(".linux-history").innerHTML = visits
       .map(
         (k) =>
           '<button class="' +
@@ -205,12 +206,13 @@
     }
     log("3 devices in sync");
   }
-  function open(key, record = true) {
+  function open(key, navigation = "visit") {
     if (!Object.hasOwn(sites, key)) return;
     hide();
     if (active === "youtube" && key !== active) leaveFilm();
     if (!tabs.includes(key)) tabs.push(key);
-    if (record && key !== active) trail.splice(++index, Infinity, key);
+    if (navigation !== "close" && key !== "home") visits = [key, ...visits.filter((site) => site !== key)];
+    if (navigation !== "traverse" && key !== active) trail.splice(++index, Infinity, key);
     active = key;
     render();
     if (location.protocol === "https:" && (active !== "amazon" || Object.hasOwn(sites, location.hash.slice(1))))
@@ -219,7 +221,7 @@
   function close(key) {
     const i = tabs.indexOf(key);
     tabs.splice(i, 1);
-    open(active === key ? tabs[Math.min(i, tabs.length - 1)] || "home" : active);
+    open(active === key ? tabs[Math.min(i, tabs.length - 1)] || "home" : active, "close");
     $(".current [role=tab]").focus({ preventScroll: true });
   }
   function cartPanel() {
@@ -240,8 +242,8 @@
       open(key);
       if (isTab) $(".current [role=tab]").focus({ preventScroll: true });
     } else if (remove) close(remove);
-    else if (b.matches(".back")) open(trail[--index], false);
-    else if (b.matches(".forward")) open(trail[++index], false);
+    else if (b.matches(".back")) open(trail[--index], "traverse");
+    else if (b.matches(".forward")) open(trail[++index], "traverse");
     else if (b.matches(".plus")) open("home");
     else if (b.matches(".reload")) {
       if (active === "youtube") {
@@ -252,11 +254,7 @@
       log("Tab refreshed");
     } else if (b.matches(".dismiss")) hide();
     else if (b.matches(".address,.phone-tabs")) show("Open a demo tab", choices);
-    else if (b.matches(".synced"))
-      show(
-        "3 devices in sync",
-        ["Laptop", "Phone", "Linux box"].map((x) => "<p>" + x + " · " + domain(active) + "</p>").join(""),
-      );
+    else if (b.matches(".synced")) show("Synced history", "<p>Laptop</p><p>Phone</p><p>Linux box</p>");
     else if (tone !== undefined) {
       color = Number(tone);
       shop();

@@ -298,12 +298,12 @@
   gap: 0.6cqw;
   white-space: nowrap;
 }
-.linux-tabs {
+.linux-history {
   display: grid;
   gap: 0.17cqw;
   margin: 0.65cqw 0;
 }
-.linux-tabs button {
+.linux-history button {
   font: inherit;
   display: flex;
   align-items: center;
@@ -313,22 +313,22 @@
   padding: 0.18cqw 0.47cqw 0.18cqw 0.05cqw;
   border-radius: 0.4cqw;
 }
-.linux-tabs button:before {
+.linux-history button:before {
   content: "";
   width: 0.7cqw;
 }
-.linux-tabs button.current {
+.linux-history button.current {
   background: #504374;
   color: #fff;
 }
-.linux-tabs button.current:before {
+.linux-history button.current:before {
   content: "›";
   color: #d5c4ff;
 }
-.linux-tabs button:hover {
+.linux-history button:hover {
   background: #5e5785;
 }
-.linux-tabs svg {
+.linux-history svg {
   width: 1.44cqw;
   height: 1.44cqw;
   stroke: none;
@@ -336,7 +336,7 @@
   border-radius: 0.34cqw;
   padding: 0.08cqw;
 }
-.linux-tabs button.current svg {
+.linux-history button.current svg {
   background: white;
 }
 .tabstrip,
@@ -1140,7 +1140,7 @@
     font-size: 1.55cqw;
     padding: 1.6cqw;
   }
-  #devices .linux-tabs svg {
+  #devices .linux-history svg {
     width: 2.1cqw;
     height: 2.1cqw;
   }
@@ -1315,23 +1315,13 @@
 #devices .server {
   right: 2.8%;
 }
-#devices .linux-tabs {
+#devices .linux-history {
   height: 7.1cqw;
   align-content: center;
 }
-#devices .linux-tabs:has(button:nth-child(4)) {
-  gap: 0;
-}
-#devices .linux-tabs:has(button:nth-child(4)) button {
-  padding-block: 0.05cqw;
-  line-height: 1.28;
-}
 @container desk (max-width:660px) {
-  #devices .linux-tabs {
+  #devices .linux-history {
     height: 9.6cqw;
-  }
-  #devices .linux-tabs:has(button:nth-child(4)) button {
-    line-height: 1.25;
   }
 }
 #devices .tabstrip .plus {

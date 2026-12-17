@@ -24,6 +24,7 @@ ROOT = SITE.parent
 PAGES = SITE / "pages"
 RELEASE = ROOT / "release/browser"
 UPDATER = RELEASE / "updater"
+SYNC_MESSAGE = "Sync your history, bookmarks, and logins across devices."
 
 
 class Page(HTMLParser):
@@ -91,6 +92,10 @@ class Distribution(unittest.TestCase):
         self.assertEqual({p.name for p in root.iterdir()}, {"index.html", "browser", "chrome", "privacy.html"})
         page = (root / "index.html").read_text()
         self.assertIn("Squishy Software · Your browser, everywhere.", page)
+        self.assertIn(f'<p class="lead">{SYNC_MESSAGE}</p>', page)
+        self.assertIn("sq history", page)
+        self.assertNotIn("sq tabs --synced", page)
+        self.assertNotIn("Share your work tabs", page)
         self.assertIn('href="https://squishy.software/browser/SKILL.md"', page)
         self.assertLess(page.index('id="agent-start"'), page.index('id="pip-toy"'))
         self.assertLess(page.index('id="pip-toy"'), page.index('id="downloads"'))
@@ -241,7 +246,9 @@ class Distribution(unittest.TestCase):
                 self.assertTrue(meta["og:title"].startswith(expected[route]))
                 self.assertEqual(meta["twitter:title"], meta["og:title"])
                 self.assertTrue(meta["description"])
-                self.assertTrue(meta["og:image:alt"])
+                self.assertIn(SYNC_MESSAGE, meta["og:image:alt"])
+                if route == "/":
+                    self.assertTrue(meta["description"].startswith(SYNC_MESSAGE))
                 for prefix in ("og:", "twitter:"):
                     self.assertEqual(meta[prefix + "description"], meta["description"])
                     self.assertEqual(meta[prefix + "image"], origin + "/browser/squishy.png")
