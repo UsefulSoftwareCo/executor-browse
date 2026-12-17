@@ -60,7 +60,11 @@ test("the agent prompt sits above the preview and the three aligned choices sit 
   await page.keyboard.press("Escape");
   assert.equal(await page.locator(".platforms a").isVisible(), false);
   await page.click("#agent-start");
-  assert.match(await page.evaluate(() => window.copied), /Walk me through setting up Squishy/);
+  const promptText = await page.evaluate(() => window.copied);
+  assert.match(promptText, /Walk me through setting up Squishy/);
+  assert.match(promptText, /Chrome.*extension.*Squishy Browser.*always-on sync server/);
+  assert.match(promptText, /any combination, including all three/i);
+  assert.match(promptText, /even if .*desktop, ask if I want the server/i);
   assert.equal(await page.locator("#agent-start.copied").count(), 1);
   await page.click("#server-copy");
   assert.match(await page.evaluate(() => window.copied), / --headless$/);
@@ -80,11 +84,14 @@ test("clipboard denial reveals and selects the requested text on a narrow screen
   await page.click("#agent-start");
   assert.equal(await page.textContent("#agent-hint"), "Prompt copied. Paste it into your agent’s chat.");
   assert.deepEqual(await preview.boundingBox(), before);
+  const copiedPrompt = await page.evaluate(() => window.copied);
   await page.evaluate(() => window.deny = true);
   for (const [button, text] of [["#agent-start", "#agent-prompt"], ["#server-copy", "#headless-install"]]) {
     await page.click(button);
     assert.ok(await page.locator(text).isVisible());
-    assert.equal(await page.evaluate(() => getSelection().toString()), await page.textContent(text));
+    const selected = await page.evaluate(() => getSelection().toString());
+    assert.equal(selected, await page.textContent(text));
+    if (button === "#agent-start") assert.equal(selected, copiedPrompt);
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   }
 });
