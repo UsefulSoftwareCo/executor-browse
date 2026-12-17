@@ -50,6 +50,14 @@ Use separate Chrome profiles for work and personal browsing. Switching Identitie
 
 The [iPhone app](browser/ios/README.md) uses SwiftUI and WebKit. You can build it from source on a Mac and pair it with your other devices.
 
+## Can I watch or stop a headless agent?
+
+A headless browser runs on the agent’s computer. Once logins sync, the agent can work while your laptop sleeps. Pairing doesn’t show you a live window or ask you to approve each action. If you need to supervise, keep the task in a visible browser and check your agent’s approval settings before granting access.
+
+- **Check progress.** On the server, run `sq --identity work --target headless tabs` if your Identity ID is `work`. Use a tab ID with `sq --identity work --target headless snapshot --tab ID` to read the current page text and controls. Keep the output private.
+- **Stop the task.** Cancel it in your agent client. On the server, use `sq tokens` and `sq tokens revoke CLIENT_ID` to withdraw its grant. Pausing sync on your laptop leaves the agent’s access intact.
+- **Handle two-step verification.** Sign in privately on a trusted device. Never send the agent a one-time code. If the site requires verification in the headless browser and you can’t complete it privately, finish the task yourself.
+
 ## Pair two devices
 
 **Only pair computers you trust.** Pairing lets the other computer receive shared data and control a browser signed in to those accounts. Sync can replace local site data.
