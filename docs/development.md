@@ -73,4 +73,6 @@ python3 release/sq/publish.py --site dist/sq-release
 python3 tests/release-smoke.py --site dist/sq-release
 ```
 
-The publish script validates the staged files offline by default. A public release requires an explicit `--publish` and Cloudflare credentials. After publication, `python3 tests/release-smoke.py --public` checks the live installer.
+The publish script validates the staged files offline by default. To keep pinned download URLs working, pass `--retain PATH` once for each previous staged release you support. The publisher verifies the previous checksums and serves only the new installer and stable version at the unversioned URLs.
+
+A public release requires an explicit `--publish` and Cloudflare credentials. After publication, `python3 tests/release-smoke.py --public` checks the live installer.

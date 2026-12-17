@@ -9,17 +9,15 @@ $principal = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIde
 if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     throw 'Use a standard Windows test account.'
 }
-$root = "$env:LOCALAPPDATA\Programs\Squishy Browser"
-$app = "$root\Application"
-$exe = "$app\chrome.exe"
-$sq = "$app\sq.exe"
+$root = "$env:LOCALAPPDATA\Programs\Executor Browse"
+$oldRoot = "$env:LOCALAPPDATA\Programs\Squishy Browser"
 $profileDir = "$env:LOCALAPPDATA\squishy-browser\desktop\profile"
 $registration = 'HKCU:\Software\Google\Chrome\NativeMessagingHosts\software.squishy.sq'
 $uninstall = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\SquishyBrowser'
 $programs = [Environment]::GetFolderPath('Programs')
 $link = Join-Path $programs 'Executor Browse.lnk'
 $legacyLink = Join-Path $programs 'Squishy Browser.lnk'
-foreach ($path in @($root, "$env:LOCALAPPDATA\squishy-browser", $registration, $uninstall, $link, $legacyLink)) {
+foreach ($path in @($root, $oldRoot, "$env:LOCALAPPDATA\squishy-browser", $registration, $uninstall, $link, $legacyLink)) {
     if (Test-Path -LiteralPath $path) { throw "Use a fresh account. Found $path" }
 }
 if ($env:SQ_DATA_DIR -or $env:SQ_PORT -or $env:SQUISHY_PROFILE -or $env:SQ_MASTER_KEY -or $env:SQ_TOKEN -or $env:SQ_BIN) {
@@ -36,6 +34,11 @@ function Test-Signature([string]$Path) {
 
 function Install-Browser([string]$Path, [switch]$Previous) {
     $info = (Get-Item -LiteralPath $Path).VersionInfo
+    $script:app = if ($Previous -and [version]$info.FileVersion -lt [version]'0.7.10') {
+        "$oldRoot\Application"
+    } else { "$root\Application" }
+    $script:exe = "$app\chrome.exe"
+    $script:sq = "$app\sq.exe"
     $legacy = $Previous -and $info.ProductName -eq 'Squishy Browser'
     $expectedLink = if ($legacy) { $legacyLink } else { $link }
     if (!$legacy -and $info.ProductName -ne 'Executor Browse') { throw 'Unexpected Setup product name' }
@@ -54,7 +57,16 @@ function Install-Browser([string]$Path, [switch]$Previous) {
         if (Test-Path -LiteralPath $legacyLink) { throw 'Obsolete Start shortcut remains' }
         if ((Get-Item $exe).VersionInfo.ProductName -ne 'Executor Browse') { throw 'Unexpected browser name' }
     }
-    Write-Output "Installed $($entry.DisplayName) $($entry.DisplayVersion) and verified Start shortcut"
+    if (!$Previous) {
+        if ($entry.DisplayIcon -ne $exe -or $entry.UninstallString -ne ('"{0}\Uninstall.exe"' -f $app)) {
+            throw 'Installed apps points to the wrong location'
+        }
+        $help = & $sq --help | Out-String
+        if ($LASTEXITCODE -ne 0 -or $help -notmatch '^Executor Browse ' -or $help -match 'Squishy Browser') {
+            throw 'Unexpected companion help'
+        }
+    }
+    Write-Output "Installed $($entry.DisplayName) $($entry.DisplayVersion) in $app and verified Start shortcut"
 }
 
 function Start-Browser([switch]$Headless) {
@@ -167,14 +179,45 @@ function Test-Companion {
 }
 
 if ($ExpectedSignerThumbprint) { Test-Signature $Installer }
-if ($PreviousInstaller) { Install-Browser $PreviousInstaller -Previous } else { Install-Browser $Installer }
+if ($PreviousInstaller) {
+    Install-Browser $PreviousInstaller -Previous
+    $previousApp = $app
+} else {
+    Install-Browser $Installer
+    if (Test-Path -LiteralPath $oldRoot) { throw 'Clean install created the old directory' }
+}
 Start-Browser
+if ($PreviousInstaller) {
+    Test-BlockedSetup $Installer
+    Write-Output 'Verified upgrade refusal while the previous version is open'
+}
 $original = $node
 $marker = [guid]::NewGuid().ToString()
 Set-Content -LiteralPath "$profileDir\upgrade-test.txt" -Value $marker
 Stop-Browser
 if ($PreviousInstaller) {
+    if ($previousApp -eq "$oldRoot\Application") {
+        $destination = New-Item -ItemType Directory -Path "$root\Application"
+        $probe = Join-Path $destination.FullName 'keep.txt'
+        Set-Content -LiteralPath $probe -Value $marker
+        Test-BlockedSetup $Installer
+        if ((Get-Content -LiteralPath $probe) -ne $marker -or !(Test-Path -LiteralPath $exe) -or
+            (Get-ItemProperty $uninstall).InstallLocation -ne $previousApp) {
+            throw 'Blocked upgrade changed the existing installation or destination'
+        }
+        Remove-Item -LiteralPath $probe
+        $destination.Delete()
+        Write-Output 'Verified occupied destination refusal'
+    }
     Install-Browser $Installer
+    if ($previousApp -ne $app) {
+        $alias = Get-Item -LiteralPath $previousApp
+        if ($alias.LinkType -ne 'Junction' -or $alias.Target -notcontains $app) { throw 'Missing compatibility junction' }
+        $help = & "$previousApp\sq.exe" --help | Out-String
+        if ($LASTEXITCODE -ne 0 -or $help -notmatch '^Executor Browse ') { throw 'Old companion path failed' }
+        if (!(Test-Path -LiteralPath "$previousApp\chrome.exe")) { throw 'Old shortcut target failed' }
+        Write-Output 'Verified old shortcut and companion paths'
+    }
     Test-BlockedSetup $PreviousInstaller
     Write-Output 'Verified downgrade protection'
 }
@@ -198,7 +241,7 @@ Test-Companion
 Stop-Browser
 $proc = Start-Process "$app\Uninstall.exe" -ArgumentList '/S' -Wait -PassThru
 if ($proc.ExitCode -ne 0) { throw 'Uninstaller failed' }
-foreach ($item in @($app, $link, $legacyLink, $registration, $uninstall)) {
+foreach ($item in @($root, $oldRoot, $link, $legacyLink, $registration, $uninstall)) {
     if (Test-Path -LiteralPath $item) { throw "Uninstall left $item" }
 }
 if ((Get-Content "$profileDir\upgrade-test.txt") -ne $marker) { throw 'Uninstall removed profile data' }

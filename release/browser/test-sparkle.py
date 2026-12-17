@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 
 from sparkle_appcast import read_seed, sign_feed, verify_app, verify_metadata
 
@@ -45,6 +46,7 @@ for invalid in (b"", b"!", base64.b64encode(bytes(32)), seed[:-4], seed + b"\r\n
         continue
     sys.exit("Accepted invalid signing input")
 sign_feed(tools, archives, feed, dmg, version, artifact, read_seed(io.BytesIO(seed + b"\n")))
+assert ET.parse(feed).findtext("channel/title") == "Executor Browse"
 signature = verify_metadata(feed, version, artifact)
 feed.write_bytes(feed.read_bytes().replace(b"Squishy-Browser.dmg", b"Changed-Browser.dmg"))
 if verify(feed).returncode == 0:

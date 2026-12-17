@@ -177,6 +177,13 @@ def package(
     build, output, root=ROOT, *, sidecar, installer=None, installer_version=None, certificate=None
 ):
     files = runtime(build, sidecar, root)
+    package_files(
+        files, output, root, installer=installer, installer_version=installer_version,
+        certificate=certificate,
+    )
+
+
+def package_files(files, output, root, *, installer, installer_version, certificate):
     if certificate is not None and not re.fullmatch(r"[0-9a-fA-F]{40}", certificate):
         raise ValueError("Expected a certificate thumbprint")
     if installer and (installer.parent != output.parent or installer == output):
