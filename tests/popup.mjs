@@ -746,7 +746,7 @@ try {
   await click("#home [data-go=settings]");
   await click("#disconnect");
   assert.doesNotMatch(await page.textContent("#setup"), /signed-in sessions and private messages|What gets synced/);
-  assert.match(await page.innerText("#setup"), /automatically syncs tabs, bookmarks, history, cookies and site data/);
+  assert.match(await page.innerText("#setup"), /Paired devices auto-sync this Identity’s history, bookmarks, cookies and site data\. They can see open tabs\./);
   await shot("setup");
   await click("#decline");
   assert.equal(await page.evaluate(() => model.consented), false);

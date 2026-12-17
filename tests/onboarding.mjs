@@ -187,7 +187,7 @@ try {
   assert.deepEqual(await page.locator("#choices span").allInnerTexts(), ["Default", "Personal", "Work", "New"]);
   const consent = await page.innerText("#consent");
   assert.deepEqual(await page.locator("#disclosure p:visible").allInnerTexts(), [
-    "Squishy automatically syncs tabs, bookmarks, history, cookies and site data with devices paired to this Identity.",
+    "Paired devices auto-sync this Identity’s history, bookmarks, cookies and site data. They can see open tabs.",
     "This includes signed-in sessions. Paired devices may be able to access your accounts and read private messages or documents.",
   ]);
   assert.equal(await page.innerText("#disclosure strong"), "This includes signed-in sessions.");
