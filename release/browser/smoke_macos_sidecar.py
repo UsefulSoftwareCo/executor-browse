@@ -84,7 +84,7 @@ def smoke(app):
             port = listener.getsockname()[1]
         # Headless startup runs the same host controller without starting Sparkle.
         command = [
-            contents / "MacOS/Squishy Browser", "--headless=new", "--no-first-run",
+            contents / "MacOS/Executor Browse", "--headless=new", "--no-first-run",
             "--disable-background-networking", "--use-mock-keychain",
             f"--user-data-dir={profile}", f"--squishy-sidecar-port={port}", "about:blank",
         ]

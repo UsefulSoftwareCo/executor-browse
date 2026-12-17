@@ -1,6 +1,6 @@
-# Squishy Browser updates on macOS
+# Executor Browse updates on macOS
 
-Install the first native release manually. Quit the alpha launcher, verify the notarized DMG and copy `Squishy Browser.app` to Applications. Launch that app directly. For CLI commands use `"/Applications/Squishy Browser.app/Contents/MacOS/Squishy Browser"`. Sparkle runs in the desktop browser process. Headless servers and CLI commands need a separate installation step to update. An app running from a mounted DMG cannot replace itself.
+Install the first native release manually. Quit the alpha launcher, verify the notarized DMG and copy `Executor Browse.app` to Applications. Launch that app directly. For CLI commands use `"/Applications/Executor Browse.app/Contents/MacOS/Executor Browse"`. Sparkle runs in the desktop browser process. Headless servers and CLI commands need a separate installation step to update. An app running from a mounted DMG cannot replace itself.
 
 ## Bootstrap on the signing Mac
 
@@ -19,7 +19,7 @@ export SPARKLE_PUBLIC_ED_KEY
 
 ## Build and sign a release
 
-Use the same Keychain account for all releases. Build the shell and browser web bundles and a non-component arm64 Chromium app first. Set `MACOS_SIGNING_IDENTITY` and `MACOS_NOTARY_PROFILE` for the Developer ID and notarization. Use a fresh staging directory and a new, strictly increasing Squishy version for every release, including repackaged builds of the same Chromium revision. Both outer bundle version strings use this version. Chromium's internal framework and helpers retain their original versions.
+Use the same Keychain account for all releases. Build the shell and browser web bundles and a non-component arm64 Chromium app first. Set `MACOS_SIGNING_IDENTITY` and `MACOS_NOTARY_PROFILE` for the Developer ID and notarization. Use a fresh staging directory and a new, strictly increasing release version for every release, including repackaged builds of the same Chromium revision. Both outer bundle version strings use this version. Chromium's internal framework and helpers retain their original versions.
 
 ```sh
 : "${SQUISHY_VERSION:?Set a new release version}"
@@ -52,4 +52,4 @@ Also launch a fresh desktop installation normally in a disposable account. Open 
 
 Before rollout, test a real upgrade in an isolated Mac account with the previous notarized app installed on a writable volume. Use **Check for Updates…**, verify the expected release, install and relaunch. Confirm that the existing profile opens, the browser version advanced and the new app passes `codesign --verify --deep --strict` and `spctl --assess --type execute`. A second check should report no newer version.
 
-Check 1Password desktop integration manually with a test account. The user must approve the signed Squishy Browser app as a custom trusted browser in 1Password. Confirm the extension connects to the desktop app before and after the upgrade. The presence of a native messaging manifest alone does not establish trust.
+Check 1Password desktop integration manually with a test account. The user must approve the signed Executor Browse app as a custom trusted browser in 1Password. Confirm the extension connects to the desktop app before and after the upgrade. The presence of a native messaging manifest alone does not establish trust.

@@ -1,8 +1,8 @@
-Squishy Browser for Windows 11 x64
+Executor Browse for Windows 11 x64
 
 Start here
 
-If you used Setup, open Squishy Browser from Start. Setup installs for
+If you used Setup, open Executor Browse from Start. Setup installs for
 your account only. If you downloaded the portable ZIP, extract the whole
 folder to a private folder on a local drive, then open chrome.exe. Keep
 the files together. Both versions use the same default profile.
@@ -18,7 +18,7 @@ For a Setup installation, open PowerShell and run
     cd "$env:LOCALAPPDATA\Programs\Squishy Browser\Application"
 
 For the ZIP, open PowerShell in the extracted folder beside chrome.exe.
-With Squishy Browser running, try
+With Executor Browse running, try
 
     .\sq.exe doctor
     .\sq.exe status
@@ -34,13 +34,13 @@ second window for the sq.exe commands above.
 Connect an agent or the Chrome extension
 
 For a trusted local MCP client, use the full path to sq.exe as the command
-and mcp as the only argument. Keep Squishy Browser running. This grants
+and mcp as the only argument. Keep Executor Browse running. This grants
 full local browser access. For a separate agent, use Settings to manage
 access to the HTTP MCP endpoint at http://127.0.0.1:7520/mcp. Keep it
 on loopback. Keep all tokens private and revoke access when finished.
 
-Setup registers the companion for the official Squishy Chrome extension
-and the unpacked Squishy download. Open Squishy Browser first, then
+Setup registers the companion for the official Executor Browse extension
+for Chrome and the unpacked download. Open Executor Browse first, then
 connect from the extension. The portable ZIP does not register a host.
 
 Pair a second device
@@ -55,10 +55,10 @@ on both devices.
 
 Update or remove
 
-Quit Squishy Browser and any running sq.exe commands. Verify the new
+Quit Executor Browse and any running sq.exe commands. Verify the new
 download, then rerun Setup. For a ZIP, extract to a new folder. There
 is no automatic Windows updater. To uninstall, choose Settings > Apps >
-Installed apps > Squishy Browser > Uninstall, or delete the extracted
+Installed apps > Executor Browse > Uninstall, or delete the extracted
 ZIP folder. Your profile stays in %LOCALAPPDATA%\squishy-browser\desktop.
 Keep a backup before updating. The protected keys are tied to this PC
 and your Windows account.

@@ -74,7 +74,7 @@ constexpr size_t kMaxReply = 4 * 1024 * 1024;
 constexpr auto kControlTraffic =
     net::DefineNetworkTrafficAnnotation("squishy_sidecar_control", R"(
   semantics {
-    sender: "Squishy Browser"
+    sender: "Executor Browse"
     description:
       "Controls the browser's own local `sq` sidecar daemon: its health, the "
       "hosting role, vaults, conflicts and agent authorizations."
@@ -138,7 +138,7 @@ class SidecarProcess {
     Terminate();
     // Restore the browser's token even if the file was lost during a crash.
     if (!sidecar::WritePrivateFile(token_file, token)) {
-      LOG(ERROR) << "Squishy: cannot write " << token_file;
+      LOG(ERROR) << "Executor Browse: cannot write " << token_file;
       return false;
     }
     base::LaunchOptions options;
@@ -160,7 +160,7 @@ class SidecarProcess {
 #endif
     process_ = base::LaunchProcess(command, options);
     if (!process_.IsValid()) {
-      LOG(ERROR) << "Squishy: cannot start the sidecar "
+      LOG(ERROR) << "Executor Browse: cannot start the sidecar "
                  << command.GetProgram();
       return false;
     }
@@ -231,7 +231,7 @@ SquishyHostController::SquishyHostController() {
   base::FilePath data_dir = sidecar::DataDir(
       command, *env, base::PathService::CheckedGet(chrome::DIR_USER_DATA));
   if (!port || data_dir.empty()) {
-    LOG(ERROR) << "Squishy: invalid sidecar port or data directory; the "
+    LOG(ERROR) << "Executor Browse: invalid sidecar port or data directory; the "
                   "sidecar is off";
     return;
   }
@@ -239,7 +239,7 @@ SquishyHostController::SquishyHostController() {
   const base::FilePath token_file =
       data_dir.AppendASCII(sidecar::kControlTokenFile);
   if (!token) {
-    LOG(ERROR) << "Squishy: cannot prepare " << token_file
+    LOG(ERROR) << "Executor Browse: cannot prepare " << token_file
                << "; the sidecar is off";
     return;
   }
@@ -251,7 +251,7 @@ SquishyHostController::SquishyHostController() {
   if (command.HasSwitch(squishy_sync::switches::kSquishySyncUrl)) {
     // A development build pointed at another daemon: never send it the
     // sidecar token.
-    LOG(WARNING) << "Squishy: --malleable-sync-url set; the sync client does "
+    LOG(WARNING) << "Executor Browse: --malleable-sync-url set; the sync client does "
                     "not use the sidecar";
     return;
   }
@@ -377,7 +377,7 @@ void SquishyHostController::OnLaunched(uint64_t generation, bool launched) {
     OnExited(generation, -1);
     return;
   }
-  LOG(WARNING) << "Squishy: sidecar started on 127.0.0.1:" << port_;
+  LOG(WARNING) << "Executor Browse: sidecar started on 127.0.0.1:" << port_;
   health_delay_ = kFirstHealthProbe;
   health_timer_.Start(FROM_HERE, health_delay_,
                       base::BindOnce(&SquishyHostController::ProbeHealth,
@@ -413,7 +413,7 @@ void SquishyHostController::OnExited(uint64_t generation, int exit_code) {
   if (base::Time::Now() - started_ > kHealthyUptime) {
     crashes_ = 0;
   }
-  LOG(ERROR) << "Squishy: sidecar exited with " << exit_code;
+  LOG(ERROR) << "Executor Browse: sidecar exited with " << exit_code;
   ScheduleRestart();
 }
 
@@ -425,7 +425,7 @@ void SquishyHostController::ScheduleRestart() {
   constexpr int kDelays[] = {1, 2, 5, 10, 20, 30};
   const int seconds = kDelays[std::min(crashes_, 5)];
   ++crashes_;
-  LOG(ERROR) << "Squishy: sidecar failure " << crashes_ << ", restarting in "
+  LOG(ERROR) << "Executor Browse: sidecar failure " << crashes_ << ", restarting in "
              << seconds << "s";
   restart_timer_.Start(FROM_HERE, base::Seconds(seconds),
                        base::BindOnce(&SquishyHostController::Launch,
@@ -449,7 +449,7 @@ void SquishyHostController::ProbeHealth() {
                     : std::nullopt;
             if (health && health->FindBool("ok").value_or(false)) {
               if (health->FindInt("protocolVersion").value_or(0) != 1) {
-                LOG(ERROR) << "Squishy: the sidecar speaks another "
+                LOG(ERROR) << "Executor Browse: the sidecar speaks another "
                               "protocol version";
               }
               self->ready_ = true;
@@ -552,11 +552,11 @@ void SquishyHostController::Proxy(
     base::OnceCallback<void(RpcResult)> callback) {
   if (binary_.empty()) {
     std::move(callback).Run(
-        Error("The Squishy sidecar is not bundled with this browser"));
+        Error("The Executor Browse sidecar is not bundled with this browser"));
     return;
   }
   if (!ready_) {
-    std::move(callback).Run(Error("The Squishy sidecar is starting"));
+    std::move(callback).Run(Error("The Executor Browse sidecar is starting"));
     return;
   }
   Request(

@@ -6,7 +6,8 @@ ManifestDPIAware true
 !include x64.nsh
 !include WinVer.nsh
 !include WordFunc.nsh
-!define PRODUCT "Squishy Browser"
+!define PRODUCT "Executor Browse"
+; Retain the per-user path and registration keys across the rename.
 !define APP "$LOCALAPPDATA\Programs\Squishy Browser"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\SquishyBrowser"
 !define HOST_KEY "Software\Google\Chrome\NativeMessagingHosts\software.squishy.sq"
@@ -20,7 +21,7 @@ SetCompressorDictSize 32
 VIProductVersion "${VERSION}.0"
 VIAddVersionKey "ProductName" "${PRODUCT}"
 VIAddVersionKey "CompanyName" "Useful Software Company"
-VIAddVersionKey "FileDescription" "Squishy Browser Setup"
+VIAddVersionKey "FileDescription" "${PRODUCT} Setup"
 VIAddVersionKey "FileVersion" "${VERSION}"
 VIAddVersionKey "LegalCopyright" "Copyright 2026 Useful Software Company"
 
@@ -33,14 +34,14 @@ VIAddVersionKey "LegalCopyright" "Copyright 2026 Useful Software Company"
 !define MUI_ICON "..\..\browser\chromium\branding\chromium.ico"
 !define MUI_UNICON "${MUI_ICON}"
 !define MUI_WELCOMEFINISHPAGE_BITMAP "windows-welcome.bmp"
-!define MUI_WELCOMEPAGE_TITLE "Install Squishy Browser"
-!define MUI_WELCOMEPAGE_TEXT "Setup installs Squishy Browser and its companion for your Windows account.$\r$\n$\r$\nIf you're updating, close Squishy Browser first. Your profile and synced data stay on this PC."
+!define MUI_WELCOMEPAGE_TITLE "Install ${PRODUCT}"
+!define MUI_WELCOMEPAGE_TEXT "Setup installs ${PRODUCT} and its companion for your Windows account.$\r$\n$\r$\nIf you're updating, close ${PRODUCT} first. Your profile and synced data stay on this PC."
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_RUN "$INSTDIR\Application\chrome.exe"
-!define MUI_FINISHPAGE_RUN_TEXT "Open Squishy Browser"
+!define MUI_FINISHPAGE_RUN_TEXT "Open ${PRODUCT}"
 !insertmacro MUI_PAGE_FINISH
-!define MUI_UNCONFIRMPAGE_TEXT_TOP "Remove Squishy Browser and its companion? Your profile and synced data will stay on this PC."
+!define MUI_UNCONFIRMPAGE_TEXT_TOP "Remove ${PRODUCT} and its companion? Your profile and synced data will stay on this PC."
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
@@ -73,7 +74,7 @@ Function .onInit
   ${If} $0 != ""
     ${VersionCompare} "$0" "${VERSION}" $1
     ${If} $1 == 1
-      !insertmacro fail "A newer version of Squishy Browser is already installed."
+      !insertmacro fail "A newer version of ${PRODUCT} is already installed."
     ${EndIf}
   ${EndIf}
 FunctionEnd
@@ -86,7 +87,7 @@ FunctionEnd
   ${If} ${FileExists} "$INSTDIR\Application\${file}"
     System::Call 'kernel32::CreateFileW(w "$INSTDIR\Application\${file}", i 0x10000, i 0, p 0, i 3, i 0, p 0) p.r0'
     ${If} $0 == -1
-      !insertmacro fail "Close Squishy Browser and any running sq commands, then try again."
+      !insertmacro fail "Close ${PRODUCT} and any running sq commands, then try again."
     ${EndIf}
     System::Call 'kernel32::CloseHandle(p r0)'
   ${EndIf}
@@ -102,7 +103,7 @@ FunctionEnd
   !insertmacro checkClosed sq.exe
 !macroend
 
-Section "Squishy Browser"
+Section "${PRODUCT}"
   !insertmacro checkApp
   ${If} ${FileExists} "$INSTDIR\Previous\*.*"
   ${OrIf} ${FileExists} "$INSTDIR\Staging\*.*"
@@ -128,7 +129,14 @@ Section "Squishy Browser"
     RMDir /r "$INSTDIR\Previous"
   ${EndIf}
   SetOutPath "$INSTDIR\Application"
-  CreateShortcut "$SMPROGRAMS\Squishy Browser.lnk" "$INSTDIR\Application\chrome.exe"
+  ClearErrors
+  CreateShortcut "$SMPROGRAMS\${PRODUCT}.lnk" "$INSTDIR\Application\chrome.exe"
+  ${IfNot} ${Errors}
+    ReadRegStr $0 HKCU "${UNINSTALL_KEY}" "DisplayName"
+    ${If} $0 == "Squishy Browser"
+      Delete "$SMPROGRAMS\Squishy Browser.lnk"
+    ${EndIf}
+  ${EndIf}
   ReadRegStr $0 HKCU "${HOST_KEY}" ""
   ${If} $0 == ""
   ${OrIf} $0 == "${HOST}"
@@ -146,7 +154,7 @@ Section "Squishy Browser"
   Goto done
 failed:
   RMDir /r "$INSTDIR\Staging"
-  !insertmacro fail "Setup could not replace the application. Check free disk space and close Squishy Browser before trying again."
+  !insertmacro fail "Setup could not replace the application. Check free disk space and close ${PRODUCT} before trying again."
 done:
 SectionEnd
 
@@ -156,7 +164,7 @@ Section "Uninstall"
   ${If} $0 == "${HOST}"
     DeleteRegKey HKCU "${HOST_KEY}"
   ${EndIf}
-  Delete "$SMPROGRAMS\Squishy Browser.lnk"
+  Delete "$SMPROGRAMS\${PRODUCT}.lnk"
   DeleteRegKey HKCU "${UNINSTALL_KEY}"
   SetOutPath "$TEMP"
   ${If} ${FileExists} "$INSTDIR\Application\.squishy-install"

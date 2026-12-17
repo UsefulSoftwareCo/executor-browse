@@ -33,9 +33,9 @@ constexpr size_t kMaxIncomingMessageBytes = 64 * 1024 * 1024;
 constexpr net::NetworkTrafficAnnotationTag kSyncTrafficAnnotation =
     net::DefineNetworkTrafficAnnotation("squishy_sync_socket", R"(
         semantics {
-          sender: "Squishy sync client"
+          sender: "Executor Browse sync client"
           description:
-            "The WebSocket to the person's own Squishy sync hub that keeps "
+            "The WebSocket to the person's own Executor Browse sync hub that keeps "
             "cookies, origin localStorage, history and bookmarks of their "
             "browser contexts in step across their devices."
           trigger: "Browser start with --malleable-sync-url."

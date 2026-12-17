@@ -1,10 +1,13 @@
-# Squishy Browser for Windows 11 x64
+# Executor Browse for Windows 11 x64
 
 Setup installs the browser, shell and Rust companion for the current Windows
 account. It adds a Start menu shortcut, an Installed apps entry and a Chrome
 Native Messaging registration. The ZIP contains the same runtime without the
-registration. See [START-HERE.txt](windows-start.txt) for PowerShell, MCP,
-pairing and removal instructions.
+registration. Setup keeps the existing `%LOCALAPPDATA%\Programs\Squishy Browser`
+directory and the `software.squishy.sq` native host registration. Upgrades
+replace the old Start shortcut with Executor Browse.
+See [START-HERE.txt](windows-start.txt) for PowerShell, MCP, pairing and
+removal instructions.
 
 Use a local NTFS drive and a standard Windows account. The default browser
 profile is `%LOCALAPPDATA%\squishy-browser\desktop\profile`. The bundled
@@ -36,7 +39,7 @@ browser/chromium/tools/apply-and-verify.sh /c/src/chromium/src
 ```
 
 Install Rust, Bun, Python 3.11+ and NSIS 3 with amd64-unicode support.
-From a developer PowerShell in the Squishy checkout, run each command
+From a developer PowerShell at the repository root, run each command
 successfully before proceeding.
 
 ```powershell
@@ -64,6 +67,12 @@ unprivileged symbolic links available for the Python link checks.
 The runtime needs no developer tools. Keep the assembly manifest beside
 `chrome.exe` so Windows can load `chrome_elf.dll`.
 
+An incremental build can miss an icon change in the Windows resource
+compiler. If the packager reports a stale product icon, update the timestamps
+on `chrome/app/chrome_exe.rc` and `chrome/app/chrome_dll.rc` in the patched
+Chromium tree and rebuild `chrome`. The packager checks each icon size in
+both `chrome.exe` and `chrome.dll`.
+
 ## Package and sign
 
 Use a clean output directory. For a signed release, put Windows SDK
@@ -74,16 +83,21 @@ and DLLs, and NSIS signs the generated uninstaller and Setup. Signatures
 use SHA-256 with RFC 3161 timestamps. A signing failure stops packaging.
 
 ```powershell
-$version = (python -c "import tomllib; print(tomllib.load(open('Cargo.toml','rb'))['package']['version'])")
-$base = "Squishy-Browser-$version-win-x64"
+$version = '0.7.9'
+$base = "Executor-Browse-$version-win-x64"
 $dest = Join-Path $PWD "dist\windows-$version"
 New-Item -ItemType Directory $dest -ErrorAction Stop
 $sign = @('--certificate', $env:SQUISHY_SIGNING_THUMBPRINT)
 $hashes = python -B browser\chromium\tools\package_windows.py $out "$dest\$base.zip" `
-    --sidecar target\release\sq.exe --installer "$dest\$base-Setup.exe" @sign
+    --sidecar target\release\sq.exe --installer-version $version `
+    --installer "$dest\Squishy-Browser-Setup.exe" @sign
 if ($LASTEXITCODE -ne 0) { throw 'Packaging failed' }
 $hashes | Set-Content "$dest\SHA256SUMS" -Encoding ascii
 ```
+
+Set the Windows release version independently when reusing a previously
+verified companion. If omitted, the packager takes the version from
+`Cargo.toml`. The installer filename stays the same for the release catalog.
 
 For a **private unsigned test build** set `$sign = @('--unsigned')` before invoking
 the packager. Keep the build private. For distribution, verify the publisher,
@@ -99,7 +113,7 @@ headless startup, CurrentUser DPAPI, the native messaging handshake and
 running-app protection, then uninstalls and verifies profile preservation.
 
 ```powershell
-.\tests\windows-release.ps1 -Installer "$dest\$base-Setup.exe"
+.\tests\windows-release.ps1 -Installer "$dest\Squishy-Browser-Setup.exe"
 ```
 
 For a signed build, pass `-ExpectedSignerThumbprint $env:SQUISHY_SIGNING_THUMBPRINT`
@@ -112,11 +126,11 @@ a running browser or a downgrade. Check the renderer sandbox and confirm that
 the Chrome extension can connect. Use synthetic data to test pairing, code
 reuse rejection and sync with a second machine on a private network.
 
-Updates are manual. With sync on, closing the last window leaves Squishy
-running so paired devices can still reach it. Open Squishy again from
+Updates are manual. With sync on, closing the last window leaves Executor Browse
+running so paired devices can still reach it. Open Executor Browse again from
 Start, open Settings, click the Sync switch and choose **Pause until
 restart**. Then close all browser windows and companion commands before
-updating or uninstalling. Sync resumes the next time you open Squishy.
+updating or uninstalling. Sync resumes the next time you open Executor Browse.
 
 Run the newer verified installer. Setup stages the complete replacement before
 switching application directories. It keeps profile data outside the program

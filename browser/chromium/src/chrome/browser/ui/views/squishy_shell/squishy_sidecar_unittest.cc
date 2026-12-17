@@ -93,7 +93,7 @@ TEST(SquishySidecar, FindsTheBundledBinary) {
   const base::FilePath resources = Abs("/A.app/Contents/Resources/sq");
   const base::FilePath beside = exe.AppendASCII("sq");
 #elif BUILDFLAG(IS_WIN)
-  const base::FilePath exe = Abs("/Squishy");
+  const base::FilePath exe = Abs("/Executor Browse");
   const base::FilePath resources = exe.AppendASCII("resources\\sq.exe");
   const base::FilePath beside = exe.AppendASCII("sq.exe");
 #else
@@ -156,7 +156,7 @@ TEST(SquishySidecar, MacDesktopKeepsChromiumProfileSelection) {
 }
 
 TEST(SquishySidecar, FindsInstalledMacHelperWithoutOverrides) {
-  const auto contents = Abs("/Applications/Squishy Browser.app/Contents");
+  const auto contents = Abs("/Applications/Executor Browse.app/Contents");
   const auto exe = contents.AppendASCII("MacOS");
   const auto helper = contents.AppendASCII("Helpers/sq");
   FakeEnvironment env;

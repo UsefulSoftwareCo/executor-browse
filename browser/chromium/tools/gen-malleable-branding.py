@@ -9,11 +9,11 @@ usage: gen-malleable-branding.py <vanilla chromium src> <out patch>
 Deterministic: rerun after a Chromium bump instead of hand-rebasing the patch.
 What it rebrands (and nothing else):
   - chrome/app/theme/chromium/BRANDING: product/company name, Mac bundle id.
-  - chrome/app/chromium_strings.grd: "Chromium" -> "Squishy Browser" in English
+  - chrome/app/chromium_strings.grd: "Chromium" -> "Executor Browse" in English
     message text only (not ids, descriptions, "ChromiumOS"/"Chromium OS",
     "The Chromium Authors" copyright, or chromium.org URLs). The grd has
     fallback_to_english="true", so other locales show these English strings.
-    IDS_PRODUCT_NAME drives the macOS app menu (About/Hide/Quit Squishy Browser).
+    IDS_PRODUCT_NAME drives the macOS app menu (About/Hide/Quit Executor Browse).
   - User-data directories: ~/Library/Application Support/Malleable and
     ~/.config/malleable, so Malleable never shares a profile with Chromium.
   - macOS Keychain item: "Malleable Safe Storage".
@@ -22,15 +22,15 @@ import difflib, pathlib, re, sys
 
 SRC = pathlib.Path(sys.argv[1])
 OUT = pathlib.Path(sys.argv[2])
-NAME = "Squishy Browser"
+NAME = "Executor Browse"
 # Keep the established profile and Keychain names across upgrades.
 PROFILE = "Malleable"
 
 
 def branding(text):
     repl = {
-        "COMPANY_FULLNAME": "Squishy Software",
-        "COMPANY_SHORTNAME": "Squishy Software",
+        "COMPANY_FULLNAME": "Useful Software Company",
+        "COMPANY_SHORTNAME": "Useful Software Company",
         "PRODUCT_FULLNAME": NAME,
         "PRODUCT_SHORTNAME": NAME,
         "PRODUCT_INSTALLER_FULLNAME": f"{NAME} Installer",
@@ -78,10 +78,11 @@ EDITS = {
 }
 
 parts = []
-for rel, fn in EDITS.items():
+for rel, fn in sorted(EDITS.items()):
     before = (SRC / rel).read_text(encoding="utf-8")
     after = fn(before)
     assert after != before, rel
+    parts.append(f"diff --git a/{rel} b/{rel}\n")
     parts += difflib.unified_diff(before.splitlines(keepends=True),
                                   after.splitlines(keepends=True),
                                   f"a/{rel}", f"b/{rel}", n=3)

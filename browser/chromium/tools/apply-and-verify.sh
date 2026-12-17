@@ -3,13 +3,13 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 #
-# Turns a vanilla Chromium tree into Malleable's, strictly:
+# Turns a vanilla Chromium tree into Executor Browse's, strictly:
 #   1. applies chromium/series in order. Each patch is first dry-run at -F0
 #      against the tree as patched so far; any offset, fuzz or reject stops the
 #      run before that patch touches the tree.
 #   2. copies chromium/src (the first-party sources) over the tree. None of its
 #      files may exist in vanilla, and no patch may touch one.
-#   3. replaces Chromium's product icons with Pip and checks them alongside the sources.
+#   3. replaces Chromium's product icons with the Executor mark and checks them alongside the sources.
 #
 # usage: apply-and-verify.sh <vanilla chromium src> [--dry-run] [--compare <tree>]
 #   --dry-run         do it all on a scratch copy of only the files the series

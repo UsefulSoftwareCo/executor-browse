@@ -74,11 +74,11 @@ constexpr int kGzipUnknownOs = 255;
 constexpr net::NetworkTrafficAnnotationTag kBlobTrafficAnnotation =
     net::DefineNetworkTrafficAnnotation("squishy_sync_blobs", R"(
         semantics {
-          sender: "Squishy sync client"
+          sender: "Executor Browse sync client"
           description:
             "Uploads and downloads the compressed files of the IndexedDB "
             "databases of the person's own browser contexts to and from "
-            "their Squishy sync hub, so each of their devices has the "
+            "their Executor Browse sync hub, so each of their devices has the "
             "same IndexedDB data."
           trigger:
             "An origin's IndexedDB changed on this device, or another "
@@ -452,7 +452,7 @@ std::optional<SnapshotT> BuildSnapshot(base::FilePath dir,
     std::string manifest_path = relative.AsUTF8Unsafe();
     std::ranges::replace(manifest_path, '\\', '/');
     if (!IsManifestPath(manifest_path) || found.size() >= kMaxFiles) {
-      LOG(WARNING) << "Squishy sync: IndexedDB file " << manifest_path
+      LOG(WARNING) << "Executor Browse sync: IndexedDB file " << manifest_path
                    << " can't be synced";
       return std::nullopt;
     }
@@ -858,7 +858,7 @@ void IndexedDbSync::ResetContext(const std::string& context_id) {
 void IndexedDbSync::OnCaughtUp(int64_t hub_revision) {
   if (hub_revision < applied_through_) {
     // A new hub: nothing it has is what this device has applied.
-    LOG(WARNING) << "Squishy sync: the hub's IndexedDB revision went back "
+    LOG(WARNING) << "Executor Browse sync: the hub's IndexedDB revision went back "
                  << "to " << hub_revision << "; uploading again";
     applied_through_ = 0;
     hub_revision_ = 0;
@@ -913,7 +913,7 @@ void IndexedDbSync::OnIndexedDbSync(const base::DictValue& message) {
   for (const base::Value& entry : *files) {
     std::optional<IndexedDbFile> file = FileFromJson(entry);
     if (!file || !paths.insert(file->path).second) {
-      LOG(WARNING) << "Squishy sync: ignoring an invalid IndexedDB manifest "
+      LOG(WARNING) << "Executor Browse sync: ignoring an invalid IndexedDB manifest "
                    << "of " << *origin;
       return;
     }
@@ -993,7 +993,7 @@ void IndexedDbSync::OnIndexedDbRejected(const base::DictValue& message) {
                    std::move(hashes));
     return;
   }
-  LOG(WARNING) << "Squishy sync: the hub refused the IndexedDB of "
+  LOG(WARNING) << "Executor Browse sync: the hub refused the IndexedDB of "
                << *origin_name << ": " << (text ? *text : std::string());
   if (status == 409 && message.contains("revision") &&
       origin.in_flight_generation == origin.generation) {
@@ -1160,7 +1160,7 @@ void IndexedDbSync::OnMissingBlobs(
       pending.push_back(i);
     }
   }
-  LOG(WARNING) << "Squishy sync: IndexedDB of " << key.second << " ("
+  LOG(WARNING) << "Executor Browse sync: IndexedDB of " << key.second << " ("
                << key.first << "): " << snapshot->files.size() << " files, "
                << pending.size() << " new blobs to upload";
   std::ranges::reverse(pending);
@@ -1286,7 +1286,7 @@ void IndexedDbSync::AbandonUpload(const OriginKey& key,
                                   const std::string& why) {
   Origin& origin = OriginFor(key);
   if (origin.dirty) {
-    LOG(WARNING) << "Squishy sync: IndexedDB of " << key.second
+    LOG(WARNING) << "Executor Browse sync: IndexedDB of " << key.second
                  << " not uploaded yet: " << why;
   }
   origin.in_flight.reset();
@@ -1342,7 +1342,7 @@ void IndexedDbSync::StartApply(const OriginKey& key) {
                   for (bool done : staged) {
                     reused += done ? 1 : 0;
                   }
-                  LOG(WARNING) << "Squishy sync: applying IndexedDB of "
+                  LOG(WARNING) << "Executor Browse sync: applying IndexedDB of "
                                << key.second << " (" << key.first
                                << ") revision " << manifest->revision << ": "
                                << manifest->files.size() << " files, "
@@ -1494,7 +1494,7 @@ void IndexedDbSync::OnReplaced(const OriginKey& key,
   for (auto& [path, stamp] : stamps) {
     hash_cache_.emplace(prefix + path, std::move(stamp));
   }
-  LOG(WARNING) << "Squishy sync: applied IndexedDB of " << key.second
+  LOG(WARNING) << "Executor Browse sync: applied IndexedDB of " << key.second
                << " (" << key.first << ") revision " << manifest->revision;
   delegate_->OnIndexedDbStateChanged();
   FinishOperation(key);
@@ -1505,7 +1505,7 @@ void IndexedDbSync::FailApply(const OriginKey& key,
                               base::FilePath staging,
                               const std::string& why) {
   Origin& origin = OriginFor(key);
-  LOG(WARNING) << "Squishy sync: applying IndexedDB of " << key.second
+  LOG(WARNING) << "Executor Browse sync: applying IndexedDB of " << key.second
                << " failed (" << why << "); retrying";
   file_task_runner_->PostTask(FROM_HERE,
                               base::GetDeletePathRecursivelyCallback(staging));
@@ -1659,7 +1659,7 @@ void IndexedDbSync::UploadBlob(const IndexedDbFile& file,
             const int code = ResponseCode(*loader);
             self->uploads_.erase(self->uploads_.find(loader));
             if (code != 200 && code != 201) {
-              LOG(WARNING) << "Squishy sync: uploading blob " << sha256
+              LOG(WARNING) << "Executor Browse sync: uploading blob " << sha256
                            << " failed (HTTP " << code << ")";
             }
             std::move(done).Run(code == 200 || code == 201);
@@ -1689,7 +1689,7 @@ void IndexedDbSync::DownloadBlob(const IndexedDbFile& file,
             const int code = ResponseCode(*loader);
             self->downloads_.erase(self->downloads_.find(loader));
             if (code != 200 || path.empty()) {
-              LOG(WARNING) << "Squishy sync: downloading blob " << sha256
+              LOG(WARNING) << "Executor Browse sync: downloading blob " << sha256
                            << " failed (HTTP " << code << ")";
             }
             std::move(done).Run(code == 200 && !path.empty());

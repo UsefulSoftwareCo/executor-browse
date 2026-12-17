@@ -16,12 +16,14 @@ $sq = "$app\sq.exe"
 $profileDir = "$env:LOCALAPPDATA\squishy-browser\desktop\profile"
 $registration = 'HKCU:\Software\Google\Chrome\NativeMessagingHosts\software.squishy.sq'
 $uninstall = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\SquishyBrowser'
-$link = Join-Path ([Environment]::GetFolderPath('Programs')) 'Squishy Browser.lnk'
-foreach ($path in @($root, "$env:LOCALAPPDATA\squishy-browser", $registration, $uninstall, $link)) {
+$programs = [Environment]::GetFolderPath('Programs')
+$link = Join-Path $programs 'Executor Browse.lnk'
+$legacyLink = Join-Path $programs 'Squishy Browser.lnk'
+foreach ($path in @($root, "$env:LOCALAPPDATA\squishy-browser", $registration, $uninstall, $link, $legacyLink)) {
     if (Test-Path -LiteralPath $path) { throw "Use a fresh account. Found $path" }
 }
 if ($env:SQ_DATA_DIR -or $env:SQ_PORT -or $env:SQUISHY_PROFILE -or $env:SQ_MASTER_KEY -or $env:SQ_TOKEN -or $env:SQ_BIN) {
-    throw 'Remove Squishy configuration overrides from the test account.'
+    throw 'Remove browser configuration overrides from the test account.'
 }
 
 function Test-Signature([string]$Path) {
@@ -32,17 +34,30 @@ function Test-Signature([string]$Path) {
     }
 }
 
-function Install-Squishy([string]$Path) {
+function Install-Browser([string]$Path, [switch]$Previous) {
+    $info = (Get-Item -LiteralPath $Path).VersionInfo
+    $legacy = $Previous -and $info.ProductName -eq 'Squishy Browser'
+    $expectedLink = if ($legacy) { $legacyLink } else { $link }
+    if (!$legacy -and $info.ProductName -ne 'Executor Browse') { throw 'Unexpected Setup product name' }
     $setup = Start-Process -FilePath $Path -ArgumentList '/S' -PassThru
     if (!$setup.WaitForExit(180000) -or $setup.ExitCode -ne 0) { throw "Setup failed ($($setup.ExitCode))" }
-    foreach ($item in @($exe, $sq, $link, $uninstall, "$app\resources\shell\index.html", "$app\Uninstall.exe")) {
+    foreach ($item in @($exe, $sq, $expectedLink, $uninstall, "$app\resources\shell\index.html", "$app\Uninstall.exe")) {
         if (!(Test-Path -LiteralPath $item)) { throw "Missing $item" }
     }
     if ((Get-Item $registration).GetValue('') -ne "$app\software.squishy.sq.json") { throw 'Native host not registered' }
-    Write-Output "Installed $((Get-ItemProperty $uninstall).DisplayVersion)"
+    $entry = Get-ItemProperty $uninstall
+    if ($entry.DisplayName -ne $info.ProductName -or $entry.DisplayVersion -ne $info.FileVersion -or
+        $entry.InstallLocation -ne $app) { throw 'Installed apps entry does not match Setup' }
+    $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($expectedLink)
+    if ($shortcut.TargetPath -ne $exe) { throw 'Unexpected Start shortcut target' }
+    if (!$legacy) {
+        if (Test-Path -LiteralPath $legacyLink) { throw 'Obsolete Start shortcut remains' }
+        if ((Get-Item $exe).VersionInfo.ProductName -ne 'Executor Browse') { throw 'Unexpected browser name' }
+    }
+    Write-Output "Installed $($entry.DisplayName) $($entry.DisplayVersion) and verified Start shortcut"
 }
 
-function Start-Squishy([switch]$Headless) {
+function Start-Browser([switch]$Headless) {
     $flags = '--remote-debugging-port=0 --no-default-browser-check'
     if ($Headless) { $flags += ' --headless' }
     $script:browser = Start-Process -FilePath $exe -ArgumentList $flags -PassThru
@@ -64,7 +79,7 @@ function Start-Squishy([switch]$Headless) {
     throw 'Timed out waiting for the native client and sidecar'
 }
 
-function Stop-Squishy {
+function Stop-Browser {
     $sidecars = @(Get-Process -Name sq -ErrorAction SilentlyContinue | Where-Object Path -eq $sq)
     if ($sidecars.Count -ne 1) { throw "Expected one sidecar, got $($sidecars.Count)" }
     $address = Get-Content -LiteralPath "$profileDir\DevToolsActivePort"
@@ -152,14 +167,14 @@ function Test-Companion {
 }
 
 if ($ExpectedSignerThumbprint) { Test-Signature $Installer }
-if ($PreviousInstaller) { Install-Squishy $PreviousInstaller } else { Install-Squishy $Installer }
-Start-Squishy
+if ($PreviousInstaller) { Install-Browser $PreviousInstaller -Previous } else { Install-Browser $Installer }
+Start-Browser
 $original = $node
 $marker = [guid]::NewGuid().ToString()
 Set-Content -LiteralPath "$profileDir\upgrade-test.txt" -Value $marker
-Stop-Squishy
+Stop-Browser
 if ($PreviousInstaller) {
-    Install-Squishy $Installer
+    Install-Browser $Installer
     Test-BlockedSetup $PreviousInstaller
     Write-Output 'Verified downgrade protection'
 }
@@ -170,20 +185,20 @@ if ($ExpectedSignerThumbprint) {
         ForEach-Object { Test-Signature $_.FullName }
     Write-Output 'Verified all installed Windows signatures'
 }
-Start-Squishy
+Start-Browser
 if ($node -ne $original) { throw 'Device identity changed during relaunch' }
 Test-BlockedSetup $Installer
 Write-Output 'Verified update refusal during use'
 Test-WindowsIntegration
 Test-Companion
-Stop-Squishy
-Start-Squishy -Headless
+Stop-Browser
+Start-Browser -Headless
 if ($node -ne $original) { throw 'Headless profile changed' }
 Test-Companion
-Stop-Squishy
+Stop-Browser
 $proc = Start-Process "$app\Uninstall.exe" -ArgumentList '/S' -Wait -PassThru
 if ($proc.ExitCode -ne 0) { throw 'Uninstaller failed' }
-foreach ($item in @($app, $link, $registration, $uninstall)) {
+foreach ($item in @($app, $link, $legacyLink, $registration, $uninstall)) {
     if (Test-Path -LiteralPath $item) { throw "Uninstall left $item" }
 }
 if ((Get-Content "$profileDir\upgrade-test.txt") -ne $marker) { throw 'Uninstall removed profile data' }

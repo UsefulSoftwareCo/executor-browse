@@ -80,7 +80,7 @@ base::FilePath HostProfile(const base::CommandLine& command,
                           profile != installation.AppendASCII("profile");
     if (!policy_dir.IsAbsolute() || (selected && profile != policy_dir)) {
       fprintf(stderr,
-              "Squishy: select the profile configured by Chromium UserDataDir "
+              "Executor Browse: select the profile configured by Chromium UserDataDir "
               "policy.\n");
       return {};
     }
@@ -116,7 +116,7 @@ std::optional<int> PrepareHostStartup(base::CommandLine& command) {
   // may point the sync client, and with it that token, elsewhere.
   for (const auto& [name, value] : command.GetSwitches()) {
     if (name.starts_with("malleable-sync-")) {
-      fprintf(stderr, "Squishy: --%s is managed by the browser.\n",
+      fprintf(stderr, "Executor Browse: --%s is managed by the browser.\n",
               name.c_str());
       return 1;
     }
@@ -132,7 +132,7 @@ std::optional<int> PrepareHostStartup(base::CommandLine& command) {
   const base::FilePath installation = HostInstallation(command);
   const base::FilePath profile = HostProfile(command, installation);
   if (!profile.IsAbsolute()) {
-    fprintf(stderr, "Squishy: profile must be an absolute path.\n");
+    fprintf(stderr, "Executor Browse: profile must be an absolute path.\n");
     return 1;
   }
 #if BUILDFLAG(IS_WIN)
@@ -141,7 +141,7 @@ std::optional<int> PrepareHostStartup(base::CommandLine& command) {
   if (!malleable_win::EnsurePrivateDirectory(installation) ||
       !malleable_win::EnsurePrivateDirectory(profile)) {
     fprintf(stderr,
-            "Squishy: use a private installation and profile as a standard "
+            "Executor Browse: use a private installation and profile as a standard "
             "user.\n");
     return 1;
   }

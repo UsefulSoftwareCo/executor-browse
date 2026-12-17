@@ -59,9 +59,9 @@ def verify_app(dmg, mount):
         "hdiutil", "attach", "-readonly", "-nobrowse", "-noautoopen", "-mountpoint", mount, dmg,
     ], check=True)
     try:
-        app = mount / "Squishy Browser.app"
+        app = mount / "Executor Browse.app"
         if not app.is_dir() or app.resolve() != app:
-            raise ValueError("Expected a Squishy Browser app on the mounted image")
+            raise ValueError("Expected an Executor Browse app on the mounted image")
         subprocess.run(["codesign", "--verify", "--deep", "--strict", app], check=True)
         requirement = DEVELOPER_ID + f' and identifier "{ACCOUNT}"'
         subprocess.run(["codesign", "--verify", "--strict", "-R=" + requirement, app], check=True)

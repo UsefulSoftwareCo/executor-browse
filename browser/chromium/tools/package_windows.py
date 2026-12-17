@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Build the Squishy Browser Windows x64 installer and portable archive."""
+"""Build the Executor Browse Windows x64 installer and portable archive."""
 
 import argparse
 import hashlib
+import mmap
 import re
 import shutil
 import subprocess
@@ -15,6 +16,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 from runtime_assets import checked, runtime_files
 
 ROOT = Path(__file__).resolve().parents[3]
+PRODUCT = "Executor Browse"
 REQUIRED = (
     "chrome.exe",
     "chrome.dll",
@@ -67,6 +69,30 @@ def check_machine(path):
     raise ValueError(f"Expected x64 Windows image at {path}")
 
 
+def check_product_icons(chromium, files):
+    # Incremental RC builds can miss changes to the ICO referenced by both .rc files.
+    icon = checked(chromium / "branding/chromium.ico").read_bytes()
+    count = int.from_bytes(icon[4:6], "little")
+    directory_end = 6 + 16 * count
+    if icon[:4] != b"\0\0\1\0" or not count or len(icon) < directory_end:
+        raise ValueError("Invalid Chromium icon directory")
+    frames = []
+    for index in range(count):
+        size, offset = struct.unpack_from("<II", icon, 6 + 16 * index + 8)
+        if not size or offset < directory_end or offset + size > len(icon):
+            raise ValueError("Invalid Chromium icon frame")
+        frames.append(icon[offset:offset + size])
+    for name in ("chrome.exe", "chrome.dll"):
+        with (
+            files[name].open("rb") as stream,
+            mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as image,
+        ):
+            if any(image.find(frame) < 0 for frame in frames):
+                raise ValueError(
+                    f"Stale product icon in {name}. Rebuild the Chromium Windows resources."
+                )
+
+
 def runtime(build, sidecar, root):
     checked(build, True)
     source = build.parents[1]
@@ -110,6 +136,7 @@ def runtime(build, sidecar, root):
     for name, path in files.items():
         if Path(name).suffix.lower() in (".exe", ".dll"):
             check_machine(path)
+    check_product_icons(chromium, files)
     for path in locales.iterdir():
         if re.fullmatch(
             r"[a-z]{2,3}(?:-[A-Z]{2}|-419)?(?:_(?:FEMININE|MASCULINE|NEUTER))?\.pak",
@@ -146,16 +173,27 @@ def sign(path, thumbprint):
     subprocess.run(["signtool.exe", "verify", "/pa", path], check=True, stdout=sys.stderr)
 
 
-def package(build, output, root=ROOT, *, sidecar, installer=None, certificate=None):
+def package(
+    build, output, root=ROOT, *, sidecar, installer=None, installer_version=None, certificate=None
+):
     files = runtime(build, sidecar, root)
     if certificate is not None and not re.fullmatch(r"[0-9a-fA-F]{40}", certificate):
         raise ValueError("Expected a certificate thumbprint")
     if installer and (installer.parent != output.parent or installer == output):
         raise ValueError("Use separate installer and archive names in one directory")
+    if installer:
+        if installer_version is None:
+            import tomllib
+
+            installer_version = tomllib.loads((root / "Cargo.toml").read_text())["package"]["version"]
+        if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", installer_version):
+            raise ValueError("Expected an X.Y.Z version")
+    elif installer_version is not None:
+        raise ValueError("An installer version requires an installer")
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as temp:
-        stage = Path(temp).resolve() / "Squishy Browser"
-        archive = stage.parent / "squishy.zip"
+        stage = Path(temp).resolve() / PRODUCT
+        archive = stage.parent / "portable.zip"
         with ZipFile(archive, "w", compression=ZIP_DEFLATED) as bundle:
             for name, path in sorted(files.items()):
                 target = stage / name
@@ -163,16 +201,11 @@ def package(build, output, root=ROOT, *, sidecar, installer=None, certificate=No
                 shutil.copyfile(path, target)
                 if certificate and target.suffix.lower() in (".dll", ".exe"):
                     sign(target, certificate)
-                bundle.write(target, f"Squishy Browser/{name}")
+                bundle.write(target, f"{PRODUCT}/{name}")
         artifacts = [(archive, output)]
         if installer:
-            import tomllib
-
-            version = tomllib.loads((root / "Cargo.toml").read_text())["package"]["version"]
-            if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
-                raise ValueError("Expected an X.Y.Z version")
-            setup = stage.parent / "SquishyInstaller.exe"
-            args = [f"-DSOURCE={stage}", f"-DOUTPUT={setup}", f"-DVERSION={version}"]
+            setup = stage.parent / "Setup.exe"
+            args = [f"-DSOURCE={stage}", f"-DOUTPUT={setup}", f"-DVERSION={installer_version}"]
             if certificate:
                 args.append(f"-DCERTIFICATE={certificate}")
             subprocess.run([
@@ -196,6 +229,7 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("--sidecar", type=Path, required=True, help="Release build of sq.exe")
     parser.add_argument("--installer", type=Path, help="Build Setup using NSIS 3 (Python 3.11+)")
+    parser.add_argument("--installer-version", help="Setup X.Y.Z version (defaults to Cargo.toml)")
     signing = parser.add_mutually_exclusive_group(required=True)
     signing.add_argument("--certificate", help="Sign with SignTool using this certificate thumbprint")
     signing.add_argument("--unsigned", action="store_true", help="Private test builds only")
@@ -203,5 +237,5 @@ if __name__ == "__main__":
     package(
         options.build.absolute(), options.output.absolute(),
         sidecar=options.sidecar, installer=options.installer and options.installer.absolute(),
-        certificate=options.certificate,
+        installer_version=options.installer_version, certificate=options.certificate,
     )
