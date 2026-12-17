@@ -112,7 +112,12 @@ a running browser or a downgrade. Check the renderer sandbox and confirm that
 the Chrome extension can connect. Use synthetic data to test pairing, code
 reuse rejection and sync with a second machine on a private network.
 
-Updates are manual. Close the browser and any companion commands, then run
-the newer verified installer. Setup stages the complete replacement before
+Updates are manual. With sync on, closing the last window leaves Squishy
+running so paired devices can still reach it. Open Squishy again from
+Start, open Settings, click the Sync switch and choose **Pause until
+restart**. Then close all browser windows and companion commands before
+updating or uninstalling. Sync resumes the next time you open Squishy.
+
+Run the newer verified installer. Setup stages the complete replacement before
 switching application directories. It keeps profile data outside the program
 directory. A ZIP upgrade uses a fresh extraction directory.
