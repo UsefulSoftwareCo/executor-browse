@@ -48,7 +48,11 @@ async function verify(browser, width) {
         for (const entry of list.getEntries()) {
           window.shifts.push({
             value: entry.value,
-            sources: entry.sources.map((s) => s.node?.parentElement?.className),
+            sources: entry.sources.map(({ node, previousRect, currentRect }) => ({
+              name: node?.className || node?.parentElement?.className,
+              from: [previousRect.x, previousRect.y, previousRect.width, previousRect.height],
+              to: [currentRect.x, currentRect.y, currentRect.width, currentRect.height],
+            })),
           });
         }
       }).observe({ type: "layout-shift", buffered: true });
@@ -61,26 +65,26 @@ async function verify(browser, width) {
     page.evaluate(
       () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))),
     );
-  const geometry = async () => {
+  const geometry = async (selectors) => {
     await settle();
-    return page.evaluate(() => {
+    return page.evaluate((selectors) => {
       const rect = (selector) => {
         const { x, y, width, height } = document.querySelector(selector).getBoundingClientRect();
         return [x, y, width, height];
       };
-      return Object.fromEntries(
-        [
-          ".omnibox",
-          ".settings-back",
-          ".agent-task button",
-          ".agent-repair summary",
-          ".agent-repair > button",
-          ".setup-group > .setup-row > .settings-row > .setup-expand",
-          ".setup-group",
-        ].map((selector) => [selector, rect(selector)]),
-      );
-    });
+      return Object.fromEntries(selectors.map((selector) => [selector, rect(selector)]));
+    }, selectors);
   };
+  const agentGeometry = () =>
+    geometry([
+      ".omnibox",
+      ".settings-back",
+      ".agent-task button",
+      ".agent-repair summary",
+      ".agent-repair > button",
+      ".setup-group > .setup-row > .settings-row > .setup-expand",
+      ".setup-group",
+    ]);
   try {
     await page.goto(origin);
     await button("Connect an agent").waitFor();
@@ -88,7 +92,7 @@ async function verify(browser, width) {
     await button("Connect an agent").press("Enter");
     await button("Copy Agent prompt").waitFor();
     await page.locator(".settings-page h2:focus").waitFor();
-    const initial = await geometry();
+    const initial = await agentGeometry();
     const host = await bridge.invoke("hosting.getStatus", {});
     await page.evaluate(() => (window.shifts.length = 0));
     await emit({ _tag: "HostingStatusChanged", status: { ...host, transportReady: false } });
@@ -103,29 +107,29 @@ async function verify(browser, width) {
     );
     await emit({ _tag: "HostingStatusChanged", status: host });
     await button("Copy Agent prompt").waitFor();
-    assert.deepEqual(await geometry(), initial);
+    assert.deepEqual(await agentGeometry(), initial);
     assert.deepEqual(await page.evaluate(() => window.shifts), []);
     await page.evaluate(() => (window.shifts.length = 0));
     await button("Copy Agent prompt").click();
     await button("Agent prompt copied").waitFor();
-    assert.deepEqual(await geometry(), initial);
+    assert.deepEqual(await agentGeometry(), initial);
     await button("Check requests").click();
     await page.getByText("No pending requests.", { exact: false }).first().waitFor();
-    assert.deepEqual(await geometry(), initial);
+    assert.deepEqual(await agentGeometry(), initial);
     await button("Copy Agent prompt").waitFor();
-    assert.deepEqual(await geometry(), initial);
+    assert.deepEqual(await agentGeometry(), initial);
     assert.deepEqual(await page.evaluate(() => window.shifts), []);
     await button("Manage").press("Enter");
     const name = page.getByLabel("Agent or script name");
     await name.waitFor();
     await name.fill("My agent");
-    const managed = await geometry();
+    const managed = await agentGeometry();
     await page.evaluate(() => (window.shifts.length = 0));
     pending = [request];
     await emit({ _tag: "AgentAccessChanged" });
     const review = button("Review request from Editor · abc123456");
     await review.waitFor();
-    assert.deepEqual(await geometry(), managed);
+    assert.deepEqual(await agentGeometry(), managed);
     assert.equal(
       await name.evaluate((input) => input === document.activeElement && input.value === "My agent"),
       true,
@@ -137,13 +141,72 @@ async function verify(browser, width) {
     pending = [];
     await emit({ _tag: "AgentAccessChanged" });
     await button("Copy Agent prompt").waitFor();
-    assert.deepEqual(await geometry(), managed);
+    assert.deepEqual(await agentGeometry(), managed);
     assert.deepEqual(await page.evaluate(() => window.shifts), []);
     await button("All settings").press("Enter");
     await page.locator('.settings-index [aria-label="Agents"]:focus').waitFor();
     await button("Sync").press("Enter");
     await page.locator(".settings-page h2:focus").waitFor();
+    const toggle = page.getByRole("switch", { name: "Sync on this device" });
+    const cycleSync = async (selectors) => {
+      await toggle.waitFor();
+      const layout = () =>
+        geometry([
+          ".sync-section",
+          ".sync-heading",
+          ".host-state",
+          '[role="switch"]',
+          ".sync-description",
+          ".sync-setup",
+          ".sync-section .agent-help",
+          ...selectors,
+        ]);
+      const before = await layout();
+      await page.evaluate(() => (window.shifts.length = 0));
+      await toggle.click();
+      await button("Copy device ID").waitFor();
+      assert.equal(await toggle.getAttribute("aria-checked"), "true");
+      assert.deepEqual(await layout(), before);
+      assert.deepEqual(await page.evaluate(() => window.shifts), []);
+      const running = await bridge.invoke("hosting.getStatus", {});
+      await emit({ _tag: "HostingStatusChanged", status: { ...running, irohOnline: false } });
+      await page.locator(".host-state", { hasText: "Offline" }).waitFor();
+      assert.deepEqual(await layout(), before);
+      await emit({
+        _tag: "HostingStatusChanged",
+        status: { ...running, running: false, localBackendRunning: false, transportReady: false },
+      });
+      await page.locator(".host-state", { hasText: "Paused" }).waitFor();
+      assert.equal(await page.getByText("Local MCP remains available.", { exact: false }).isVisible(), false);
+      assert.deepEqual(await layout(), before);
+      await emit({ _tag: "HostingStatusChanged", status: running });
+      await page.locator(".host-state", { hasText: "Syncing" }).waitFor();
+      await toggle.click();
+      await button("Pause until restart").click();
+      await page.locator(".host-state", { hasText: "Paused" }).waitFor();
+      await page.getByText("Local MCP remains available.", { exact: true }).waitFor();
+      assert.deepEqual(await layout(), before);
+      assert.deepEqual(await page.evaluate(() => window.shifts), []);
+      await toggle.click();
+      await page.locator(".host-state", { hasText: "Off" }).waitFor();
+      assert.deepEqual(await layout(), before);
+      await toggle.click();
+      await button("Copy device ID").waitFor();
+      await toggle.click();
+      await button("Turn off sync").click();
+      await button("Copy device ID").waitFor({ state: "detached" });
+      assert.equal(await toggle.getAttribute("aria-checked"), "false");
+      assert.deepEqual(await layout(), before);
+      assert.deepEqual(await page.evaluate(() => window.shifts), []);
+    };
+    await cycleSync([
+      ".sync-setup b",
+      ".vault-choices",
+      ".pairing-actions button:first-child",
+      ".pairing-actions button:last-child",
+    ]);
     await button("Enter pairing code").click();
+    await cycleSync(['[aria-label="Pairing code"]', ".sync-setup .actions"]);
     await page.getByLabel("Pairing code", { exact: true }).fill("sample");
     pending = [request];
     await emit({ _tag: "AgentAccessChanged" });
@@ -172,7 +235,8 @@ for (const engine of [chromium, webkit]) {
       : {},
   );
   try {
-    await Promise.all([1152, 704, 390].map((width) => verify(browser, width)));
+    const results = await Promise.allSettled([1152, 820, 704, 390].map((width) => verify(browser, width)));
+    for (const result of results) if (result.status === "rejected") throw result.reason;
   } finally {
     await browser.close();
   }

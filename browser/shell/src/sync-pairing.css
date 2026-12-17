@@ -18,7 +18,6 @@
 .sync-description details[open] {
   width: 100%;
 }
-.sync-controls,
 .host-state,
 .vault-choices,
 .identity-spaces,
@@ -33,19 +32,44 @@
   flex: none;
 }
 .sync-controls {
-  gap: 14px;
+  display: grid;
+  flex: 1;
+  grid-template-columns: minmax(0, 1fr) 5.25rem 36px;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+}
+.sync-controls .host-state {
+  grid-column: 2;
+}
+.sync-hint {
+  display: grid;
+}
+.sync-hint > span {
+  grid-area: 1 / 1;
+}
+.sync-hint [aria-hidden="true"] {
+  visibility: hidden;
 }
 .host-state {
   font-size: 13px;
   color: light-dark(#5d606b, #c4c5ce);
 }
 .settings-page .sync-section .device-id {
+  justify-self: end;
+  max-width: 100%;
+  min-width: 0;
   min-height: 24px;
+  white-space: nowrap;
   padding: 3px 6px;
   background: transparent;
   box-shadow: none;
   font-size: 12px;
   color: light-dark(#656671, #adaeb9);
+}
+.device-id code {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .settings-page .device-id svg {
   width: 13px;
@@ -74,7 +98,7 @@
   box-shadow: 0 1px 3px #0003;
 }
 .settings-page [role="switch"][aria-checked="true"]::before {
-  margin-left: auto;
+  transform: translateX(14px);
 }
 .sync-setup,
 .devices,
@@ -225,20 +249,9 @@
     display: grid;
     grid-template-columns: minmax(0, 1fr);
   }
-  .settings-page .sync-heading {
-    align-items: flex-start;
-  }
-  .sync-controls {
-    gap: 8px;
-  }
-  .sync-heading .device-id {
-    order: 1;
-    width: 100%;
-    justify-content: flex-end;
-  }
-  .sync-heading .sync-controls {
-    flex: 1;
-    flex-wrap: wrap;
-    justify-content: flex-end;
+}
+@container (max-width: 355px) {
+  .sync-controls .device-id code {
+    display: none;
   }
 }

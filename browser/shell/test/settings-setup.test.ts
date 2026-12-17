@@ -293,10 +293,14 @@ it.effect("Windows names the bundled executable and uses the configured MCP port
 
 it.effect("sync onboarding opens hosting controls directly", () =>
   Effect.gen(function* () {
-    yield* recordingBridge({}).install;
-    const page = yield* TestHost.mount(SettingsPage, { initialSection: "sync" });
-    yield* TestHost.settle;
+    const bridge = recordingBridge({});
+    yield* bridge.install;
+    const { page, click } = yield* settings("sync");
     expect(page.all(text("Enter pairing code"))).toHaveLength(1);
+    expect(page.get(text("Create pairing code")).attrs?.disabled).toBeDefined();
+    expect(page.get(label("Share identity Personal")).attrs?.disabled).toBeDefined();
+    yield* click(text("Create pairing code"));
+    expect(Array.some(bridge.calls, ({ method }) => method === "hosting.pair")).toBe(false);
     expect(Locator.textOf(page.all(Locator.tag("h3"))[0])).toBe("Sync");
     expect(page.all(label("Copy Agent prompt"))).toHaveLength(0);
     expect(page.all(label("Copy Sync prompt"))).toHaveLength(1);

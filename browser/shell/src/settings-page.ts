@@ -136,7 +136,7 @@ const Msg = UiSchema.TaggedEnum({
   Directory: { value: S.String },
   Apply: {},
   Recover: {},
-  Finished: { notice: S.String },
+  Finished: { notice: S.NullOr(S.String) },
   Failed: { reason: S.String },
 });
 
@@ -309,7 +309,7 @@ const connect = Command.make("shell/Connect", { args: { code: Token } }, ({ code
 
 const finish = <R>(
   command: Command.Unmatched<{ readonly ok: boolean }, string, R, "Effect">,
-  notice: string,
+  notice: string | null,
 ) =>
   command.pipe(
     Command.match({
@@ -1056,17 +1056,27 @@ type SyncModel = {
   readonly pairVaultIds: readonly string[];
 };
 
+function syncHint(h: H, active: boolean, off: string, on: string | View.Children<typeof Msg.Type, never>) {
+  return h.small
+    .class("sync-hint")
+    .children(
+      h.span.attr("aria-hidden", active ? "true" : "false").children(off),
+      h.span.attr("aria-hidden", active ? "false" : "true").children(on),
+    );
+}
+
 function connectSetup(h: H, m: SyncModel, enabled: boolean) {
   const { busy } = m;
   const code = m.code.pipe(Redacted.value, Str.trim);
 
   return h.div.class("sync-setup").children(
     h.b("Enter pairing code"),
-    enabled &&
-      h.small
-        .class("settings-feedback")
-        .children("Turn off sync above to connect to another device. Your code will stay here."),
-    h.small("Paste a code or drop a QR image from your other device."),
+    syncHint(
+      h,
+      enabled,
+      "Paste a code or drop a QR image from your other device.",
+      "Turn off sync above to connect. Your code will stay here.",
+    ),
     h.div.class("settings-form").children(
       h.input
         .attr("aria-label", "Pairing code")
@@ -1368,37 +1378,37 @@ function pairingSetup(h: H, status: Shell.HostingStatus, m: SyncModel, vaults: r
   }
 
   return h.div.class("sync-setup").children(
-    h.div
-      .class("settings-row")
-      .children(
-        h.b("Pair a device"),
-        status.running &&
-          vaultSelection(
-            h,
-            "Share",
-            vaults,
-            m.pairVaultIds.length === 0 ? Array.map(vaults, (vault) => vault.vaultId) : m.pairVaultIds,
-            busy || pairing !== null,
-            "Share identity",
-            (vaultId) => Msg.TogglePairVault({ vaultId }),
-          ),
+    h.div.class("settings-row").children(
+      h.b("Pair a device"),
+      vaultSelection(
+        h,
+        "Share",
+        vaults,
+        m.pairVaultIds.length === 0 ? Array.map(vaults, (vault) => vault.vaultId) : m.pairVaultIds,
+        !status.running || busy || pairing !== null,
+        "Share identity",
+        (vaultId) => Msg.TogglePairVault({ vaultId }),
       ),
+    ),
     pairing !== null && status.running
       ? invitation(h, m.setup, pairing)
       : [
-          !status.running &&
-            status.restoreRequired !== true &&
-            !status.enabled &&
-            h.small("Turn on sync to create a code, or enter one from another device."),
-          status.running &&
-            h.small("Only pair with devices you trust. They can control this browser and use your accounts."),
+          syncHint(
+            h,
+            status.running,
+            status.enabled
+              ? "Turn off sync above to connect to another device."
+              : status.restoreRequired
+                ? "You can enter a code from another device."
+                : "Turn on sync to create a code, or enter one from another device.",
+            "Only pair with devices you trust. They can control this browser and use your accounts.",
+          ),
           h.div.class("actions", "pairing-actions").children(
-            status.running &&
-              h.button
-                .class("primary")
-                .disabled(busy)
-                .on("click", Msg.Pair())
-                .children(spaceSymbol(h, "lucide:qr-code"), "Create pairing code"),
+            h.button
+              .class(status.running && "primary")
+              .disabled(!status.running || busy)
+              .on("click", Msg.Pair())
+              .children(spaceSymbol(h, "lucide:qr-code"), "Create pairing code"),
             h.button
               .disabled(busy)
               .on("click", Msg.Setup({ open: true }))
@@ -1442,14 +1452,20 @@ function hosting(h: H, status: Shell.HostingStatus, m: SyncModel, vaults: readon
         !restore && syncSwitch(h, status, m),
       ),
     ),
-    h.div
-      .class("sync-description")
-      .children(h.small("Keep bookmarks, history and sign-ins in sync across devices."), sharedData(h)),
-    paused &&
-      h.small(
-        "Sync will resume when you restart Squishy.",
-        status.localBackendRunning === true && " Local MCP remains available.",
+    h.div.class("sync-description").children(
+      syncHint(
+        h,
+        paused,
+        "Keep bookmarks, history and sign-ins in sync across devices.",
+        [
+          "Sync will resume when you restart Squishy.",
+          h.span
+            .attr("aria-hidden", status.localBackendRunning === true ? "false" : "true")
+            .children(" Local MCP remains available."),
+        ],
       ),
+      sharedData(h),
+    ),
     restore &&
       !m.connecting &&
       h.div.class("settings-row").children(
@@ -1700,7 +1716,10 @@ const Settings = Html.component({
     Scanned: ($, { code }) =>
       $.model.connecting ? $.evolve({ busy: false, code, connectError: "" }) : $.evolve({ busy: false }),
     Pair: ($) =>
-      $.model.busy
+      $.model.busy ||
+      !AsyncResult.isSuccess($.queries.hosting) ||
+      !$.queries.hosting.value.running ||
+      $.queries.hosting.value.remoteHost !== undefined
         ? $.model
         : $.evolve({ busy: true, error: "" }).run(
             pair.make($.model.pairVaultIds.length === 0 ? {} : { vaultIds: $.model.pairVaultIds }),
@@ -1948,10 +1967,9 @@ const Settings = Html.component({
     StopOptions: ($, { open }) => $.evolve({ stopOptions: open }),
     Enable: ($, { enabled }) =>
       $.evolve({ busy: true, stopOptions: false }).run(
-        finish(Shell.SetHostingEnabled.make({ enabled }), enabled ? "Sync turned on" : "Sync turned off"),
+        finish(Shell.SetHostingEnabled.make({ enabled }), null),
       ),
-    Stop: ($) =>
-      $.evolve({ busy: true, stopOptions: false }).run(finish(Shell.StopHosting.make({}), "Sync paused")),
+    Stop: ($) => $.evolve({ busy: true, stopOptions: false }).run(finish(Shell.StopHosting.make({}), null)),
     Directory: ($, { value }) => $.evolve({ dir: value }),
     Apply: ($) =>
       $.evolve({ busy: true }).run(
@@ -1961,7 +1979,8 @@ const Settings = Html.component({
       $.evolve({ busy: true, dir: "" }).run(finish(Shell.ResetToStockUi.make({}), "Stock UI restored")),
     Finished: ($, { notice }) => {
       if ($.props.reviewRequestId !== undefined) return $.emit(Events.Closed());
-      const next = $.evolve({ busy: false, reviewId: null, error: "" }).run(notifySuccess(notice));
+      const done = $.evolve({ busy: false, reviewId: null, error: "" });
+      const next = notice === null ? done : done.run(notifySuccess(notice));
       return $.model.reviewId === null
         ? next
         : next
