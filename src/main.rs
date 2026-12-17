@@ -42,7 +42,7 @@ struct Cli {
     /// Loopback port of the daemon.
     #[arg(long, global = true, env = "SQ_PORT", default_value_t = 7543)]
     port: u16,
-    /// Data directory (default ~/.squishy).
+    /// Directory for local sync data and credentials.
     #[arg(long, global = true, env = "SQ_DATA_DIR")]
     data_dir: Option<PathBuf>,
     /// Bearer token for client commands (default: <data_dir>/local.token).
@@ -113,7 +113,7 @@ enum Cmd {
         /// Never auto-launch Chromium (it still starts on explicit browser commands).
         #[arg(long)]
         no_browser: bool,
-        /// Headed Chromium (needs DISPLAY/WAYLAND_DISPLAY on Linux; also SQUISHY_HEADED=1).
+        /// Show Chromium windows (requires DISPLAY or WAYLAND_DISPLAY on Linux).
         #[arg(long)]
         headed: bool,
         /// Run as the Executor Browse sidecar (requires a control token).
@@ -488,7 +488,7 @@ async fn serve(opts: ServeOptions) -> Result<()> {
         let vb = state.browser.vault(&default_vault);
         tokio::spawn(async move {
             if let Err(err) = vb.ensure_started().await {
-                eprintln!("[squishy] headless Chromium startup warning: {err:#}");
+                eprintln!("[Executor Browse] headless Chromium startup warning: {err:#}");
             }
         });
     }
@@ -621,7 +621,9 @@ fn client_token(cli_token: Option<String>, data_dir: Option<PathBuf>, port: u16)
             .filter(|(managed_port, _, _)| *managed_port == port)
             .map(|(_, _, dir)| dir)
     };
-    let dir = resolve_data_dir(data_dir.or_else(managed))?;
+    let data_dir = data_dir.or_else(managed);
+    let default_dir = data_dir.is_none();
+    let dir = resolve_data_dir(data_dir)?;
     let path = token_path(&dir);
     #[cfg(windows)]
     if windows::bundled() && !path.is_file() {
@@ -633,10 +635,12 @@ fn client_token(cli_token: Option<String>, data_dir: Option<PathBuf>, port: u16)
     std::fs::read_to_string(&path)
         .map(|t| t.trim().to_string())
         .with_context(|| {
-            format!(
-                "No token at {} — start `sq serve` first or pass --token / SQ_TOKEN",
-                path.display()
-            )
+            let location = if default_dir {
+                "in the default data directory".to_owned()
+            } else {
+                format!("at {}", path.display())
+            };
+            format!("No token {location}. Start `sq serve` first or pass --token / SQ_TOKEN")
         })
 }
 

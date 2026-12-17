@@ -1530,7 +1530,7 @@ fn compact_on_startup(db: &mut Connection, ctx: &Ctx) -> Result<()> {
     tx.commit()?;
     if rows > 0 {
         eprintln!(
-            "[squishy] compacted {rows} superseded sync ops ({:.1} MB of payload)",
+            "[Executor Browse] compacted {rows} superseded sync ops ({:.1} MB of payload)",
             bytes as f64 / (1024.0 * 1024.0)
         );
         for vault in ctx.keyring.vault_ids() {
@@ -1554,7 +1554,7 @@ fn compact_on_startup(db: &mut Connection, ctx: &Ctx) -> Result<()> {
             Ok(()) => {
                 db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
             }
-            Err(err) => eprintln!("[squishy] sync.sqlite3 VACUUM failed: {err}"),
+            Err(err) => eprintln!("[Executor Browse] sync.sqlite3 VACUUM failed: {err}"),
         }
     }
     Ok(())
@@ -2440,7 +2440,7 @@ impl SyncStore {
         // Maintenance only: a failure (e.g. a full disk) is reported and retried next start,
         // while appends keep compacting inline.
         if let Err(err) = compact_on_startup(&mut db, &ctx) {
-            eprintln!("[squishy] startup sync_ops compaction failed: {err:#}");
+            eprintln!("[Executor Browse] startup sync_ops compaction failed: {err:#}");
         }
 
         let (ops_tx, _) = broadcast::channel(4096);

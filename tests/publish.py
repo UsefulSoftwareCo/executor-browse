@@ -135,6 +135,22 @@ class PublishTests(unittest.TestCase):
         self.run_cli("--publish", error="PUT")
         self.assertEqual(self.writes[-1][:2], ("PUT", WORKER))
 
+    def test_retained_downloads_cannot_override_the_current_installer(self):
+        old = self.site.parent / "previous"
+        stage.stage(self.site.parent, old, "0.3.0", partial=True)
+        (old / "install").write_bytes(b"previous installer")
+        self.run_cli("--retain", str(old), "--publish")
+        uploaded = {path.split("/")[-1]: data for _, path, data, _ in self.writes if path.startswith(OBJECTS)}
+        self.assertEqual(uploaded["install"], self.files["install"])
+        self.assertEqual(uploaded["stable.txt"], b"0.4.0\n")
+        self.assertIn(b"/sq/0.3.0/sq-linux-x64", self.writes[-3][2])
+        self.assertIn(b"/sq/0.4.0/sq-linux-x64", self.writes[-3][2])
+        self.writes.clear()
+        self.run_cli("--retain", str(self.site), "--publish", error="duplicate release")
+        (old / "0.3.0/sq-linux-x64").write_bytes(b"changed")
+        self.run_cli("--retain", str(old), "--publish", error="SHA256SUMS")
+        self.assertFalse(self.writes)
+
     def test_partial_publish_and_republish(self):
         self.run_cli("--publish")
         self.assertEqual(self.connect.call_args.args[0], "api.cloudflare.com")

@@ -10,7 +10,7 @@ use std::{
 use std::{fs::Permissions, os::unix::fs::PermissionsExt};
 use tempfile::{NamedTempFile, TempPath};
 
-const BASE: &str = "https://squishy.software/sq";
+const BASE: &str = "https://executor.sh/browse/sq";
 const METADATA_LIMIT: u64 = 64 * 1024;
 const BINARY_LIMIT: u64 = 512 * 1024 * 1024;
 
@@ -162,7 +162,7 @@ mod tests {
     fn current_or_older_stops_after_stable() {
         for stable in ["0.10.0\n", "0.9.99", "0.0.0\n"] {
             let result = retrieve("0.10.0", ASSET, |url, path, _| {
-                assert_eq!(url, "https://squishy.software/sq/stable.txt");
+                assert_eq!(url, "https://executor.sh/browse/sq/stable.txt");
                 Ok(fs::write(path, stable)?)
             });
             assert!(result.unwrap().is_none());
@@ -189,7 +189,7 @@ mod tests {
             "18446744073709551616.0.0",
         ] {
             let result = retrieve("0.1.0", ASSET, |url, path, _| {
-                assert_eq!(url, "https://squishy.software/sq/stable.txt");
+                assert_eq!(url, "https://executor.sh/browse/sq/stable.txt");
                 Ok(fs::write(path, stable)?)
             });
             assert!(result.is_err(), "{stable:?}");
@@ -224,12 +224,12 @@ mod tests {
             #[cfg(unix)]
             assert_eq!(path.metadata()?.permissions().mode() & 0o111, 0);
             match url {
-                "https://squishy.software/sq/stable.txt" => fs::write(path, "0.10.0\n")?,
-                "https://squishy.software/sq/0.10.0/SHA256SUMS" => fs::write(
+                "https://executor.sh/browse/sq/stable.txt" => fs::write(path, "0.10.0\n")?,
+                "https://executor.sh/browse/sq/0.10.0/SHA256SUMS" => fs::write(
                     path,
                     format!("{}  sq-darwin-arm64\n{ABC}  {ASSET}\n", "0".repeat(64)),
                 )?,
-                "https://squishy.software/sq/0.10.0/sq-linux-x64" => fs::write(path, data)?,
+                "https://executor.sh/browse/sq/0.10.0/sq-linux-x64" => fs::write(path, data)?,
                 _ => panic!("Unexpected URL {url}"),
             }
             Ok(())

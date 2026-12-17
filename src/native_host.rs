@@ -93,7 +93,7 @@ async fn respond(options: &Options, message: &Value) -> Value {
         _ => return json!({ "ok": false, "error": "Unsupported native host message" }),
     };
     reply.unwrap_or_else(|err| {
-        eprintln!("[squishy native-host] {err:#}");
+        eprintln!("[Executor Browse native-host] {err:#}");
         json!({ "ok": false, "version": env!("CARGO_PKG_VERSION"), "error": format!("{err:#}") })
     })
 }

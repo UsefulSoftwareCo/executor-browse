@@ -78,9 +78,12 @@ fn repeatable_install_update_and_uninstall_preserve_user_config() -> Result<()> 
 
     let configured = fs::read_to_string(&claude)?;
     let mut settings: Value = serde_json::from_str(&configured)?;
-    assert_eq!(settings["mcpServers"]["squishy"]["command"], json!(binary));
     assert_eq!(
-        settings["mcpServers"]["squishy"]["args"],
+        settings["mcpServers"]["executor-browse"]["command"],
+        json!(binary)
+    );
+    assert_eq!(
+        settings["mcpServers"]["executor-browse"]["args"],
         json!(["--port", "29114", "mcp"])
     );
     assert_eq!(
@@ -93,7 +96,7 @@ fn repeatable_install_update_and_uninstall_preserve_user_config() -> Result<()> 
     assert!(text.contains("# Keep this comment"));
     assert_eq!(config["model"].as_str(), Some("fixture"));
     assert_eq!(
-        config["mcp_servers"]["squishy"]["command"].as_str(),
+        config["mcp_servers"]["executor-browse"]["command"].as_str(),
         binary.to_str()
     );
 
@@ -102,7 +105,7 @@ fn repeatable_install_update_and_uninstall_preserve_user_config() -> Result<()> 
     assert_eq!(fs::read_to_string(&claude)?, configured);
     assert_eq!(fs::read_to_string(&codex)?, text);
 
-    settings["mcpServers"]["squishy"]["command"] = json!("my-custom-wrapper");
+    settings["mcpServers"]["executor-browse"]["command"] = json!("my-custom-wrapper");
     fs::write(&claude, settings.to_string())?;
     home.success(&["uninstall"])?;
     assert!(!binary.exists());
@@ -116,7 +119,7 @@ fn repeatable_install_update_and_uninstall_preserve_user_config() -> Result<()> 
         after.parse::<DocumentMut>()?["model"].as_str(),
         Some("fixture")
     );
-    assert!(!after.contains("squishy"));
+    assert!(!after.contains("squishy") && !after.contains("executor-browse"));
     Ok(())
 }
 

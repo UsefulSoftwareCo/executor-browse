@@ -782,7 +782,9 @@ pub struct TypeRequest {
 }
 
 pub fn discover_chromium() -> Result<PathBuf> {
-    let explicit = std::env::var_os("SQUISHY_CHROME").map(PathBuf::from);
+    let explicit = std::env::var_os("SQ_CHROME")
+        .or_else(|| std::env::var_os("SQUISHY_CHROME"))
+        .map(PathBuf::from);
     #[cfg(windows)]
     let explicit = explicit.or_else(|| {
         let chrome = std::env::current_exe().ok()?.parent()?.join("chrome.exe");
@@ -900,7 +902,7 @@ fn find_chromium(
         }
     }
     bail!(
-        "Could not find Chromium. Install Chromium or Google Chrome, run npx playwright install chromium, or set SQUISHY_CHROME to a Chromium executable."
+        "Could not find Chromium. Install Chromium or Google Chrome, run npx playwright install chromium, or set SQ_CHROME to a Chromium executable."
     )
 }
 
@@ -951,7 +953,7 @@ async fn read_devtools_url(
                 || (line.contains("sandbox/linux/services/credentials.cc")
                     && line.contains("Permission denied"))
             {
-                failure = "Chromium could not start its sandbox. Install a system package with sandbox support, such as the Ubuntu .deb for Executor Browse or Google Chrome. To select an installed browser, set SQUISHY_CHROME before restarting sq.";
+                failure = "Chromium could not start its sandbox. Install a system package with sandbox support, such as the Ubuntu .deb for Executor Browse or Google Chrome. To select an installed browser, set SQ_CHROME before restarting sq.";
             }
         }
     }
@@ -1669,7 +1671,7 @@ impl VaultBrowser {
         {
             Ok(info) => info,
             Err(err) => {
-                eprintln!("[squishy] hydrate {origin} failed: {err:#}");
+                eprintln!("[Executor Browse] hydrate {origin} failed: {err:#}");
                 None
             }
         };
@@ -2225,7 +2227,7 @@ mod linux_launch_tests {
                 .unwrap_err()
                 .to_string();
             assert!(
-                err.contains("sandbox") && err.contains("SQUISHY_CHROME"),
+                err.contains("sandbox") && err.contains("SQ_CHROME"),
                 "{err}"
             );
             assert!(!err.contains("private") && !err.contains(reason));

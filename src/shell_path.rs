@@ -10,7 +10,8 @@ use tempfile::NamedTempFile;
 
 const PROFILE: [&str; 3] = [".bash_profile", ".bash_login", ".profile"];
 const FISH: &str = ".config/fish/config.fish";
-const MARKER: &str = "# squishy PATH";
+const MARKER: &str = "# Executor Browse PATH";
+const LEGACY_MARKER: &str = "# squishy PATH";
 
 pub fn install(home: &Path) -> Result<()> {
     let shell = env::var_os("SHELL").unwrap_or_default();
@@ -84,11 +85,10 @@ fn edit(home: &Path, file: &str, install: bool) -> Result<()> {
     } else {
         r#"case ":${PATH-}:" in *:"$HOME/.local/bin":*) ;; *) export PATH="$HOME/.local/bin${PATH:+:$PATH}" ;; esac"#
     };
-    update(&path, &format!("{command} {MARKER}"), install)
-        .with_context(|| format!("Cannot update {}", path.display()))
+    update(&path, command, install).with_context(|| format!("Cannot update {}", path.display()))
 }
 
-fn update(path: &Path, line: &str, install: bool) -> Result<()> {
+fn update(path: &Path, command: &str, install: bool) -> Result<()> {
     let metadata = match fs::symlink_metadata(path) {
         Ok(meta) if meta.is_file() => Some(meta),
         Ok(_) => {
@@ -116,6 +116,12 @@ fn update(path: &Path, line: &str, install: bool) -> Result<()> {
         Some(Err(err)) => return Err(err.into()),
         None => String::new(),
     };
+    let marker = if original.contains(LEGACY_MARKER) {
+        LEGACY_MARKER
+    } else {
+        MARKER
+    };
+    let line = format!("{command} {marker}");
     // Record what we added so an empty file and a missing final newline round-trip.
     let created = format!("{line} (new file)");
     let separated = format!("{line} (added newline)");
@@ -126,7 +132,7 @@ fn update(path: &Path, line: &str, install: bool) -> Result<()> {
         {
             return Ok(());
         }
-        if original.contains(MARKER) {
+        if original.contains(marker) {
             println!(
                 "Leaving the edited Executor Browse entry in {} untouched. Check PATH manually.",
                 path.display()
@@ -223,6 +229,23 @@ mod tests {
         for file in [".bashrc", ".profile", ".zshrc", FISH] {
             assert!(!dir.join(file).exists());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_path_lines_are_reused_and_removed() -> Result<()> {
+        let home = tempdir()?;
+        let dir = home.path();
+        let path = OsStr::new("/bin");
+        let rc = dir.join(".zshrc");
+        fs::write(&rc, "# user")?;
+        install_for(dir, Some("zsh"), path)?;
+        let legacy = fs::read_to_string(&rc)?.replace(MARKER, LEGACY_MARKER);
+        fs::write(&rc, &legacy)?;
+        install_for(dir, Some("zsh"), path)?;
+        assert_eq!(fs::read_to_string(&rc)?, legacy);
+        uninstall(dir)?;
+        assert_eq!(fs::read_to_string(rc)?, "# user");
         Ok(())
     }
 
