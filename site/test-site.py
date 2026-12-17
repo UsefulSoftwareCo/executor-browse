@@ -25,7 +25,7 @@ PAGES = SITE / "pages"
 RELEASE = ROOT / "release/browser"
 UPDATER = RELEASE / "updater"
 HOME = "https://executor.sh/browse"
-REPOSITORY = "https://github.com/UsefulSoftwareCo/squishy"
+REPOSITORY = "https://github.com/UsefulSoftwareCo/executor-browse"
 SYNC_MESSAGE = "Sync your history, bookmarks, and logins across devices."
 
 
