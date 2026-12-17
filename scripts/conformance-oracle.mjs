@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Squishy Unification v1 — Black-Box Protocol & Partition Conformance Oracle
+ * Executor Browse Unification v1 — Black-Box Protocol & Partition Conformance Oracle
  *
  * Sole specification: docs/unification-contract.md
  * Zero external dependencies — uses only Node 24 built-ins (native fetch & WebSocket).
@@ -2081,7 +2081,7 @@ async function suite5BookmarksHistoryAndTombstones() {
       const bmKeep = {
         id: "bm-keep-1",
         parentId: "root",
-        title: "Squishy Keep",
+        title: "Executor Browse Keep",
         url: "https://bm-keep.example/docs",
         hlc: t1,
         updatedAt: t1,
@@ -2089,7 +2089,7 @@ async function suite5BookmarksHistoryAndTombstones() {
       const bmDel = {
         id: "bm-del-1",
         parentId: "root",
-        title: "Squishy Delete",
+        title: "Executor Browse Delete",
         url: "https://bm-delete.example/temp",
         hlc: t1 + 1,
         updatedAt: t1 + 1,
@@ -2854,7 +2854,7 @@ async function suite7ShellRpcScopedTokensAndMcp() {
       await nativeMock.hello({
         clientId: "mock-squishy-native-1",
         clientKind: "native",
-        deviceName: "Mock Squishy Browser",
+        deviceName: "Mock Executor Browse",
         capabilities: [
           ...MANDATORY_CAPABILITIES,
           "multi-vault",
@@ -3116,7 +3116,7 @@ async function main() {
     process.exit(2);
   }
 
-  console.log(`Squishy Unification v1 Conformance Oracle`);
+  console.log(`Executor Browse Unification v1 Conformance Oracle`);
   console.log(`Binary: ${SQ_BIN}`);
   console.log(`Running ${selected.length}/${SUITES.length} suites...\n`);
 

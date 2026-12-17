@@ -123,12 +123,12 @@ async fn connect(options: &Options) -> Result<Value> {
     if !crate::service::healthy(port).await {
         ensure!(
             !cfg!(windows),
-            "Open Squishy Browser before connecting the extension."
+            "Open Executor Browse before connecting the extension."
         );
         let started = crate::install::start(options.port, options.data_dir.clone(), false)
             .await
-            .context("Cannot start Squishy. Run sq install, then sq start.")?;
-        (port, dir) = started.context("Cannot start Squishy. Run sq install first.")?;
+            .context("Cannot start Executor Browse. Run sq install, then sq start.")?;
+        (port, dir) = started.context("Cannot start Executor Browse. Run sq install first.")?;
     }
     let token = match options.token.as_deref().map(str::trim) {
         Some(token) if !token.is_empty() => token.to_string(),
@@ -140,7 +140,10 @@ async fn connect(options: &Options) -> Result<Value> {
                 .to_string()
         }
     };
-    ensure!(!token.is_empty(), "The Squishy control token is empty");
+    ensure!(
+        !token.is_empty(),
+        "The Executor Browse control token is empty"
+    );
     let response = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -150,10 +153,10 @@ async fn connect(options: &Options) -> Result<Value> {
         .bearer_auth(&token)
         .send()
         .await
-        .with_context(|| format!("Cannot reach Squishy on port {port}"))?;
+        .with_context(|| format!("Cannot reach Executor Browse on port {port}"))?;
     if !response.status().is_success() {
         bail!(
-            "Squishy on port {port} rejected the control token ({})",
+            "Executor Browse on port {port} rejected the control token ({})",
             response.status()
         );
     }

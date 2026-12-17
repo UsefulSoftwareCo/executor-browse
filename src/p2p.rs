@@ -5657,7 +5657,7 @@ mod tests {
                 .await;
             let (status, message) = crate::sync::api_err(result.unwrap_err());
             assert_eq!(status, axum::http::StatusCode::SERVICE_UNAVAILABLE);
-            assert!(message.contains("Squishy Browser"), "{message}");
+            assert!(message.contains("Executor Browse"), "{message}");
             assert!(browser.statuses().await.is_empty());
         }
         browser.shutdown().await;

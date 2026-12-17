@@ -353,7 +353,7 @@ fn native_messaging_host_registers_starts_the_service_and_uninstalls() -> Result
     let (root, always, optional, absent) = if cfg!(target_os = "macos") {
         (
             "Library/Application Support",
-            ["Google/Chrome", "Executor Browser"],
+            ["Google/Chrome", "sh.executor.browser"],
             "Chromium",
             "BraveSoftware/Brave-Browser",
         )
@@ -403,7 +403,7 @@ fn native_messaging_host_registers_starts_the_service_and_uninstalls() -> Result
             manifest,
             json!({
                 "name": "software.squishy.sq",
-                "description": "Squishy local sync service",
+                "description": "Executor Browse local sync service",
                 "path": wrapper,
                 "type": "stdio",
                 "allowed_origins": [
@@ -571,7 +571,9 @@ fn install_join_pairs_with_a_real_peer_in_one_command() -> Result<()> {
         assert!(paired.contains("Sharing identity personal."), "{paired}");
         assert!(stdout.contains("Connected to "), "{stdout}");
         // The pairing order matters: install, start the service, then join.
-        let ready = stdout.find("Squishy is running on this computer").unwrap();
+        let ready = stdout
+            .find("Executor Browse is running on this computer")
+            .unwrap();
         assert!(ready < stdout.find("Paired with ").unwrap(), "{stdout}");
 
         for (home, port) in [(&laptop, &laptop_port), (&server, &server_port)] {

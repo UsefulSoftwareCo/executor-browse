@@ -951,7 +951,7 @@ async fn read_devtools_url(
                 || (line.contains("sandbox/linux/services/credentials.cc")
                     && line.contains("Permission denied"))
             {
-                failure = "Chromium could not start its sandbox. Install a system package with sandbox support, such as the Squishy Browser or Google Chrome .deb on Ubuntu. To select an installed browser, set SQUISHY_CHROME before restarting sq.";
+                failure = "Chromium could not start its sandbox. Install a system package with sandbox support, such as the Ubuntu .deb for Executor Browse or Google Chrome. To select an installed browser, set SQUISHY_CHROME before restarting sq.";
             }
         }
     }

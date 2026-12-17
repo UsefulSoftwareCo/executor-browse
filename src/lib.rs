@@ -1,4 +1,4 @@
-//! The shared Squishy daemon. Desktop process management stays in the sq binary.
+//! The shared Executor Browse daemon. Desktop process management stays in the sq binary.
 pub mod agents;
 pub mod blocks;
 pub mod bundles;

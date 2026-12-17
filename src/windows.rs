@@ -44,7 +44,7 @@ pub fn parse() -> Result<Cli> {
             .mut_subcommand("serve", |cmd| cmd.hide(true))
             .mut_arg("port", |arg| arg.default_value("7520"))
             .mut_arg("data_dir", |arg| {
-                arg.help("Squishy Browser companion data directory")
+                arg.help("Executor Browse companion data directory")
             })
             .mut_arg("token", |arg| {
                 arg.help("Bearer token (defaults to the browser companion token)")
@@ -55,15 +55,15 @@ pub fn parse() -> Result<Cli> {
     match cli.command {
         Cmd::Install { .. } | Cmd::Update { .. } | Cmd::Uninstall => {
             bail!(
-                "Use Windows Setup to install or update Squishy Browser, or Installed apps to remove it."
+                "Use Windows Setup to install or update Executor Browse, or Installed apps to remove it."
             )
         }
         Cmd::Start | Cmd::Stop | Cmd::Restart | Cmd::Background { .. } => {
-            bail!("Open or quit Squishy Browser to control its Windows companion.")
+            bail!("Open or quit Executor Browse to control its Windows companion.")
         }
         Cmd::Serve { sidecar: false, .. } if browser => {
             bail!(
-                "Squishy Browser manages the bundled server. Run chrome.exe --headless for unattended use."
+                "Executor Browse manages the bundled server. Run chrome.exe --headless for unattended use."
             )
         }
         Cmd::Serve { .. } => {}

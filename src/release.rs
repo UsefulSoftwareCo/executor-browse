@@ -18,12 +18,12 @@ pub fn download() -> Result<Option<TempPath>> {
     let os = match OS {
         "macos" => "darwin",
         "linux" => "linux",
-        _ => bail!("Squishy updates require macOS or Linux"),
+        _ => bail!("Executor Browse updates require macOS or Linux"),
     };
     let arch = match ARCH {
         "aarch64" => "arm64",
         "x86_64" => "x64",
-        _ => bail!("Squishy updates require arm64 or x64"),
+        _ => bail!("Executor Browse updates require arm64 or x64"),
     };
     retrieve(env!("CARGO_PKG_VERSION"), &format!("sq-{os}-{arch}"), curl)
 }

@@ -54,7 +54,7 @@ impl Layout {
     fn read(&self) -> Result<Option<Receipt>> {
         match fs::read(&self.receipt) {
             Ok(data) => Ok(Some(
-                serde_json::from_slice(&data).context("Invalid Squishy install record")?,
+                serde_json::from_slice(&data).context("Invalid Executor Browse install record")?,
             )),
             Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
             Err(err) => Err(err.into()),
@@ -163,10 +163,10 @@ fn clients(home: &Path, mut names: Vec<String>) -> Result<Vec<String>> {
     Ok(names)
 }
 
-/// Chrome Web Store ID of the Squishy extension.
+/// Chrome Web Store ID of the Executor Browse extension.
 pub const EXTENSION_ID: &str = "ofifpnmjlonfihnbijmopbgdffliidoj";
 
-/// Deterministic ID for the unpacked extension ZIP published on squishy.software
+/// Deterministic ID for the unpacked extension ZIP
 /// (pinned via the public `key` injected into its `manifest.json` by `site/build-site.py`).
 pub const UNPACKED_EXTENSION_ID: &str = "fpgplhakaeodbmdpikmmnfakohejdmlj";
 
@@ -241,7 +241,7 @@ fn shell_quote(path: &Path) -> Result<String> {
 fn native_manifest(wrapper: &Path, origins: &[String]) -> serde_json::Value {
     serde_json::json!({
         "name": crate::native_host::HOST_NAME,
-        "description": "Squishy local sync service",
+        "description": "Executor Browse local sync service",
         "path": wrapper,
         "type": "stdio",
         "allowed_origins": origins,
@@ -362,11 +362,11 @@ pub async fn install(options: InstallOptions) -> Result<()> {
     }
     layout.place(&env::current_exe()?.canonicalize()?, &mut record)?;
     layout.save(&record)?;
-    println!("Squishy CLI ready at {}", layout.binary.display());
+    println!("Executor Browse CLI ready at {}", layout.binary.display());
     let browsers = install_native_host(&layout, &mut record, port, &data_dir, &extension_ids)?;
     layout.save(&record)?;
     println!(
-        "The Squishy extension can connect from {}.",
+        "The Executor Browse extension can connect from {}.",
         browsers.join(", ")
     );
     if !no_modify_path {
@@ -403,7 +403,7 @@ pub async fn install(options: InstallOptions) -> Result<()> {
             format!(" --port {port}")
         };
         println!(
-            "Squishy is running on this computer. Check it with ~/.local/bin/sq{flag} doctor or stop it with ~/.local/bin/sq stop."
+            "Executor Browse is running on this computer. Check it with ~/.local/bin/sq{flag} doctor or stop it with ~/.local/bin/sq stop."
         );
         match (headless, joining) {
             (true, true) => println!("Headless browser starts now and loads synced cookies."),
@@ -434,7 +434,10 @@ pub async fn start(port: u16, data_dir: PathBuf, from_mcp: bool) -> Result<Optio
     {
         return Ok(None);
     }
-    ensure!(layout.binary.is_file(), "Run the Squishy installer first.");
+    ensure!(
+        layout.binary.is_file(),
+        "Run the Executor Browse installer first."
+    );
     if record.digest.is_some() {
         layout.verify_owned(&record)?;
     }
@@ -470,13 +473,13 @@ pub async fn update(from: Option<PathBuf>) -> Result<()> {
                 .output()?;
             ensure!(
                 result.status.success() && result.stdout.starts_with(b"sq "),
-                "Expected a trusted Squishy executable."
+                "Expected a trusted Executor Browse executable."
             );
             path
         }
         None if env::current_exe()?.canonicalize()? == layout.binary.canonicalize()? => {
             let Some(temp) = crate::release::download()? else {
-                println!("Squishy is up to date.");
+                println!("Executor Browse is up to date.");
                 return Ok(());
             };
             download = temp;
@@ -545,7 +548,7 @@ pub async fn uninstall() -> Result<()> {
 pub async fn doctor(port: u16, token: Option<String>) -> Result<()> {
     let layout = Layout::new()?;
     println!(
-        "Squishy {} at {}",
+        "Executor Browse {} at {}",
         env!("CARGO_PKG_VERSION"),
         env::current_exe()?.display()
     );
@@ -590,10 +593,10 @@ pub async fn doctor(port: u16, token: Option<String>) -> Result<()> {
     let browser = browser::discover_chromium();
     ensure!(
         crate::service::healthy(port).await,
-        "Cannot reach Squishy on port {port}. Run sq start, or use sq serve --port {port} in the foreground."
+        "Cannot reach Executor Browse on port {port}. Run sq start, or use sq serve --port {port} in the foreground."
     );
     let token = token.context(
-        "Squishy answers but no control token was found. Pass --data-dir, --token or SQ_TOKEN.",
+        "Executor Browse answers but no control token was found. Pass --data-dir, --token or SQ_TOKEN.",
     )?;
     let response = reqwest::Client::builder()
         .no_proxy()
@@ -605,7 +608,7 @@ pub async fn doctor(port: u16, token: Option<String>) -> Result<()> {
         .await?;
     ensure!(
         response.status().is_success(),
-        "Squishy on port {port} rejected the control token ({}). Check --data-dir, --token or SQ_TOKEN.",
+        "Executor Browse on port {port} rejected the control token ({}). Check --data-dir, --token or SQ_TOKEN.",
         response.status()
     );
     let status: serde_json::Value = response.json().await?;

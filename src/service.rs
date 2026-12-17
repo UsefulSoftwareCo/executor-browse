@@ -70,7 +70,7 @@ impl Instance {
         fs::create_dir_all(&root)?;
         let lock = private_append(&root.join("service.lock"))?;
         lock.try_lock()
-            .context("A Squishy service already owns this profile")?;
+            .context("An Executor Browse service already owns this profile")?;
         let key = Uuid::new_v4().to_string();
         let path = root.join("service.json");
         let mut tmp = NamedTempFile::new_in(&root)?;
@@ -147,7 +147,7 @@ async fn ready(port: u16) -> Result<bool> {
     };
     ensure!(
         info.port == port,
-        "Squishy already runs on port {}. Run sq stop before switching ports.",
+        "Executor Browse already runs on port {}. Run sq stop before switching ports.",
         info.port
     );
     ensure!(
@@ -170,7 +170,7 @@ pub async fn prepare_install(port: u16, headless: bool, data_dir: &Path) -> Resu
     if let Some(info) = running()? {
         ensure!(
             info.port == port,
-            "Squishy already runs on port {}. Run sq stop before switching ports.",
+            "Executor Browse already runs on port {}. Run sq stop before switching ports.",
             info.port
         );
         if info.version != env!("CARGO_PKG_VERSION")
@@ -232,7 +232,7 @@ pub async fn start(binary: &Path, port: u16, headless: bool, data_dir: &Path) ->
         .stdout(Stdio::null())
         .stderr(log)
         .spawn()
-        .context("Cannot start the installed Squishy executable")?;
+        .context("Cannot start the installed Executor Browse executable")?;
     let outcome = timeout(Duration::from_secs(15), async {
         loop {
             if ready(port).await? {
@@ -279,5 +279,5 @@ pub async fn stop() -> Result<()> {
         Ok::<_, anyhow::Error>(())
     })
     .await
-    .context("Squishy is still shutting down")?
+    .context("Executor Browse is still shutting down")?
 }

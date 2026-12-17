@@ -45,7 +45,7 @@ def smoke(base, home, public):
     try:
         script = run("curl", "-fsSL", base + "/install")
         result = run("bash", "-s", "--", "--port", port, "--agent", "codex", input=script)
-        assert "Squishy is running" in result
+        assert "Executor Browse is running" in result
         assert "squishy" in (home / ".codex/config.toml").read_text()
         assert "squishy PATH" in (home / ".bashrc").read_text()
         assert json.loads(run(binary, "--port", port, "status"))["ok"]
