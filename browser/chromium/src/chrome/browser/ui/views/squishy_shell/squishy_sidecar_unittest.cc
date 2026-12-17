@@ -454,7 +454,8 @@ TEST(SquishySidecar, PublicRepliesOnlyCarryProtocolFields) {
     "pairedDevices": [{"deviceId": "d", "address": "iroh", "key": "leak"}],
     "connectedDevices": [
       {"deviceId": "d", "role": "headless", "online": true, "token": "x"},
-      {"deviceId": "e", "role": "admin", "online": true}]})"));
+      {"deviceId": "e", "role": "admin", "online": true}]})"))
+                               .value();
   EXPECT_FALSE(status.contains("secretKey"));
   // iroh pairing has no LAN host: its addresses never reach the shell.
   EXPECT_FALSE(status.contains("localAddresses"));
@@ -472,7 +473,8 @@ TEST(SquishySidecar, PublicRepliesOnlyCarryProtocolFields) {
                  "createdAt": 1, "token": "leak", "vaultIds": ["*"]}],
     "pending": [{"requestId": "r", "clientName": "x", "requestedAt": 2,
                  "codeVerifier": "leak"}],
-    "total": 1, "hasMore": false})"));
+    "total": 1, "hasMore": false})"))
+                                .value();
   const auto& client = (*clients.FindList("clients"))[0].GetDict();
   EXPECT_FALSE(client.contains("token"));
   EXPECT_EQ("c", *client.FindString("id"));
@@ -481,10 +483,12 @@ TEST(SquishySidecar, PublicRepliesOnlyCarryProtocolFields) {
   EXPECT_EQ(1, clients.FindInt("total"));
 
   // Only its creation returns the one-time token.
-  base::DictValue token = PublicReply(
-      "agentAccess.createHeadlessToken",
-      Json(R"({"clientId": "c", "name": "n", "token": "t", "createdAt": 3,
-               "vaultIds": ["work"], "hash": "leak"})"));
+  base::DictValue token =
+      PublicReply(
+          "agentAccess.createHeadlessToken",
+          Json(R"({"clientId": "c", "name": "n", "token": "t", "createdAt": 3,
+               "vaultIds": ["work"], "hash": "leak"})"))
+          .value();
   EXPECT_EQ("t", *token.FindString("token"));
   EXPECT_FALSE(token.contains("hash"));
   EXPECT_EQ(Json(R"({"ok": true})"), PublicReply("agentAccess.revokeClient",
@@ -495,7 +499,8 @@ TEST(SquishySidecar, PublicRepliesOnlyCarryProtocolFields) {
 
   base::DictValue vaults = PublicReply("vaults.list", Json(R"({
     "vaults": [{"vaultId": "work", "instanceId": "chosen", "name": "Work", "dek": "leak"}],
-    "bindings": [{"contextId": "default", "vaultId": "work"}]})"));
+    "bindings": [{"contextId": "default", "vaultId": "work"}]})"))
+                               .value();
   EXPECT_FALSE((*vaults.FindList("vaults"))[0].GetDict().contains("dek"));
   EXPECT_EQ("chosen", *(*vaults.FindList("vaults"))[0].GetDict().FindString(
                            "instanceId"));
@@ -505,10 +510,66 @@ TEST(SquishySidecar, PublicRepliesOnlyCarryProtocolFields) {
   EXPECT_EQ(1u, vaults.FindList("bindings")->size());
   base::DictValue conflicts = PublicReply("conflicts.list", Json(R"({
     "conflicts": [{"conflictId": "k", "siteKey": "github.com",
-                   "winnerEpoch": 3, "loserEpoch": 2, "cookies": []}]})"));
+                   "winnerEpoch": 3, "loserEpoch": 2, "cookies": []}]})"))
+                                  .value();
   const auto& conflict = (*conflicts.FindList("conflicts"))[0].GetDict();
   EXPECT_FALSE(conflict.contains("cookies"));
   EXPECT_EQ(3, conflict.FindInt("winnerEpoch"));
+}
+
+TEST(SquishySidecar, CreateReturnsOnlyPublicFieldsOfNestedVault) {
+  EXPECT_EQ(Json(R"({
+    "vaultId":"work","instanceId":"chosen","name":"Work","color":"#4f46e5",
+    "createdAt":1797527502738,"isDefault":false})"),
+            PublicReply("vaults.create", Json(R"({
+    "ok":true,"vaultId":"wrong","token":"leak",
+    "vault":{"vaultId":"work","instanceId":"chosen","name":"Work",
+             "color":"#4f46e5","createdAt":1797527502738,"isDefault":false,
+             "updatedAt":1797527502738,"contextIds":[],"keyId":"private",
+             "dek":"leak","token":"leak"}})")));
+}
+
+TEST(SquishySidecar, RejectsMalformedCreateReplies) {
+  const auto vault =
+      Json(R"({"vaultId":"work","name":"Work","color":"#4f46e5"})");
+  auto reply = Json(R"({"ok":true})");
+  reply.Set("vault", vault.Clone());
+  EXPECT_EQ(vault, PublicReply("vaults.create", reply));
+
+  auto rejects = [](const base::DictValue& response) {
+    auto result = PublicReply("vaults.create", response);
+    ASSERT_FALSE(result.has_value());
+    EXPECT_EQ(
+        "Could not verify the new Identity. Check the list before retrying.",
+        result.error());
+  };
+  rejects(vault);
+  rejects(Json(R"({"ok":true})"));
+  rejects(Json(R"({"ok":true,"vault":[]})"));
+  for (const char* key : {"vaultId", "name", "color"}) {
+    SCOPED_TRACE(key);
+    auto invalid = reply.Clone();
+    invalid.FindDict("vault")->Remove(key);
+    rejects(invalid);
+    invalid.FindDict("vault")->Set(key, "");
+    rejects(invalid);
+  }
+  for (const char* key :
+       {"vaultId", "name", "color", "instanceId", "createdAt", "isDefault"}) {
+    SCOPED_TRACE(key);
+    auto invalid = reply.Clone();
+    invalid.FindDict("vault")->Set(key, base::DictValue().Set("token", "leak"));
+    rejects(invalid);
+  }
+  auto invalid_instance = reply.Clone();
+  invalid_instance.FindDict("vault")->Set("instanceId", "");
+  rejects(invalid_instance);
+  reply.Remove("ok");
+  rejects(reply);
+  reply.Set("ok", false);
+  rejects(reply);
+  reply.Set("ok", "true");
+  rejects(reply);
 }
 
 TEST(SquishySidecar, PublicErrors) {

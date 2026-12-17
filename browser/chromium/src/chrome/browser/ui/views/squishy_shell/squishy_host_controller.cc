@@ -481,8 +481,11 @@ void SquishyHostController::OnStatus(int status,
   if (!raw) {
     return;
   }
-  base::DictValue next = sidecar::PublicReply("hosting.getStatus", *raw);
-  if (std::optional<bool> enabled = next.FindBool("enabled");
+  auto next = sidecar::PublicReply("hosting.getStatus", *raw);
+  if (!next.has_value()) {
+    return;
+  }
+  if (std::optional<bool> enabled = next->FindBool("enabled");
       enabled && *enabled != enabled_) {
     // The daemon owns the hosting role (sq hosting, another client):
     // mirror it into the browser's saved preference.
@@ -510,8 +513,8 @@ void SquishyHostController::OnStatus(int status,
         },
         BrowserCollection::Order::kActivation);
   }
-  const bool changed = next != status_;
-  status_ = std::move(next);
+  const bool changed = *next != status_;
+  status_ = std::move(*next);
   UpdateKeepAlive();
   if (changed) {
     Notify();
@@ -596,7 +599,8 @@ void SquishyHostController::Proxy(
               std::move(callback).Run(Error("Local control request failed"));
               return;
             }
-            std::move(callback).Run(Ok(sidecar::PublicReply(method, *reply)));
+            std::move(callback).Run(
+                RpcResult(sidecar::PublicReply(method, *reply)));
           },
           std::move(method), std::move(callback)));
 }

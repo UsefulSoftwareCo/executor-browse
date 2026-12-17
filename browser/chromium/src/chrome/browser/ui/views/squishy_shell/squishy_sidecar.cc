@@ -560,8 +560,9 @@ base::expected<HttpCall, std::string> Translate(std::string_view method,
   return Fail("Unknown method");
 }
 
-base::DictValue PublicReply(std::string_view method,
-                            const base::DictValue& response) {
+base::expected<base::DictValue, std::string> PublicReply(
+    std::string_view method,
+    const base::DictValue& response) {
   base::DictValue result;
   if (method == "hosting.getStatus") {
     CopyFields(
@@ -620,8 +621,26 @@ base::DictValue PublicReply(std::string_view method,
     return result;
   }
   if (method == "vaults.create") {
-    CopyFields(response, result, {"vaultId", "name", "color"}, {"createdAt"},
-               {"isDefault"});
+    constexpr char kInvalidReply[] =
+        "Could not verify the new Identity. Check the list before retrying.";
+    const auto* vault = response.FindDict("vault");
+    if (!vault || response.FindBool("ok") != true) {
+      return base::unexpected(kInvalidReply);
+    }
+    CopyFields(*vault, result, {"vaultId", "instanceId", "name", "color"},
+               {"createdAt"}, {"isDefault"});
+    const auto* id = result.FindString("vaultId");
+    const auto* name = result.FindString("name");
+    const auto* color = result.FindString("color");
+    const auto* instance = result.FindString("instanceId");
+    if (!id || !IsIdentifier(*id, 128) || !name || !IsLine(*name, 128) ||
+        !color || !IsCode(*color, 32) ||
+        (vault->contains("instanceId") &&
+         (!instance || !IsIdentifier(*instance, 128))) ||
+        (vault->contains("createdAt") && !result.contains("createdAt")) ||
+        (vault->contains("isDefault") && !result.contains("isDefault"))) {
+      return base::unexpected(kInvalidReply);
+    }
     return result;
   }
   if (method == "conflicts.list") {
