@@ -14,7 +14,7 @@ archive=$(realpath -e "$3")
 older=$(dpkg-deb -f "$old" Version)
 newer=$(dpkg-deb -f "$new" Version)
 dpkg --compare-versions "$older" lt "$newer"
-work=$(mktemp -d /tmp/squishy-apt.XXXXXXXX)
+work=$(mktemp -d /tmp/executor-browse-apt.XXXXXXXX)
 export GNUPGHOME=$work/gnupg HOME=$work
 trap 'gpgconf --kill gpg-agent || true; rm -rf "$work"' EXIT
 cd "$work"
@@ -29,12 +29,16 @@ tar -xzf "$archive" --no-same-owner
 diff -qr malleable-browser root/opt/squishy-browser
 (cd root/opt/squishy-browser && sha256sum --check --quiet SHA256SUMS)
 (cd root && md5sum --check --quiet DEBIAN/md5sums)
-[[ root/usr/bin/squishy -ef root/opt/squishy-browser/squishy && -x root/usr/bin/squishy ]]
+for launcher in executor-browse squishy; do
+  [[ root/usr/bin/$launcher -ef root/opt/squishy-browser/$launcher && -x root/usr/bin/$launcher ]]
+done
+cmp root/usr/bin/executor-browse root/usr/bin/squishy
+grep -Fxq 'Maintainer: Useful Software Company <rhys@executor.sh>' root/DEBIAN/control
 grep -Fxq 'Description: Executor Browse' root/DEBIAN/control
 grep -Fxq 'Homepage: https://executor.sh/browse' root/DEBIAN/control
 grep -Fxq 'Name=Executor Browse' root/usr/share/applications/squishy-browser.desktop
 grep -Fxq 'Icon=squishy-browser' root/usr/share/applications/squishy-browser.desktop
-grep -Fxq 'Exec=/usr/bin/squishy run %U' root/usr/share/applications/squishy-browser.desktop
+grep -Fxq 'Exec=/usr/bin/executor-browse run %U' root/usr/share/applications/squishy-browser.desktop
 [[ -s root/usr/share/icons/hicolor/scalable/apps/squishy-browser.svg ]]
 cmp "$release/../../browser/shell/public/mark.svg" root/usr/share/icons/hicolor/scalable/apps/squishy-browser.svg
 cmp malleable-browser/resources/shell/mark.svg root/usr/share/icons/hicolor/scalable/apps/squishy-browser.svg
@@ -60,7 +64,7 @@ APT::Architecture "amd64";
 Acquire::Languages "none";
 CONFIG
 
-gpg --batch --passphrase '' --quick-gen-key 'Squishy test <test@example.invalid>' ed25519 cert 1d
+gpg --batch --passphrase '' --quick-gen-key 'Executor Browse test <test@example.invalid>' ed25519 cert 1d
 fingerprint=$(gpg --batch --with-colons --list-keys | awk -F: '$1=="fpr"{print $10}')
 gpg --batch --passphrase '' --quick-add-key "$fingerprint" ed25519 sign 1d
 "$release/apt-repo.sh" --out apt --fingerprint "$fingerprint" "$new" "$old"
@@ -74,15 +78,30 @@ if "$release/apt-repo.sh" --out invalid --fingerprint "$fingerprint" "$old" "$ol
 fi
 [[ ! -e invalid ]]
 
-sources=etc/sources.list.d/squishy-browser.sources
-sed -e "s|https://squishy.software/browser/apt/|file:$work/apt/|" \
-    -e "s|/etc/apt/keyrings/|$work/apt/|" apt/squishy-browser.sources > "$sources"
-grep -Fxq "URIs: file:$work/apt/" "$sources"
-grep -Fxq "Signed-By: $work/apt/squishy-browser.gpg" "$sources"
+cmp apt/executor-browse.gpg apt/squishy-browser.gpg
+grep -Fxq 'Origin: Squishy Software' apt/dists/stable/Release
+grep -Fxq 'Label: Squishy Browser' apt/dists/stable/Release
 awk -v RS='' -v ORS='\n\n' '$1!="Package:" || $2!="squishy-browser"' /var/lib/dpkg/status > base
 cp base status
-apt-get update --error-on=any
-apt-cache policy squishy-browser | grep -F "Candidate: $newer"
+check_source() {
+  local name=$1 url=$2 sources=etc/sources.list.d/browser.sources
+  diff -u "apt/$name.sources" - <<SOURCE
+Types: deb
+URIs: $url
+Suites: stable
+Components: main
+Architectures: amd64
+Signed-By: /etc/apt/keyrings/$name.gpg
+SOURCE
+  sed -e "s|^URIs: .*|URIs: file:$work/apt/|" \
+      -e "s|/etc/apt/keyrings/|$work/apt/|" "apt/$name.sources" > "$sources"
+  grep -Fxq "URIs: file:$work/apt/" "$sources"
+  grep -Fxq "Signed-By: $work/apt/$name.gpg" "$sources"
+  apt-get update --error-on=any
+  apt-cache policy squishy-browser | grep -F "Candidate: $newer"
+}
+check_source squishy-browser https://squishy.software/browser/apt/
+check_source executor-browse https://executor.sh/browse/apt/
 apt-get -s install squishy-browser | grep -F "Inst squishy-browser ($newer "
 for version in "$older" "$newer"; do
   apt-get download "squishy-browser=$version"

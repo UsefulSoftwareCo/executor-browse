@@ -137,7 +137,7 @@ test("the four Chrome steps copy platform-specific paths and keep navigation sti
     const next = page.locator("#setup-next");
     const start = await next.boundingBox();
     const folder = downloads + "executor-browse";
-    for (const value of [folder + ".zip", "chrome://extensions", folder, "curl -fsSL https://squishy.software/sq/install | bash"]) {
+    for (const value of [folder + ".zip", "chrome://extensions", folder, "curl -fsSL https://executor.sh/browse/install | bash"]) {
       await page.click("#chrome-setup [data-copy]:visible");
       assert.equal(await page.evaluate(() => window.copied), value);
       assert.deepEqual(await next.boundingBox(), start);
@@ -162,7 +162,7 @@ test("Windows beta warnings follow the installer in the primary and alternative 
     }
     const link = page.locator(group + ' a[data-platform="Windows"]');
     assert.equal(await link.isVisible(), true);
-    assert.equal(await link.getAttribute("href"), "https://squishy.software/browser/releases/0.7.7/Squishy-Browser-Setup.exe");
+    assert.equal(await link.getAttribute("href"), "https://executor.sh/browse/releases/0.7.7/Executor-Browse-Setup.exe");
     assert.equal(await link.getAttribute("aria-describedby"), "windows-beta-note");
     const note = page.locator(group + " #windows-beta-note");
     assert.equal(await note.isVisible(), true);

@@ -169,8 +169,9 @@ def check_apt(browser, packages):
         raise ValueError("Set SQUISHY_APT_FINGERPRINT to the trusted primary fingerprint")
     apt = browser / "apt"
     dist = apt / "dists/stable"
-    if (apt / "squishy-browser.sources").read_bytes() != (RELEASE / "squishy-browser.sources").read_bytes():
-        raise ValueError("Unexpected APT source definition")
+    for name in ("executor-browse.sources", "squishy-browser.sources"):
+        if (apt / name).read_bytes() != (RELEASE / name).read_bytes():
+            raise ValueError("Unexpected APT source definition")
     with tempfile.TemporaryDirectory() as home:
         listing = subprocess.check_output(
             ["gpg", "--no-options", "--batch", "--with-colons", "--show-keys", apt / "squishy-browser.gpg"],
@@ -186,6 +187,8 @@ def check_apt(browser, packages):
             primary[-1] = fields[9]
     if primary != [fingerprint]:
         raise ValueError("APT signature requires exactly one trusted primary key")
+    if (apt / "executor-browse.gpg").read_bytes() != (apt / "squishy-browser.gpg").read_bytes():
+        raise ValueError("APT signing keys differ")
     release = (dist / "Release").read_bytes()
     verify = ["gpgv", "--keyring", apt / "squishy-browser.gpg", "--status-fd", "2"]
     for args in [["--output", "-", dist / "InRelease"], [dist / "Release.gpg", dist / "Release"]]:
@@ -229,6 +232,7 @@ def update_channels(browser):
         metadata.add("appcast.xml")
     if linux:
         metadata.update({
+            "apt/executor-browse.gpg", "apt/executor-browse.sources",
             "apt/squishy-browser.gpg", "apt/squishy-browser.sources",
             "apt/dists/stable/InRelease", "apt/dists/stable/Release", "apt/dists/stable/Release.gpg",
             "apt/dists/stable/main/binary-amd64/Packages", "apt/dists/stable/main/binary-amd64/Packages.gz",

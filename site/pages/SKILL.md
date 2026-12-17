@@ -1,5 +1,5 @@
 ---
-name: squishy-browser
+name: executor-browse
 description: Install or verify Executor Browse on desktop, in Chrome or on a headless server. Pair selected Identities and connect an approved agent through sq or MCP.
 ---
 
@@ -11,23 +11,23 @@ Choose the requested setup. Default to the local desktop app. Confirm the machin
 - **Executor Browse for Chrome** works with Chrome, Arc, Helium or Brave. Sync uses the local `sq` companion and matching Chrome extension on the same computer.
 - **Headless Chromium** runs on the machine where your agent works. Start with a separate browser profile. Pair only if needed.
 
-Squishy is now **Executor Browse**. Keep existing profiles, pairings and `sq` commands. Download URLs, signed catalogs and some filenames still use the old name.
-
 ## Install the `sq` companion
 
-Check for an existing `sq` installation first. Run its absolute path with `--help` to rule out unrelated programs named `sq`. On macOS (Apple silicon or Intel) and Linux (x64 or ARM64), install Chromium and use Bash for the [installer](https://squishy.software/sq/install).
+Check for an existing `sq` installation first. Run its absolute path with `--help` to rule out unrelated programs named `sq`. On macOS (Apple silicon or Intel) and Linux (x64 or ARM64), install Chromium and use Bash for the [installer](https://executor.sh/browse/install).
 
 ```sh
-curl -fsSL https://squishy.software/sq/install | bash
+curl -fsSL https://executor.sh/browse/install | bash
 ```
 
 For immediate startup on a server, use this **instead** of the command above.
 
 ```sh
-curl -fsSL https://squishy.software/sq/install | bash -s -- --headless
+curl -fsSL https://executor.sh/browse/install | bash -s -- --headless
 ```
 
-The installer verifies SHA-256 using the same HTTPS host, installs `~/.local/bin/sq`, writes a `0600` control token in `~/.squishy/local.token`, and starts the unified `sq` service (with encrypted storage for each Identity, `iroh` P2P sync, and `sq mcp`). It can configure detected MCP clients. For CLI only, use `bash -s -- --agent none` or append `--agent none` after `--headless`. Reopen the terminal and reload MCP. Check `sq doctor`. Use `sq stop`, `sq start`, and `sq update` to manage the service. `sq uninstall` leaves browser data and the extension in place.
+The installer verifies SHA-256 using the same HTTPS host, installs `~/.local/bin/sq` and starts the unified `sq` service. The service stores its control token in `local.token` (mode `0600`) in its data directory. It encrypts storage separately for each Identity, syncs with peers over `iroh` and supports `sq mcp`.
+
+The installer can configure detected MCP clients. For CLI only, use `bash -s -- --agent none` or append `--agent none` after `--headless`. Reopen the terminal and reload MCP. Check `sq doctor`. Use `sq stop`, `sq start`, and `sq update` to manage the service. `sq uninstall` leaves browser data and the extension in place.
 
 ## Unified setup
 
@@ -65,7 +65,7 @@ Each Identity has its own key to encrypt sync data at rest. Use separate Chrome 
    On a new private server with an installer that supports `--join`, the owner can install and pair in one command. Replace `<ticket>` (including the brackets) with the private code. If the option is unavailable, install with `--headless` alone and use `sq join`.
 
    ```sh
-   curl -fsSL https://squishy.software/sq/install | bash -s -- --headless --join <ticket>
+   curl -fsSL https://executor.sh/browse/install | bash -s -- --headless --join <ticket>
    ```
 
 3. Confirm the intended peer on both devices and verify only the selected Identities synced. Encrypted iroh peer-to-peer sync needs no account, LAN address or port forwarding. Keep the server and agent awake. If a connection drops, check `sq status` and `sq peers` before pairing again.
@@ -76,7 +76,7 @@ Each Identity has its own key to encrypt sync data at rest. Use separate Chrome 
 
 A token can grant control of signed-in accounts. Create a scoped grant in Agent Access or have the owner run `sq tokens create coding --allow work` privately. Without `--allow` the default covers all Identities. Inject only the scoped token as `SQ_TOKEN` through the client’s secret manager. Never give an agent the daemon’s local control credential.
 
-Use the verified executable with argument `mcp` (`sq mcp`) as the stdio server, or configure authenticated HTTP MCP at `http://127.0.0.1:7543/mcp` with the actual port. Verify `tools/list`, then check `browser_status`, `browser_contexts` and `browser_devices`. For a disposable test, use these MCP calls after initialization, substituting the approved Identity and target.
+Use `executor-browse` as the MCP server key. For stdio, run the verified executable with argument `mcp` (`sq mcp`). For authenticated HTTP, use `http://127.0.0.1:7543/mcp` with the actual port. Verify `tools/list`, then check `browser_status`, `browser_contexts` and `browser_devices`. For a disposable test, use these MCP calls after initialization, substituting the approved Identity and target.
 
 ```jsonl
 {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"browser_list_tabs","arguments":{"identity":"work","target":"headless"}}}
@@ -93,6 +93,6 @@ Check the OS and CPU. Use `darwin-arm64` for Apple silicon and `linux-x64` for L
 
 <!-- WINDOWS -->
 
-Prefer [native releases](https://squishy.software/browser/native-releases.json) from 0.2.0 onward. Check the bundled executable’s capabilities before using unified features. [Alpha releases](https://squishy.software/browser/releases.json) use a different setup. An earlier alpha Linux server needs the matching browser and hub.
+Prefer [native releases](https://executor.sh/browse/native-releases.json) from 0.2.0 onward. Check the bundled executable’s capabilities before using unified features. [Alpha releases](https://executor.sh/browse/releases.json) use a different setup. An earlier alpha Linux server needs the matching browser and hub.
 
 Choose the newest compatible release per target. For a requested older version, substitute its exact published version. Use one install method. Choose the platform’s signed package channel where available or download a verified archive in a fresh private directory.

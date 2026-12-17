@@ -540,3 +540,42 @@ await test("only homepage navigations receive rounded, private sky coordinates",
   assert.equal((await visit(archive)).headers.get("cache-control"), null);
   assert.deepEqual(new Uint8Array(await (await visit(archive)).arrayBuffer()), bytes);
 });
+
+await test("Browse downloads preserve signed bytes and provide public filenames", async () => {
+  const { SITE, files } = fixture();
+  const get = (path, init) => serve(new Request("https://executor.sh/browse/" + path, init), { SITE }, "v2");
+  const path = "releases/0.2.4/Executor-Browse.dmg";
+  files.set("site/browser/releases/0.2.4/Squishy-Browser.dmg", bytes);
+  const range = await get(path, { headers: { Range: "bytes=1-3" } });
+  assert.equal(range.status, 206);
+  assert.deepEqual(new Uint8Array(await range.arrayBuffer()), bytes.slice(1, 4));
+  assert.equal(range.headers.get("Content-Disposition"), 'attachment; filename="Executor-Browse.dmg"');
+  assert.equal((await get(path, { method: "HEAD" })).headers.get("Content-Length"), "5");
+  assert.equal((await get(path, { method: "POST" })).status, 405);
+  assert.equal((await get("releases/0.2.4/Squishy-Browser.dmg")).status, 404);
+  assert.equal(await (await get("releases/updates.json")).text(), "alpha");
+  assert.equal(await (await get("native-updates.json")).text(), "signed native");
+  assert.equal(await (await get("apt/dists/stable/InRelease")).text(), "signed apt");
+  assert.equal(await (await get("apt/pool/main/s/squishy-browser/squishy-browser_0.2.0_amd64.deb")).text(), "package");
+});
+
+await test("Browse installer forwards only public CLI reads to the release service", async () => {
+  const calls = [];
+  const SQ_RELEASES = { fetch(request) {
+    calls.push([request.url, request.method, [...request.headers]]);
+    return new Response("ok");
+  } };
+  const get = (path, method = "GET") => serve(new Request("https://executor.sh/browse/" + path, {
+    method, headers: { Cookie: "ignored", Authorization: "ignored" },
+  }), { SQ_RELEASES }, "v2");
+  assert.equal(await (await get("install?ignored=1")).text(), "ok");
+  assert.equal((await get("sq/stable.txt", "HEAD")).status, 200);
+  assert.equal((await get("sq/0.7.8/sq-darwin-arm64")).status, 200);
+  assert.equal((await get("sq/0.7.8/private")).status, 404);
+  assert.equal((await get("install", "POST")).status, 405);
+  assert.deepEqual(calls, [
+    [site + "/sq/install", "GET", []],
+    [site + "/sq/stable.txt", "HEAD", []],
+    [site + "/sq/0.7.8/sq-darwin-arm64", "GET", []],
+  ]);
+});

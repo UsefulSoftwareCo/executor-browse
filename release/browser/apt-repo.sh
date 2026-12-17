@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build a fresh repository from all supported releases, including rollback
-# versions. Publish the resulting tree at https://squishy.software/browser/apt/.
+# versions. Publish the resulting tree at https://executor.sh/browse/apt/.
 set -euo pipefail
 export LC_ALL=C
 umask 022
@@ -38,14 +38,16 @@ for file in "$@"; do
   install -m 0644 "$file" "$dest"
 done
 
-key=$repo/squishy-browser.gpg
+key=$repo/executor-browse.gpg
 gpg --batch --export-options export-minimal --export "$fingerprint" > "$key"
 primary=$(gpg --batch --with-colons --show-keys "$key" | awk -F: '$1=="pub"{p=1} $1=="fpr" && p{print $10;p=0}')
 [[ $primary == "$fingerprint" ]] || { echo "Expected one matching primary key" >&2; exit 1; }
-install -m 0644 "$(dirname "$0")/squishy-browser.sources" "$repo/squishy-browser.sources"
+install -m 0644 "$key" "$repo/squishy-browser.gpg"
+install -m 0644 "$(dirname "$0")"/{executor-browse,squishy-browser}.sources "$repo/"
 
 (cd "$repo" && apt-ftparchive packages pool) > "$index/Packages"
 gzip -n -c "$index/Packages" > "$index/Packages.gz"
+# Existing APT clients require confirmation if Origin or Label changes.
 apt-ftparchive \
   -o APT::FTPArchive::Release::Origin="Squishy Software" \
   -o APT::FTPArchive::Release::Label="Squishy Browser" \

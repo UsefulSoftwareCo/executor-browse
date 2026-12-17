@@ -14,8 +14,11 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 UPDATER = ROOT / "release/browser/updater"
 sys.path.insert(0, str(UPDATER.parent))
-from site_templates import TEMPLATE, page, read_template
+from site_templates import HOME, TEMPLATE, page, read_template
 from updater.catalog import ALPHA, NATIVE, TARGETS, catalog_for, version_key
+
+
+DOWNLOADS = json.loads((ROOT / "site/cloudflare/downloads.json").read_text())
 
 
 # Public RSA-2048 SubjectPublicKeyInfo DER injected only into the unpacked
@@ -93,7 +96,7 @@ def stage_release(directory, site):
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
         artifacts.append({"target": target, "url": url, "bytes": size, "sha256": digest})
         rows.append(
-            f'<li><a href="https://squishy.software/browser/{url}">{label}</a><span>{size / 1_000_000:.1f} MB</span>'
+            f'<li><a href="{HOME}/releases/{directory.name}/{DOWNLOADS[download]}">{label}</a><span>{size / 1_000_000:.1f} MB</span>'
             f'<details><summary>SHA-256</summary><code>{digest}</code></details></li>'
         )
     version = directory.name
@@ -129,9 +132,11 @@ def install_guide(native, alpha):
     sections.append("\n".join(choices) + "\n")
     key = (UPDATER / "public.key").read_text(encoding="ascii").strip()
     names = {target: name for target, _, name in TARGETS.values() if target in targets and target != "source"}
+    downloads = {target: DOWNLOADS[name] for target, name in names.items()}
     download = read_template("download.md")
     sections.append(download.replace("<!-- PUBLIC KEY -->", key)
-                    .replace("<!-- FILES -->", json.dumps(names, indent=4)))
+                    .replace("<!-- FILES -->", json.dumps(names, indent=4))
+                    .replace("<!-- DOWNLOAD NAMES -->", json.dumps(downloads, indent=4)))
     platforms = {"darwin-arm64": "mac", "linux-x64": "linux"}
     startup = None
     if native.keys() & platforms.keys():
@@ -211,7 +216,7 @@ def build(source, output):
             title = f' title="{description}"' if caption != description else ""
             notice = ' aria-describedby="windows-beta-note"' if target == "windows-x64" else ""
             link = (
-                f'<a data-platform="{platforms[target]}" href="https://squishy.software/browser/releases/{version}/{filename}"{title}{notice}>'
+                f'<a data-platform="{platforms[target]}" href="{HOME}/releases/{version}/{DOWNLOADS[filename]}"{title}{notice}>'
                 f'<svg aria-hidden="true" viewBox="0 0 24 24"><use href="#download"/></svg>'
                 f'<span>{caption}<small>{detail}{channel}</small></span></a>'
             )

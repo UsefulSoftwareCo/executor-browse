@@ -1,7 +1,7 @@
 <h1 align="center">Executor Browse</h1>
 
 <p align="center">
-  <a href="https://executor.sh/browse"><img src="site/pages/squishy.png" width="760" alt="Your browser, everywhere. Sync your history, bookmarks, and logins across devices."></a>
+  <a href="https://executor.sh/browse"><img src="https://executor.sh/browse/preview.png" width="760" alt="Your browser, everywhere. Sync your history, bookmarks, and logins across devices."></a>
 </p>
 
 <p align="center">
@@ -18,13 +18,11 @@ Sign in to a dashboard on your laptop. Pick up where you left off on your deskto
 
 Executor Browse syncs history, bookmarks, cookies and site storage between computers you pair. Each **Identity** holds a separate set of browsing data. You can share Work with your server and keep Personal on your laptop. Some sites will still ask you to sign in again.
 
-**Squishy is now Executor Browse.** Keep your profiles, pairings and `sq` commands. Downloads and updates still use `squishy.software` and the original filenames.
-
 ## Get started
 
 | Where you want to browse | What to install |
 | --- | --- |
-| **Desktop app** | [Latest releases](https://executor.sh/browse#releases) or earlier builds for [Mac · Apple silicon · 0.2.0](https://squishy.software/browser/releases/0.2.0/Squishy-Browser.dmg), [Linux · x86-64 · 0.2.0](https://squishy.software/browser/releases/0.2.0/squishy-browser-linux.tar.gz) or [Windows 11 · x64 · unsigned beta · 0.7.7](https://squishy.software/browser/releases/0.7.7/Squishy-Browser-Setup.exe) |
+| **Desktop app** | [Latest releases](https://executor.sh/browse#releases) or earlier builds for [Mac · Apple silicon · 0.2.0](https://executor.sh/browse/releases/0.2.0/Executor-Browse.dmg), [Linux · x86-64 · 0.2.0](https://executor.sh/browse/releases/0.2.0/executor-browse-linux.tar.gz) or [Windows 11 · x64 · unsigned beta · 0.7.7](https://executor.sh/browse/releases/0.7.7/Executor-Browse-Setup.exe) |
 | **Your existing Chrome profile** | [Executor Browse for Chrome](#keep-using-chrome) and the local `sq` companion |
 | **An agent’s computer** | [Headless Chromium and `sq`](#give-an-agent-a-browser) on macOS or Linux |
 
@@ -38,10 +36,10 @@ The app comes with a built-in copy of `sq`, the local sync service. **Google Saf
 
 Use separate Chrome profiles for work and personal browsing. Switching Identities in the extension can copy the profile’s existing logins and history into the new Identity.
 
-1. Install the [companion](https://squishy.software/sq/install) on the same computer. It supports macOS on Apple silicon or Intel and Linux on x64 or ARM64. The command below leaves your agent settings alone.
+1. Install the [companion](https://executor.sh/browse/install) on the same computer. It supports macOS on Apple silicon or Intel and Linux on x64 or ARM64. The command below leaves your agent settings alone.
 
    ```sh
-   curl -fsSL https://squishy.software/sq/install | bash -s -- --agent none
+   curl -fsSL https://executor.sh/browse/install | bash -s -- --agent none
    ```
 
 2. [Download the Chrome extension](https://executor.sh/browse/executor-browse.zip) and unzip it somewhere permanent. Open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked** and select the folder containing `manifest.json`.
@@ -69,7 +67,7 @@ To share just Work from Chrome with a [headless server](#give-an-agent-a-browser
 You can try this without pairing or signing in. Install Chrome or Chromium on the Mac or Linux machine where the agent runs. As a regular user, run the headless installer there.
 
 ```sh
-curl -fsSL https://squishy.software/sq/install | bash -s -- --headless --agent none
+curl -fsSL https://executor.sh/browse/install | bash -s -- --headless --agent none
 ```
 
 The installer starts Chromium in a separate profile. In a new terminal, open a test page. Use the returned `tabId` in place of `ID` for the next two commands. The snapshot should include **Example Domain**.
@@ -80,7 +78,7 @@ sq --target headless snapshot --tab ID
 sq --target headless close-tab ID
 ```
 
-To connect an agent over **Model Context Protocol (MCP)**, use **Agent Access** in Executor Browse or [create a scoped token with the companion](docs/companion.md#connect-an-agent). For the standalone companion, configure `sq mcp` as a stdio server and supply the token as `SQ_TOKEN` through your client’s secret manager. Reconnect and check for `browser_open_tab`.
+To connect an agent over **Model Context Protocol (MCP)**, use **Agent Access** in Executor Browse or [create a scoped token with the companion](docs/companion.md#connect-an-agent). For the standalone companion, name the stdio server `executor-browse`, run `sq mcp` and supply the token as `SQ_TOKEN` through your client’s secret manager. Reconnect and check for `browser_open_tab`.
 
 ## What gets shared
 
@@ -92,7 +90,7 @@ To stop a pairing, use `sq peers` to find the device and `sq revoke NODE_ID` to 
 
 ## Contribute
 
-For a bug report, include your OS, the versions of Executor Browse and `sq`, steps to reproduce and what you expected. Use a fresh profile and example sites. Keep cookies, tokens, pairing codes and private URLs out of issues and pull requests.
+To [report a bug](https://github.com/UsefulSoftwareCo/executor-browse/issues), include your OS, the versions of Executor Browse and `sq`, steps to reproduce and what you expected. Use a fresh profile and example sites. Keep cookies, tokens, pairing codes and private URLs out of issues and pull requests.
 
 | Area | Start here | First check from the repository root |
 | --- | --- | --- |

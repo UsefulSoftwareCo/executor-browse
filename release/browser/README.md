@@ -1,8 +1,8 @@
 # Executor Browse distribution
 
-The [Cloudflare deployment](../../site/cloudflare/README.md) serves the public site, downloads and read-only [Tangled repository](../../site/tangled/README.md).
+The [Cloudflare deployment](../../site/cloudflare/README.md) serves the public site and downloads. The source is on [GitHub](https://github.com/UsefulSoftwareCo/executor-browse).
 
-The public tree contains the [Executor Browse homepage and downloads](../../site/pages/home.html), [agent instructions](https://executor.sh/browse/SKILL.md), signed release catalogs and versioned files. It works on a static HTTPS host that serves large files. No accounts or upload service are involved.
+The public tree contains the [Executor Browse homepage and downloads](https://executor.sh/browse), [agent instructions](https://executor.sh/browse/SKILL.md), signed release catalogs and versioned files. The public routes map the download names to the immutable files in the staging tree. No accounts or upload service are involved.
 
 For Windows 11 x64, follow the [Windows build and verification guide](../../browser/chromium/windows.md) to prepare the per-user installer and portable ZIP. Windows updates use Setup. Keep unsigned test builds out of the download catalog.
 
@@ -41,7 +41,9 @@ Packaging requires the compiled Rust `sq` sidecar (the unified daemon and CLI). 
 
 ## Publish a native release
 
-Rebuild the site into a fresh directory. The packagers' internal names become `Squishy-Browser.dmg` and `squishy-browser-linux.tar.gz`. Stage the signed `appcast.xml` and `apt/` tree for the platforms in the native catalog under `public/browser/`. Set `SPARKLE_PUBLIC_ED_KEY` to the trusted base64 public key for macOS and `SQUISHY_APT_FINGERPRINT` to the trusted primary fingerprint for Linux. Deploy the updated Worker before the first native release. Follow the [publication and verification steps](../../site/cloudflare/README.md) for each promotion.
+Rebuild the site into a fresh directory. Keep the original artifact paths in the signed catalogs. Verify that each public download under `https://executor.sh/browse/releases/VERSION/` matches its signed byte count and SHA-256. Use `Executor-Browse.dmg` for macOS, `executor-browse-linux.tar.gz` for Linux, `Executor-Browse-Setup.exe` for Windows, `executor-browse-hub-linux-x64.tar.gz` for the alpha hub and `source.tar.gz` for source archives.
+
+Stage the signed `appcast.xml` and `apt/` tree for the platforms in the native catalog under `public/browser/`. Set `SPARKLE_PUBLIC_ED_KEY` to the trusted base64 public key for macOS and `SQUISHY_APT_FINGERPRINT` to the trusted primary fingerprint for Linux. Deploy the updated Worker before the first native release. Follow the [publication and verification steps](../../site/cloudflare/README.md) for each promotion.
 
 The publisher preserves the alpha catalog and signed feed and signs `native-releases.json` separately. Existing alpha users install the first native release explicitly. Keep published archives immutable and issue a new version for corrections. See [runtime and recovery](updater/README.md) for profile paths, pairing and rollback.
 

@@ -22,7 +22,7 @@ As the browser owner, check `"$SQ" --help` for the installed commands. If you se
 
 **Before restarting an upgraded service**, run `"$SQ" host status --headless` as the service owner with the same configuration and data paths the service manager uses. Compare `deviceId` with the recorded device while the browser is stopped. Independently confirm the absolute profile path. A fixed `BROWSER_DATA_DIR` can keep the same device ID even when the profile changes.
 
-Check the service manager’s `SQUISHY_PROFILE` first. Without it, look under `squishy-browser` in the owner’s data directory (`~/Library/Application Support` on macOS, `$XDG_DATA_HOME` or `~/.local/share` on Linux). If both legacy installations have `state.json`, `--headless` changes from `desktop/profile` in 0.2.0 to `server/profile` in later builds. Use `--server` for the old server in 0.2.0, including on management commands. Stop if either the path or device ID differs or is unknown. Resolve both with the owner before starting or reinstalling the service.
+Check the service manager’s `SQUISHY_PROFILE` override first. Without it, use the recorded profile path to locate the installation in the owner’s data directory (`~/Library/Application Support` on macOS, `$XDG_DATA_HOME` or `~/.local/share` on Linux). If both `desktop/state.json` and `server/state.json` exist there, `--headless` changes from `desktop/profile` in 0.2.0 to `server/profile` in later builds. Use `--server` for the old server in 0.2.0, including on management commands. Stop if either the path or device ID differs or is unknown. Resolve both with the owner before starting or reinstalling the service.
 
 For a running browser, go straight to the startup checks. Otherwise pick **one** launch method.
 
@@ -36,7 +36,7 @@ Use the configured port in place of 7520 if it changed. Allow up to a minute for
 
 1. Wait for a GET to `http://127.0.0.1:7520/.well-known/oauth-protected-resource/mcp` to return `resource` equal to `http://127.0.0.1:7520/mcp`. This avoids running management commands while the browser is still opening its profile.
 2. From another terminal with the same `SQ` path, run `"$SQ" host status`. Use the same mode flag as the server for all its management commands. Wait for `transportReady: true` and the intended device in `connectedDevices`. Check `mcpPort` and `deviceId` when present. The `running` flag describes **remote hosting**. It stays false for a local-only browser.
-3. If startup fails, check the running user, profile and port before starting another process. For a port conflict, set `SQUISHY_MCP_PORT` to an unused port for the browser and update the MCP URL. A fresh profile or unexpected device ID warrants checking the original data paths before signing in or pairing.
+3. If startup fails, check the running user, profile and port before starting another process. For a port conflict, set `mcpPort` in the browser’s `config.json` to an unused port, check for a service manager override and update the MCP URL. A fresh profile or unexpected device ID warrants checking the original data paths before signing in or pairing.
 
 If `cookieEncryptionAvailable: false` appears in status, sign-ins may disappear on restart. Quit the browser and launch it from a signed-in desktop with access to the system key store. Check status again before signing in.
 

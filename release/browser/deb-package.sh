@@ -15,7 +15,9 @@ app=$root/opt/squishy-browser
 mkdir -p "$root"/{DEBIAN,opt,usr/bin,usr/share/applications,usr/share/doc/squishy-browser}
 cp -a --reflink=auto "$bundle" "$app"
 chmod 4755 "$app/chrome-sandbox"
-ln -s ../../opt/squishy-browser/squishy "$root/usr/bin/squishy"
+for launcher in executor-browse squishy; do
+  ln -s "../../opt/squishy-browser/$launcher" "$root/usr/bin/$launcher"
+done
 
 # Match Chromium's Debian dependency calculation against its build sysroot,
 # including dlopen dependencies, excluding optional Qt theme shims.
@@ -32,7 +34,7 @@ cat > "$root/usr/share/applications/squishy-browser.desktop" <<'DESKTOP'
 Type=Application
 Name=Executor Browse
 GenericName=Web Browser
-Exec=/usr/bin/squishy run %U
+Exec=/usr/bin/executor-browse run %U
 Icon=squishy-browser
 Terminal=false
 Categories=Network;WebBrowser;
@@ -77,7 +79,7 @@ cat > "$root/DEBIAN/control" <<CONTROL
 Package: squishy-browser
 Version: $version
 Architecture: amd64
-Maintainer: Squishy Software <publisher@squishy.software>
+Maintainer: Useful Software Company <rhys@executor.sh>
 Section: web
 Priority: optional
 Homepage: https://executor.sh/browse

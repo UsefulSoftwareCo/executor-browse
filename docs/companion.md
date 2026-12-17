@@ -4,7 +4,7 @@
 
 ## Connect Chrome
 
-The [installer](../release/sq/install) downloads the macOS or Linux binary, checks its SHA-256 against a manifest from the same HTTPS host and installs it at `~/.local/bin/sq`. It starts a background service. Check that `sq --help` lists `identities`, `pair` and `join`, since other programs use the same name. Use the full path if necessary.
+The [installer](https://executor.sh/browse/install) downloads the macOS or Linux binary, checks its SHA-256 against a manifest from the same HTTPS host and installs it at `~/.local/bin/sq`. It starts a background service. Check that `sq --help` lists `identities`, `pair` and `join`, since other programs use the same name. Use the full path if necessary.
 
 If the unpacked extension asks for a token, open `chrome://extensions` and copy the ID from **Executor Browse**. Replace `ID` below with that value. Register only an extension you trust. This lets it connect through Chrome’s native messaging system.
 
@@ -12,7 +12,7 @@ If the unpacked extension asks for a token, open `chrome://extensions` and copy 
 ~/.local/bin/sq install --extension-id ID --agent none
 ```
 
-Click **Check connection** in the extension. Keep the local control token private. If the connection fails, try `~/.local/bin/sq doctor`. For instructions on updating an unpacked extension while preserving your exclusions, see the [installation guide](https://squishy.software/browser/SKILL.md).
+Click **Check connection** in the extension. Keep the local control token private. If the connection fails, try `~/.local/bin/sq doctor`. For instructions on updating an unpacked extension while preserving your exclusions, see the [installation guide](https://executor.sh/browse/SKILL.md).
 
 ## Choose an Identity
 
@@ -26,7 +26,7 @@ Pair from the computer holding the data. Repeat `--share` for each Identity you 
 
 1. On the computer where the agent runs, check `sq identities` for the intended Identity. After pairing, confirm the expected peer with `sq peers`.
 2. In a private terminal, run `sq tokens create coding --allow work` to grant access to Work. Keep the returned token out of chats, screenshots and source control. Omitting `--allow` gives access to all current **and future** Identities.
-3. Add the absolute path to the installed `sq` as a stdio MCP server with the single argument `mcp`. Use your client’s secret manager to set `SQ_TOKEN` for that process. Without it, the bridge can use the local operator’s control token. An agent with shell access as the same OS user may also be able to read that file.
+3. Add a stdio MCP server named `executor-browse`. Set the command to the absolute path of the installed `sq` and give it the single argument `mcp`. Use your client’s secret manager to set `SQ_TOKEN` for that process. Without it, the bridge can use the local operator’s control token. An agent with shell access as the same OS user may also be able to read that file.
 4. Reload MCP. Ask the agent to use Identity `work` and target `headless` to open `https://example.com/`, read the heading and close only the tab it opened. Check for **Example Domain**.
 
 Review access with `sq tokens`. Use `sq tokens revoke CLIENT_ID` to remove a grant. Deleting an Identity removes it from scoped grants. Access to other granted Identities continues.
@@ -61,9 +61,9 @@ Pausing the extension stops sync for that profile. Other peers and agent grants 
 
 ## Run and maintain the service
 
-A desktop install starts Chromium when a browser command needs it. The `--headless` installer starts it immediately. On Linux, run as a regular user with Chromium’s sandbox enabled. On systems with restricted user namespaces, a distribution package or Google Chrome Debian package may work where a downloaded executable cannot. To choose an executable, set `SQUISHY_CHROME` before running `sq restart`.
+A desktop install starts Chromium when a browser command needs it. The `--headless` installer starts it immediately. On Linux, run as a regular user with Chromium’s sandbox enabled. On systems with restricted user namespaces, a distribution package or Google Chrome Debian package may work where a downloaded executable cannot. To choose a specific Chromium executable, set `SQ_CHROME` to its absolute path before running `sq restart`.
 
-- Use `sq doctor` to diagnose installation, MCP entries, service health and browser detection. Check `~/.local/share/squishy/service.log` privately for startup errors.
+- Use `sq doctor` to diagnose installation, MCP entries, service health and browser detection. If startup fails, review `service.log` privately using the path in the error message.
 - Use `sq stop`, `sq start` and `sq restart` to control the service. An MCP client can start it again. The installer adds no boot or login entry. Check that the server stays awake and that the service survives logout.
 - Run `sq update` to fetch a stable CLI and restart a running service, or `sq update --from /path/to/sq` for a trusted local build.
-- Run `sq uninstall` to stop the service and remove the installed binary, matching MCP entries and installer-owned PATH edits. It leaves the extension, edited entries and browser data in `~/.squishy` in place.
+- Run `sq uninstall` to stop the service and remove the installed binary, matching MCP entries and installer-owned PATH edits. It leaves the extension, edited entries and browser data in place.

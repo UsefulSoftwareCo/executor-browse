@@ -108,16 +108,18 @@ grep -qF '<div class="license">' "$bundle/THIRD_PARTY_NOTICES.html" ||
 
 install -m 0644 "$release/licenses/LICENSE.ungoogled-chromium" "$bundle/"
 
-cat > "$bundle/malleable-browser" <<'WRAPPER'
+cat > "$bundle/executor-browse" <<'WRAPPER'
 #!/bin/sh
 set -eu
 dir=$(dirname "$(readlink -f "$0")")
 export LD_LIBRARY_PATH="$dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 exec "$dir/chrome" --squishy-local-backend "$@"
 WRAPPER
-chmod 0755 "$bundle/malleable-browser"
+chmod 0755 "$bundle/executor-browse"
 "$release/bundle-runtime.sh" "$bundle/resources" "$bundle"
-install -m 0755 "$bundle/malleable-browser" "$bundle/squishy"
+for launcher in malleable-browser squishy; do
+  install -m 0755 "$bundle/executor-browse" "$bundle/$launcher"
+done
 find "$bundle/resources" -type d -exec chmod 0755 {} +
 find "$bundle/resources" -type f -exec chmod 0644 {} +
 [[ -z $(find "$bundle" \( -name sqlite3 -o -name LICENSE.go -o -name go \) -print -quit) ]] ||

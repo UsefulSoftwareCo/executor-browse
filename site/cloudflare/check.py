@@ -2,6 +2,7 @@
 
 import argparse
 from base64 import b64encode
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 import hashlib
 from http.client import HTTPSConnection
@@ -20,6 +21,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(RELEASE))
 from updater.catalog import ALPHA, FEEDS, NATIVE, verify
 
+DOWNLOADS = json.loads(Path(__file__).with_name("downloads.json").read_text())
 SITE = "squishy.software"
 BROWSER = "browser." + SITE
 GIT = "git." + SITE
@@ -86,6 +88,14 @@ class Deployment:
             digest = hashlib.file_digest(src, "sha256").hexdigest()
             src.seek(start)
             part = src.read(end - start + 1)
+        if file.name in DOWNLOADS and file.parent.parent.name == "releases":
+            name = DOWNLOADS[file.name]
+            url = f"/browse/releases/{file.parent.name}/{name}"
+            with self.request("executor.sh", url, method="HEAD", mime=mime) as response:
+                expect(response.headers.get("Content-Length"), str(size), url)
+                expect(response.headers.get("Content-Disposition"), f'attachment; filename="{name}"', url)
+            with self.request("executor.sh", url, 206, mime=mime, span=f"{start}-{end}") as response:
+                expect(response.read(len(part) + 1), part, url)
         with self.request(SITE, path, 206, mime=mime, span=f"{start}-{end}") as response:
             expect(response.headers.get("Content-Range"), f"bytes {start}-{end}/{size}", path)
             expect(response.headers.get("Content-Length"), str(len(part)), path)
@@ -175,7 +185,10 @@ def main():
                  (site / "chrome/squishy-chrome-extension.zip").read_bytes())
     target.exact(SITE, "/privacy", "text/html", (site / "privacy.html").read_bytes())
     target.exact(SITE, "/browser/", "text/html", (browser / "index.html").read_bytes())
-    for file in sorted(site.rglob("*")):
+
+    feeds = {"browser/" + name for name in (ALPHA, NATIVE, *FEEDS.values(), "appcast.xml")}
+
+    def check_file(file):
         if file.is_file():
             relative = file.relative_to(site).as_posix()
             path = "/" if relative == "index.html" else "/" + quote(relative)
@@ -183,6 +196,17 @@ def main():
                 target.archive(path, file)
             else:
                 target.exact(SITE, path, TYPES.get(file.suffix, "application/octet-stream"), file.read_bytes())
+            if relative.startswith("browser/apt/") or relative in feeds:
+                url = "/browse/" + relative.removeprefix("browser/")
+                mime = TYPES.get(file.suffix, "application/octet-stream")
+                if file.suffix == ".deb":
+                    with target.request("executor.sh", url, method="HEAD", mime=mime) as response:
+                        expect(response.headers.get("Content-Length"), str(file.stat().st_size), url)
+                else:
+                    target.exact("executor.sh", url, mime, file.read_bytes())
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(check_file, sorted(site.rglob("*"))))
     for alias in aliases:
         expect(target.git(alias, browser), head, alias)
     print(f"Verified public files, signed feed, publisher, browser repository and Git aliases at {head}.")

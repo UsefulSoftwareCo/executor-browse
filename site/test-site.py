@@ -29,6 +29,19 @@ REPOSITORY = "https://github.com/UsefulSoftwareCo/executor-browse"
 SYNC_MESSAGE = "Sync your history, bookmarks, and logins across devices."
 
 
+PUBLIC_NAMES = {
+    "Squishy-Browser.dmg": "Executor-Browse.dmg",
+    "squishy-browser-linux.tar.gz": "executor-browse-linux.tar.gz",
+    "Squishy-Browser-Setup.exe": "Executor-Browse-Setup.exe",
+    "squishy-hub-linux-x64.tar.gz": "executor-browse-hub-linux-x64.tar.gz",
+    "source.tar.gz": "source.tar.gz",
+}
+
+
+def public_path(path):
+    return str(path.with_name(PUBLIC_NAMES.get(path.name, path.name)))
+
+
 class Page(HTMLParser):
     def __init__(self, source):
         super().__init__()
@@ -80,10 +93,10 @@ class Distribution(unittest.TestCase):
         self.assertIn("No builds have been published", page)
         self.assertIn(f'href="{HOME}/SKILL.md"', page)
         for link in ["releases.json", "native-releases.json"]:
-            self.assertIn('href="https://squishy.software/browser/' + link + '"', page)
+            self.assertIn('href="https://executor.sh/browse/' + link + '"', page)
         skill = (self.site / "SKILL.md").read_text()
-        self.assertIn("name: squishy-browser", skill)
-        self.assertIn("https://squishy.software/browser/releases.json", skill)
+        self.assertIn("name: executor-browse", skill)
+        self.assertIn("https://executor.sh/browse/releases.json", skill)
         self.assertIn("No installable browser build", skill)
         self.assertNotIn("fetch.py", skill)
         self.assertEqual(json.loads((self.site / "releases.json").read_text()),
@@ -146,8 +159,8 @@ class Distribution(unittest.TestCase):
                      "sq-pair:...", "Native Messaging", "sq install --extension-id ID", "sq pair --share work"):
             self.assertIn(term, guide)
             self.assertNotIn(term, page)
-        self.assertIn("encrypted storage for each Identity", guide)
-        install = "curl -fsSL https://squishy.software/sq/install | bash"
+        self.assertIn("encrypts storage separately for each Identity", guide)
+        install = "curl -fsSL https://executor.sh/browse/install | bash"
         headless = install + " -s -- --headless"
         join = headless + " --join &lt;ticket&gt;"
         for name, command in [("chrome-install", install), ("headless-install", headless)]:
@@ -172,7 +185,7 @@ class Distribution(unittest.TestCase):
             (directory / name).write_bytes(version.encode())
         self.build()
         page = (self.site.parent / "index.html").read_text()
-        self.assertIn('href="https://squishy.software/browser/releases/0.3.0/Squishy-Browser.dmg"', page)
+        self.assertIn('href="https://executor.sh/browse/releases/0.3.0/Executor-Browse.dmg"', page)
 
     def test_extension_download(self):
         self.build()
@@ -324,8 +337,12 @@ class Distribution(unittest.TestCase):
                     continue
                 target = routes.get(dest._replace(fragment="").geturl()) or assets.get(link)
                 if target is None:
-                    self.assertEqual(dest.hostname, "squishy.software", (url, link))
-                    target = root / dest.path.lstrip("/")
+                    self.assertEqual(dest.hostname, "executor.sh", (url, link))
+                    self.assertTrue(dest.path.startswith("/browse/"), link)
+                    target = root / "browser" / dest.path.removeprefix("/browse/")
+                    if target.parent.parent == root / "browser/releases":
+                        names = {name: key for key, name in PUBLIC_NAMES.items()}
+                        target = target.with_name(names[target.name])
                 self.assertTrue(target.is_file(), (url, link))
                 if dest.fragment:
                     self.assertIn(dest.fragment, pages[target].ids, (url, link))
@@ -334,16 +351,17 @@ class Distribution(unittest.TestCase):
         self.build()
         guide = (self.site / "SKILL.md").read_text()
         for text in ["Executor Browse for Chrome", "Headless Chromium", "sq serve", "sq mcp", "SQ_TOKEN",
-                     "curl -fsSL https://squishy.software/sq/install | bash", "--headless", "sq doctor",
+                     "curl -fsSL https://executor.sh/browse/install | bash", "--headless", "sq doctor",
                      "Load unpacked", "Enable Sync", "local.token", "https://executor.sh/browse/privacy",
                      "sq pair --share work", "sq-pair:...", "sq join TICKET", "sq peers", "iroh",
                      "sq identities create Work --id work", "sq --identity work conflicts restore ID",
                      "https://executor.sh/browse/executor-browse.zip", "Native Messaging",
-                     "curl -fsSL https://squishy.software/sq/install | bash -s -- --headless --join <ticket>",
+                     "curl -fsSL https://executor.sh/browse/install | bash -s -- --headless --join <ticket>",
                      "sq tokens create coding --allow work", "sq tokens revoke CLIENT_ID", "sq revoke NODE_ID",
                      "browser_devices"]:
             self.assertIn(text, guide)
-        self.assertNotIn("sq/install | sh", guide)
+        self.assertNotIn("/browse/install | sh", guide)
+        self.assertIn("Use `executor-browse` as the MCP server key", guide)
         self.assertLess(guide.index("## Unified setup"), guide.index("No installable browser build"))
         example = guide.split("```jsonl\n")[1].split("```")[0]
         calls = [json.loads(line) for line in example.splitlines()]
@@ -532,12 +550,12 @@ exit 42
             (directory / name).write_bytes(name.encode())
         self.build()
         html = (self.site / "index.html").read_text()
-        self.assertIn('https://squishy.software/browser/releases/0.2.0/Squishy-Browser.dmg', html)
+        self.assertIn('https://executor.sh/browse/releases/0.2.0/Executor-Browse.dmg', html)
         self.assertIn('Download for Windows', html)
         self.assertIn('Windows 11 · x64 · Beta', html)
         self.assertIn('unknown publisher', html)
         path = 'releases/0.7.7/Squishy-Browser-Setup.exe'
-        self.assertIn('https://squishy.software/browser/' + path, html)
+        self.assertIn('https://executor.sh/browse/' + public_path(Path(path)), html)
         digest = hashlib.sha256(b'Squishy-Browser-Setup.exe').hexdigest()
         self.assertIn(digest, html)
         release = json.loads((self.site / 'native-releases.json').read_bytes())['releases'][0]
@@ -576,7 +594,7 @@ exit 42
         self.assertEqual(files[0]["url"], "releases/0.10.0/Squishy-Browser.dmg")
         latest = page.split('<div class="latest">')[1].split("</div>")[0]
         self.assertEqual(re.findall(r'<a [^>]*href="([^"]+)"', latest),
-                         ["https://squishy.software/browser/" + file["url"] for file in (files[0], linux)])
+                         ["https://executor.sh/browse/" + public_path(Path(file["url"])) for file in (files[0], linux)])
         guide = (self.site / "SKILL.md").read_text()
         self.assertIn("python3 fetch.py 0.10.0 darwin-arm64", guide)
         self.assertIn("python3 fetch.py 0.9.0 linux-x64", guide)
@@ -594,7 +612,7 @@ exit 42
             self.assertEqual(data, (self.input / Path(path).parent.name / inputs[Path(path).name]).read_bytes())
             self.assertEqual(len(data), artifact["bytes"])
             self.assertEqual(hashlib.sha256(data).hexdigest(), artifact["sha256"])
-            self.assertIn('href="https://squishy.software/browser/' + path + '"', page)
+            self.assertIn('href="https://executor.sh/browse/' + public_path(Path(path)) + '"', page)
             self.assertIn(artifact["sha256"], page)
         self.build(success=False)
         self.assertEqual((self.site / files[0]["url"]).read_bytes(), b"0.10.0")
@@ -614,20 +632,21 @@ exit 42
         self.assertIn("0.1.99 · Alpha", page)
         self.assertIn("0.2.0 · Native", page)
         skill = (self.site / "SKILL.md").read_text()
-        self.assertIn("https://squishy.software/browser/native-releases.json", skill)
+        self.assertIn("https://executor.sh/browse/native-releases.json", skill)
         self.assertIn("malleable-browser/malleable-browser", skill)
         self.assertIn("run --headless", skill)
-        self.assertIn("https://squishy.software/browser/apt/", skill)
+        self.assertIn("https://executor.sh/browse/apt/", skill)
         self.assertNotIn("Sparkle", skill)
         self.assertIn((UPDATER / "public.key").read_text().strip(), skill)
         self.assertNotIn("launcher", (page + skill).lower())
         self.assertNotIn("Node.js", page + skill)
         self.assertIn("python3 fetch.py 1.0.0 linux-x64", skill)
-        self.assertIn("malleable-browser/squishy", skill)
+        self.assertIn('SQ="$PWD/malleable-browser/executor-browse"', skill)
+        self.assertIn('SQ="$PWD/malleable-browser/malleable-browser"', skill)
         self.assertNotIn("Keychain prompt", skill)
         self.assertNotIn("hdiutil", skill)
         self.assertIn("malleable-browser/sq", skill)
-        self.assertIn("/opt/squishy-browser/sq", skill)
+        self.assertIn('SQ_ENTRY="/opt/$PACKAGE/sq"', skill)
         self.assertNotIn("Contents/Helpers/sq", skill)
         for text in ["/.well-known/oauth-protected-resource/mcp", "transportReady", "connectedDevices", "mcp token revoke",
                      "http://127.0.0.1:7520/mcp", "service uninstall", "host disable", "contexts[].id",
@@ -645,10 +664,10 @@ exit 42
         self.assertNotIn("--host-ip", skill)
         self.assertNotIn("ssh -N", skill)
         self.assertLess(skill.index("no private pairing method"), skill.index('"$SQ" pair'))
-        self.assertLess(skill.index('"$OLD_SQ" service uninstall'), skill.index("apt install squishy-browser"))
-        self.assertLess(skill.index("apt install squishy-browser"), skill.index('"$SQ" service install'))
+        self.assertLess(skill.index('"$OLD_SQ" service uninstall'), skill.index('apt install "$PACKAGE=$VERSION"'))
+        self.assertLess(skill.index('apt install "$PACKAGE=$VERSION"'), skill.index('"$SQ" service install'))
         self.assertLess(skill.index('"$OLD_SQ" host status --headless'), skill.index('"$OLD_SQ" service uninstall'))
-        self.assertLess(skill.index("apt install squishy-browser"), skill.index('"$SQ" host status --headless'))
+        self.assertLess(skill.index('apt install "$PACKAGE=$VERSION"'), skill.index('"$SQ" host status --headless'))
         self.assertLess(skill.index('"$SQ" host status --headless'), skill.index('"$SQ" service install'))
         apt = (RELEASE / "apt.md").read_text(encoding="utf-8")
         self.assertLess(apt.index("For a fresh installation only"), apt.index("apt install squishy-browser"))
@@ -663,10 +682,10 @@ exit 42
             self.assertIn("reopen the site on the device where you made the change", guide)
             self.assertLess(guide.index("Upgrade both devices"), guide.index('"$OLD_SQ" service uninstall'))
         migration = runtime.split("## Headless user services")[1].split("## Update channels")[0]
-        self.assertLess(migration.index('"$OLD_SQ" service uninstall'), migration.index("squishy host status --headless"))
-        self.assertLess(migration.index("squishy host status --headless"), migration.rindex("squishy service install"))
-        for guide, install in [(skill, '"$SQ" service install'), (migration, 'squishy service install')]:
-            before_restart = guide.split("host status --headless")[-1].split(install)[0]
+        self.assertLess(migration.index('"$OLD_SQ" service uninstall'), migration.index('"$SQ" host status --headless'))
+        self.assertLess(migration.index('"$SQ" host status --headless'), migration.rindex('"$SQ" service install'))
+        for guide in [skill, migration]:
+            before_restart = guide.split("host status --headless")[-1].split('"$SQ" service install')[0]
             self.assertIn("absolute profile path", before_restart)
             self.assertIn("BROWSER_DATA_DIR", before_restart)
             self.assertIn("SQUISHY_PROFILE", before_restart)
@@ -688,14 +707,14 @@ exit 42
             (directory / artifact).write_bytes(b"test")
         self.build()
         skill = (self.site / "SKILL.md").read_text()
-        self.assertIn("https://squishy.software/browser/appcast.xml", skill)
+        self.assertIn("https://executor.sh/browse/appcast.xml", skill)
         self.assertIn("LSMinimumSystemVersion", skill)
         for guide in [skill, (UPDATER / "README.md").read_text()]:
             self.assertIn("Keychain prompt", guide)
             self.assertIn("connectedDevices", guide)
             self.assertIn("cookieEncryptionAvailable: false", guide)
-        self.assertIn("/Applications/Squishy Browser.app/Contents/MacOS/Squishy Browser", skill)
-        self.assertIn("/Applications/Squishy Browser.app/Contents/Helpers/sq", skill)
+        self.assertIn('SQ="$APP/Contents/MacOS/$EXECUTABLE"', skill)
+        self.assertIn('SQ_ENTRY="$APP/Contents/Helpers/sq"', skill)
         self.assertNotIn("malleable-browser/sq", skill)
         self.assertNotIn("/opt/squishy-browser/sq", skill)
         self.assertNotIn("APT", skill)
@@ -720,7 +739,7 @@ exit 42
         skill = (self.site / "SKILL.md").read_text()
         self.assertIn('"$SQ" --user-data-dir="$ALPHA_HOME/profile"', skill)
         self.assertNotIn('./malleable-browser/malleable-browser --user-data-dir="$ALPHA_HOME/profile"', skill)
-        self.assertIn("apt install squishy-browser", skill)
+        self.assertIn('apt install "$PACKAGE=$VERSION"', skill)
         self.assertNotIn("Sparkle", skill)
 
     def test_no_native_hub(self):
@@ -798,7 +817,7 @@ printf '%s\\n' "$MALLEABLE_CONFIG" "$@"
         self.assertEqual(hub["bytes"], 3)
         html = (self.site / "index.html").read_text()
         self.assertIn("Mac coming soon", html)
-        self.assertIn('href="https://squishy.software/browser/' + hub["url"] + '"', html)
+        self.assertIn('href="https://executor.sh/browse/' + public_path(Path(hub["url"])) + '"', html)
         skill = (self.site / "SKILL.md").read_text()
         self.assertIn("hub-linux-x64", skill)
         for text in ["Node.js 24", "MALLEABLE_SYNC_TOKEN", "SuccessExitStatus=130", "127.0.0.1:17520:127.0.0.1:7520",
@@ -913,7 +932,7 @@ if [ "$1" = wait ]; then test "$#" = 3 && exit "$WAIT_STATUS"; fi
         code = compile(example.replace(public, base64.b64encode(key.public_key().public_bytes_raw()).decode()),
                        "SKILL.md", "exec")
         responses = {
-            path.relative_to(self.site).as_posix(): path.read_bytes()
+            public_path(path.relative_to(self.site)): path.read_bytes()
             for path in self.site.rglob("*") if path.is_file()
         }
 
@@ -941,11 +960,11 @@ if [ "$1" = wait ]; then test "$#" = 3 && exit "$WAIT_STATUS"; fi
                 conn = https.return_value
 
                 def getresponse():
-                    self.assertEqual(https.call_args.args[0], "squishy.software")
+                    self.assertEqual(https.call_args.args[0], "executor.sh")
                     method, url = conn.request.call_args.args
                     self.assertEqual(method, "GET")
-                    self.assertTrue(url.startswith("/browser/"))
-                    path = url.removeprefix("/browser/")
+                    self.assertTrue(url.startswith("/browse/"))
+                    path = url.removeprefix("/browse/")
                     stream = io.BytesIO(responses[path])
                     stream.status = 302 if path == redirect else 200
                     return stream
@@ -960,11 +979,11 @@ if [ "$1" = wait ]; then test "$#" = 3 && exit "$WAIT_STATUS"; fi
                     exec(code, {})
                 return {path.name: path.read_bytes() for path in Path.cwd().iterdir()}
 
-        name = "squishy-browser-linux.tar.gz"
+        name = "executor-browse-linux.tar.gz"
         path = f"releases/0.2.0/{name}"
-        self.assertEqual(fetch("0.2.0", "darwin-arm64"), {"Squishy-Browser.dmg": b"disk"})
+        self.assertEqual(fetch("0.2.0", "darwin-arm64"), {"Executor-Browse.dmg": b"disk"})
         self.assertEqual(fetch("0.2.0", "linux-x64"), {name: b"portable"})
-        self.assertEqual(fetch("0.1.2", "hub-linux-x64"), {"squishy-hub-linux-x64.tar.gz": b"hub"})
+        self.assertEqual(fetch("0.1.2", "hub-linux-x64"), {"executor-browse-hub-linux-x64.tar.gz": b"hub"})
         for redirect in [native, feed, path]:
             with self.subTest(redirect=redirect), self.assertRaises(SystemExit):
                 fetch("0.2.0", "linux-x64", redirect=redirect)
@@ -984,10 +1003,13 @@ if [ "$1" = wait ]; then test "$#" = 3 && exit "$WAIT_STATUS"; fi
         responses[native] += b" "
         with self.assertRaises(SystemExit):
             fetch("0.2.0", "linux-x64")
-        responses[native] = responses[native].replace(path.encode(), b"../elsewhere")
-        sign(native, feed, domain)
-        with self.assertRaises(SystemExit):
-            fetch("0.2.0", "linux-x64")
+        original = responses[native].rstrip()
+        for invalid in (b"../elsewhere", path.encode()):
+            responses[native] = original.replace(b"releases/0.2.0/squishy-browser-linux.tar.gz", invalid)
+            self.assertNotEqual(responses[native], original)
+            sign(native, feed, domain)
+            with self.assertRaises(SystemExit):
+                fetch("0.2.0", "linux-x64")
 
     def test_invalid_inputs_never_publish(self):
         directory = self.input / "1.0.0"
