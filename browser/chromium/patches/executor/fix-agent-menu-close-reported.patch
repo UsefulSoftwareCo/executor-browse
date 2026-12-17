@@ -650,7 +650,7 @@ diff --git a/ui/views/controls/menu/menu_controller.cc b/ui/views/controls/menu/
      menu_cocoa_watcher_->SetIgnoreWindowKeyNotificationOnce();
    }
  #endif
-@@ -1726,6 +1802,11 @@ void MenuController::OnWidgetDestroying(Widget* widget) {
+@@ -1727,6 +1803,11 @@ void MenuController::OnWidgetDestroying(Widget* widget) {
    // to releasing the runner or destroying the controller.
    ScopedDeletionGuard guard(AsWeakPtr());
    DCHECK_EQ(owner_, widget);
@@ -662,7 +662,7 @@ diff --git a/ui/views/controls/menu/menu_controller.cc b/ui/views/controls/menu/
    ClearOwner();
    native_view_for_gestures_ = gfx::NativeView();
  
-@@ -1762,6 +1843,17 @@ void MenuController::SetShowing(bool showing) {
+@@ -1763,6 +1844,17 @@ void MenuController::SetShowing(bool showing) {
        owner_->SetProperty(kMenuControllerKey, nullptr);
      }
    }
@@ -680,7 +680,7 @@ diff --git a/ui/views/controls/menu/menu_controller.cc b/ui/views/controls/menu/
  }
  
  // static
-@@ -2401,6 +2493,13 @@ MenuAnchorPosition MenuController::AdjustAnchorPositionForRtl(
+@@ -2402,6 +2494,13 @@ MenuAnchorPosition MenuController::AdjustAnchorPositionForRtl(
  }
  
  void MenuController::Accept(MenuItemView* item, int event_flags) {
@@ -694,7 +694,7 @@ diff --git a/ui/views/controls/menu/menu_controller.cc b/ui/views/controls/menu/
    // This counts as activation of a menu item. We don't put this logic in
    // ReallyAccept() because we expect activation to happen while the element is
    // visible to the user, but ReallyAccept() is called on Mac *after* the menu
-@@ -2437,10 +2536,12 @@ void MenuController::Accept(MenuItemView* item, int event_flags) {
+@@ -2438,10 +2537,12 @@ void MenuController::Accept(MenuItemView* item, int event_flags) {
  void MenuController::ReallyAccept() {
    DCHECK(!for_drop_);
    // On Mac this runs after the closing animation, outside the input that

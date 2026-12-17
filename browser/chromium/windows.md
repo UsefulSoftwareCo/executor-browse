@@ -29,7 +29,7 @@ turned off.
 ## Build
 
 Use a short working path with at least 150 GB free. Follow Chromium's
-[Windows prerequisites](https://chromium.googlesource.com/chromium/src/+/156.0.8078.47/docs/windows_build_instructions.md)
+[Windows prerequisites](https://chromium.googlesource.com/chromium/src/+/156.0.8078.159/docs/windows_build_instructions.md)
 for Visual Studio, the C++ workload, ATL/MFC, SDK and Debugging Tools.
 Set `DEPOT_TOOLS_WIN_TOOLCHAIN=0` when using local Visual Studio. Sync
 [the pinned version](chromium_version.txt) with Windows dependencies and

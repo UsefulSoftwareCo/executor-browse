@@ -1,7 +1,7 @@
 diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/chrome/browser/renderer_context_menu/render_view_context_menu.cc
 --- a/chrome/browser/renderer_context_menu/render_view_context_menu.cc
 +++ b/chrome/browser/renderer_context_menu/render_view_context_menu.cc
-@@ -4106,9 +4106,21 @@ void RenderViewContextMenu::ExecuteCommand(int id, int event_flags) {
+@@ -4121,9 +4121,21 @@ void RenderViewContextMenu::ExecuteCommand(int id, int event_flags) {
        break;
      }
  

@@ -1,8 +1,8 @@
 # Building Executor Browse with Chromium
 
 Executor Browse applies a [patch series](series) and [native sources](src/)
-to upstream Chromium **156.0.8078.47**. The browser reports
-`Executor Browse 156.0.8078.47` for `--version`. The signed catalog tracks
+to upstream Chromium **156.0.8078.159**. The browser reports
+`Executor Browse 156.0.8078.159` for `--version`. The signed catalog tracks
 the application version separately.
 
 [Build and verify](#build-and-verify) · [Windows x64](windows.md) ·

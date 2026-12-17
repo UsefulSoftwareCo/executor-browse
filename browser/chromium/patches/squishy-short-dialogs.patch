@@ -27,7 +27,7 @@ diff --git a/chrome/browser/ui/views/javascript_tab_modal_dialog_view_views.cc b
 diff --git a/chrome/browser/ui/views/frame/browser_view.cc b/chrome/browser/ui/views/frame/browser_view.cc
 --- a/chrome/browser/ui/views/frame/browser_view.cc
 +++ b/chrome/browser/ui/views/frame/browser_view.cc
-@@ -4868,7 +4868,15 @@
+@@ -4874,7 +4874,15 @@
  
  gfx::Size BrowserView::GetMinimumSize() const {
    auto* const layout = GetBrowserViewLayout();

@@ -1,7 +1,7 @@
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1553,6 +1553,7 @@ source_set("core") {
+@@ -1554,6 +1554,7 @@ source_set("core") {
        "//chrome/browser/ui:browser_mac",
        "//chrome/browser/ui/browser_window:create_browser_window",
        "//chrome/browser/ui/cocoa",

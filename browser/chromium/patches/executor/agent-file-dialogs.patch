@@ -1763,7 +1763,7 @@ diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser
  #include "content/public/browser/ax_inspect_factory.h"
  #include "content/public/browser/browser_context.h"
  #include "content/public/browser/browser_plugin_guest_manager.h"
-@@ -9935,6 +9936,26 @@ void WebContentsImpl::RunBeforeUnloadConfirm(
+@@ -10035,6 +10036,26 @@ void WebContentsImpl::RunBeforeUnloadConfirm(
    }
  }
  
@@ -1790,7 +1790,7 @@ diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser
  void WebContentsImpl::RunFileChooser(
      base::WeakPtr<FileChooserImpl> file_chooser,
      RenderFrameHostImpl* render_frame_host,
-@@ -9946,11 +9967,14 @@ void WebContentsImpl::RunFileChooser(
+@@ -10046,11 +10067,14 @@ void WebContentsImpl::RunFileChooser(
    absl::Cleanup cancel_chooser = [&listener] {
      listener->FileSelectionCanceled();
    };

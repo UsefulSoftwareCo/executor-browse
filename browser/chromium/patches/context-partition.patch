@@ -46,7 +46,7 @@ diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/ch
  #include "chrome/browser/external_protocol/external_protocol_handler.h"
  #include "chrome/browser/favicon/favicon_utils.h"
  #include "chrome/browser/font_family_cache.h"
-@@ -5613,6 +5614,11 @@ void ChromeContentBrowserClient::OpenURL(
+@@ -5632,6 +5633,11 @@ void ChromeContentBrowserClient::OpenURL(
    NavigateParams nav_params(Profile::FromBrowserContext(browser_context),
                              params.url, params.transition);
    nav_params.FillNavigateParamsFromOpenURLParams(params);
@@ -2142,7 +2142,7 @@ diff --git a/content/browser/site_instance_impl.cc b/content/browser/site_instan
 diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser/web_contents/web_contents_impl.cc
 --- a/content/browser/web_contents/web_contents_impl.cc
 +++ b/content/browser/web_contents/web_contents_impl.cc
-@@ -5780,6 +5780,14 @@ FrameTree* WebContentsImpl::CreateNewWindow(
+@@ -5835,6 +5835,14 @@ FrameTree* WebContentsImpl::CreateNewWindow(
        // as long as they preserve the guest's StoragePartition.
        site_instance =
            SiteInstance::CreateForGuest(GetBrowserContext(), partition_config);
@@ -2157,7 +2157,7 @@ diff --git a/content/browser/web_contents/web_contents_impl.cc b/content/browser
      } else {
        site_instance = SiteInstance::Create(GetBrowserContext());
      }
-@@ -5825,7 +5833,10 @@ FrameTree* WebContentsImpl::CreateNewWindow(
+@@ -5880,7 +5888,10 @@ FrameTree* WebContentsImpl::CreateNewWindow(
    // TODO(crbug.com/40234240): Instead of filtering out the guest case here,
    // check it and drop prerender requests before starting prerendering.
    std::unique_ptr<WebContentsImpl> new_contents;

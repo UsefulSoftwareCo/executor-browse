@@ -59,7 +59,7 @@ diff --git a/chrome/app/chrome_main_delegate.cc b/chrome/app/chrome_main_delegat
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1517,6 +1517,11 @@ source_set("core") {
+@@ -1518,6 +1518,11 @@ source_set("core") {
      }
    }
  
@@ -556,7 +556,7 @@ diff --git a/chrome/browser/ui/views/frame/browser_view.cc b/chrome/browser/ui/v
      // When the window is inactive during tab switch, restore focus for the
      // active web content on activation.
      GetFocusManager()->SetStoredFocusView(nullptr);
-@@ -3026,6 +3045,10 @@ void BrowserView::MaybeShowReadingListInSidePanelIPH() {
+@@ -3032,6 +3051,10 @@ void BrowserView::MaybeShowReadingListInSidePanelIPH() {
  }
  
  bool BrowserView::IsBookmarkBarVisible() const {
@@ -567,7 +567,7 @@ diff --git a/chrome/browser/ui/views/frame/browser_view.cc b/chrome/browser/ui/v
    if (!WindowFeatureController::From(browser_)->SupportsWindowFeature(
            WindowFeatureController::WindowFeature::kFeatureBookmarkBar)) {
      return false;
-@@ -3064,6 +3087,10 @@ void BrowserView::DisableTabStripEditingForTesting() {
+@@ -3070,6 +3093,10 @@ void BrowserView::DisableTabStripEditingForTesting() {
  }
  
  bool BrowserView::IsToolbarVisible() const {
@@ -578,7 +578,7 @@ diff --git a/chrome/browser/ui/views/frame/browser_view.cc b/chrome/browser/ui/v
  #if BUILDFLAG(IS_MAC)
    // Immersive full screen makes it possible to display the toolbar when
    // kShowFullscreenToolbar is not set.
-@@ -4318,6 +4345,11 @@ void BrowserView::UpdateTabSearchBubbleHost() {
+@@ -4324,6 +4351,11 @@ void BrowserView::UpdateTabSearchBubbleHost() {
  }
  
  void BrowserView::ShowSplitView(bool focus_active_view) {
@@ -590,7 +590,7 @@ diff --git a/chrome/browser/ui/views/frame/browser_view.cc b/chrome/browser/ui/v
    const int active_index = browser_->GetTabStripModel()->active_index();
  
    std::optional<split_tabs::SplitTabId> split_tab_id =
-@@ -4620,6 +4652,15 @@ views::CloseRequestResult BrowserView::OnWindowCloseRequested() {
+@@ -4626,6 +4658,15 @@ views::CloseRequestResult BrowserView::OnWindowCloseRequested() {
  }
  
  int BrowserView::NonClientHitTest(const gfx::Point& point) {
@@ -606,7 +606,7 @@ diff --git a/chrome/browser/ui/views/frame/browser_view.cc b/chrome/browser/ui/v
  #if BUILDFLAG(IS_MAC)
    // The top container while in immersive fullscreen on macOS lives in another
    // Widget (OverlayWidgetMac). This means that BrowserView does not need to
-@@ -4887,6 +4928,11 @@ void BrowserView::Layout(PassKey) {
+@@ -4893,6 +4934,11 @@ void BrowserView::Layout(PassKey) {
  
    LayoutSuperclass<views::View>(this);
  
@@ -618,7 +618,7 @@ diff --git a/chrome/browser/ui/views/frame/browser_view.cc b/chrome/browser/ui/v
    // TODO(jamescook): Why was this in the middle of layout code?
    toolbar_->location_bar()->UpdateFocusBehavior(IsToolbarVisible());
    GetFrameView()->UpdateMinimumSize();
-@@ -5177,6 +5223,54 @@ void BrowserView::AddedToWidget() {
+@@ -5183,6 +5229,54 @@ void BrowserView::AddedToWidget() {
        kFallbackPopupAnchorElementId, *this);
  
    initialized_ = true;
@@ -673,7 +673,7 @@ diff --git a/chrome/browser/ui/views/frame/browser_view.cc b/chrome/browser/ui/v
  }
  
  void BrowserView::RemovedFromWidget() {
-@@ -5254,6 +5348,14 @@ bool BrowserView::AcceleratorPressed(const ui::Accelerator& accelerator) {
+@@ -5260,6 +5354,14 @@ bool BrowserView::AcceleratorPressed(const ui::Accelerator& accelerator) {
      return true;
    }
  
@@ -733,7 +733,7 @@ diff --git a/chrome/browser/ui/views/frame/browser_view.h b/chrome/browser/ui/vi
 diff --git a/chrome/browser/ui/views/frame/immersive_mode_controller_mac.mm b/chrome/browser/ui/views/frame/immersive_mode_controller_mac.mm
 --- a/chrome/browser/ui/views/frame/immersive_mode_controller_mac.mm
 +++ b/chrome/browser/ui/views/frame/immersive_mode_controller_mac.mm
-@@ -102,8 +102,9 @@ void ImmersiveModeControllerMac::SetEnabled(bool enabled) {
+@@ -106,8 +106,9 @@ void ImmersiveModeControllerMac::SetEnabled(bool enabled) {
    enabled_ = enabled;
    if (enabled) {
      // Vertical tab strip should stay visible and will not be reparented to the
@@ -745,7 +745,7 @@ diff --git a/chrome/browser/ui/views/frame/immersive_mode_controller_mac.mm b/ch
        tab_widget_height_ = browser_view_->tab_strip_view()->height();
        tab_widget_height_ += static_cast<BrowserFrameViewMac*>(
                                  browser_view_->browser_widget()->GetFrameView())
-@@ -360,8 +361,9 @@ void ImmersiveModeControllerMac::OnViewBoundsChanged(
+@@ -375,8 +376,9 @@ void ImmersiveModeControllerMac::OnViewBoundsChanged(
    // vertical tabs while in immersive leaves behind the horizontal tab, and
    // OnViewBoundsChanged does not get called.
    // tab_overlay_widget size should only be set if we aren't drawing the
@@ -1437,7 +1437,7 @@ diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/ch
  
  #include <algorithm>
  #include <iterator>
-@@ -2331,6 +2334,11 @@
+@@ -2346,6 +2349,11 @@
  }
  
  bool ChromeContentBrowserClient::IsHandledURL(const GURL& url) {
@@ -1449,7 +1449,7 @@ diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/ch
    return ProfileIOData::IsHandledURL(url);
  }
  
-@@ -6264,6 +6272,11 @@
+@@ -6283,6 +6291,11 @@
  ChromeContentBrowserClient::CreateNonNetworkNavigationURLLoaderFactory(
      const std::string& scheme,
      content::FrameTreeNodeId frame_tree_node_id) {
@@ -1461,7 +1461,7 @@ diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/ch
  #if BUILDFLAG(ENABLE_EXTENSIONS_CORE) || BUILDFLAG(IS_CHROMEOS) || \
      !BUILDFLAG(IS_ANDROID)
    content::WebContents* web_contents =
-@@ -6369,6 +6382,9 @@
+@@ -6388,6 +6401,9 @@
          const std::optional<url::Origin>& request_initiator,
          network::mojom::RequestDestination request_destination,
          NonNetworkURLLoaderFactoryMap* factories) {
@@ -1471,7 +1471,7 @@ diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/ch
    DCHECK(browser_context);
    DCHECK(factories);
  
-@@ -6682,6 +6698,9 @@
+@@ -6701,6 +6717,9 @@
          int render_frame_id,
          const std::optional<url::Origin>& request_initiator_origin,
          NonNetworkURLLoaderFactoryMap* factories) {
