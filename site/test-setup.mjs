@@ -77,6 +77,33 @@ test("the agent prompt sits above the preview and the three aligned choices sit 
   await page.waitForSelector("#releases[open]");
 });
 
+test("visitors can inspect what a paired server keeps before setup", async t => {
+  const page = await setup(t, "MacIntel", 320);
+  const disclosure = page.locator("#sign-in-sync");
+  const preview = await page.locator(".window").boundingBox();
+  const section = await disclosure.boundingBox();
+  assert.ok(preview.y + preview.height <= section.y);
+  const body = disclosure.locator("div");
+  assert.equal(await body.isVisible(), false);
+  await disclosure.locator("summary").focus();
+  await page.keyboard.press("Enter");
+  assert.equal(await body.isVisible(), true);
+  const text = await body.innerText();
+  assert.ok(text.trim().split(/\s+/).length <= 60);
+  assert.match(text, /cookies and site storage/i);
+  assert.match(text, /no central/i);
+  assert.match(text, /administrator/i);
+  assert.match(text, /sign in again/i);
+  assert.match(text, /keeps its copy/i);
+  assert.equal(await body.locator("a").getAttribute("href"), "/privacy");
+  assert.equal(await page.evaluate(() => window.copied), undefined);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await page.keyboard.press("Enter");
+  assert.equal(await body.isVisible(), false);
+  await page.click("#agent-start");
+  assert.match(await page.evaluate(() => window.copied), /Before pairing, explain/);
+});
+
 test("clipboard denial reveals and selects the requested text on a narrow screen", async t => {
   const page = await setup(t, "Win32", 320);
   assert.equal(await page.locator(".latest a:visible").count(), 2);
