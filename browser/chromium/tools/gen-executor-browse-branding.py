@@ -2,9 +2,9 @@
 # Copyright 2026 The Malleable Authors
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
-"""Generates patches/malleable-branding.patch from a vanilla Chromium tree.
+"""Generates patches/executor-browse-branding.patch from a vanilla Chromium tree.
 
-usage: gen-malleable-branding.py <vanilla chromium src> <out patch>
+usage: gen-executor-browse-branding.py <vanilla chromium src> <out patch>
 
 Deterministic: rerun after a Chromium bump instead of hand-rebasing the patch.
 What it rebrands (and nothing else):
@@ -15,7 +15,7 @@ What it rebrands (and nothing else):
     fallback_to_english="true", so other locales show these English strings.
     IDS_PRODUCT_NAME drives the macOS app menu (About/Hide/Quit Executor Browse).
   - User-data directories: ~/Library/Application Support/Malleable and
-    ~/.config/malleable, so Malleable never shares a profile with Chromium.
+    ~/.config/malleable, preserved for existing Executor Browse profiles.
   - macOS Keychain item: "Malleable Safe Storage".
 """
 import difflib, pathlib, re, sys

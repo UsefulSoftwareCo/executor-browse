@@ -14,11 +14,11 @@ NATIVE = "native-releases.json"
 FEEDS = {ALPHA: "releases/updates.json", NATIVE: "native-updates.json"}
 DOMAINS = {ALPHA: b"squishy-browser-releases-v1\n", NATIVE: b"squishy-browser-native-releases-v1\n"}
 TARGETS = {
-    "Malleable.dmg": ("darwin-arm64", "macOS · Apple silicon", "Squishy-Browser.dmg"),
-    "malleable-browser-linux.tar.gz": ("linux-x64", "Linux · x86-64", "squishy-browser-linux.tar.gz"),
-    "squishy-hub-linux-x64.tar.gz": ("hub-linux-x64", "Sync hub · Linux x86-64", "squishy-hub-linux-x64.tar.gz"),
-    "Squishy-Browser-Setup.exe": ("windows-x64", "Windows 11 · x64 · Beta (unsigned)", "Squishy-Browser-Setup.exe"),
-    "source.tar.gz": ("source", "Source code", "source.tar.gz"),
+    "Squishy-Browser.dmg": ("darwin-arm64", "macOS · Apple silicon"),
+    "squishy-browser-linux.tar.gz": ("linux-x64", "Linux · x86-64"),
+    "squishy-hub-linux-x64.tar.gz": ("hub-linux-x64", "Sync hub · Linux x86-64"),
+    "Squishy-Browser-Setup.exe": ("windows-x64", "Windows 11 · x64 · Beta (unsigned)"),
+    "source.tar.gz": ("source", "Source code"),
 }
 
 
@@ -36,7 +36,7 @@ def check_downloads(name, payload, origin=None):
     manifest = json.loads(payload)
     if manifest["name"] != "Squishy Browser":
         raise ValueError("Unexpected browser catalog")
-    downloads = {target: download for target, _, download in TARGETS.values()}
+    downloads = {target: name for name, (target, _) in TARGETS.items()}
     seen = set()
     paths = []
     for release in manifest["releases"]:

@@ -36,8 +36,8 @@ namespace squishy_shell {
 
 class SquishyShellHost;
 
-// tabs.*: the window's real TabStripModel, as TabSnapshots
-// (notes/07 §3.2), with TabsChanged, TabUpdated, TabClosed and FindResult.
+// tabs.*: the window's real TabStripModel, as TabSnapshots,
+// with TabsChanged, TabUpdated, TabClosed and FindResult.
 // Tab ids are tabs::TabHandle values, stable for a tab's life and valid
 // across windows (tabs.attach, tabs.detach).
 //

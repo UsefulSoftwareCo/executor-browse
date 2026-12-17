@@ -18,8 +18,8 @@ namespace base {
 class Environment;
 }
 
-// The bundled Rust `sq` daemon that Squishy Browser runs as its sidecar
-// (docs/unification-contract.md in squishy): where it is, how it is started,
+// The bundled Rust `sq` daemon that Executor Browse runs as its sidecar
+// (docs/unification-contract.md): where it is, how it is started,
 // and how the shell's settings RPCs map onto its authenticated loopback API.
 // No browser dependencies, so all of it is unit tested.
 namespace squishy_shell::sidecar {
@@ -40,7 +40,7 @@ inline constexpr char kRecoveryKeyFile[] = "sync-recovery.key";
 
 // macOS ships sq in Contents/Helpers, with Contents/MacOS and
 // Contents/Resources also supported. Other platforms look beside the browser
-// and in resources. A bundled sq identifies a packaged Squishy Browser.
+// and in resources. A bundled sq identifies a packaged Executor Browse.
 std::optional<base::FilePath> FindBundledBinary(
     const base::FilePath& exe_dir,
     bool (*exists)(const base::FilePath&));

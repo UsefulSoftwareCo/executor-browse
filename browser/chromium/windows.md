@@ -99,8 +99,8 @@ $hashes | Set-Content "$dest\SHA256SUMS" -Encoding ascii
 
 Set the Windows release version independently when reusing a previously
 verified companion. If omitted, the packager takes the version from
-`Cargo.toml`. For the signed catalog, stage a byte-identical copy named
-`Squishy-Browser-Setup.exe`. The public download is `Executor-Browse-Setup.exe`.
+`Cargo.toml`. Stage `Executor-Browse-Setup.exe` directly. The site builder preserves
+the existing Windows filename in the signed catalog.
 
 For a **private unsigned test build** set `$sign = @('--unsigned')` before invoking
 the packager. Keep the build private. For distribution, verify the publisher,

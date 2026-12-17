@@ -22,14 +22,14 @@ class CommandLine;
 namespace malleable_config {
 
 // The capability names --malleable-shell-capabilities and the config's
-// `capabilities` accept (SHELL_CAPABILITIES in packages/config/index.ts).
+// `capabilities` accept.
 inline constexpr std::string_view kShellCapabilities[] = {
     "cdp",          "extensions.manage", "permissions", "dialogs",
     "context-menu", "capture",           "inspector",   "global-shortcuts"};
 
 inline constexpr int kDefaultMcpPort = 7520;
 
-// One config.json, validated as packages/config validates it. Fields the file
+// Validated browser configuration. Fields the file
 // leaves out are unset except for the default local MCP port.
 struct Config {
   Config();

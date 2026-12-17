@@ -46,7 +46,7 @@ export SPARKLE_ARCHIVE="$work/sparkle/release.tar.xz"
 export SPARKLE_PUBLIC_ED_KEY=$(printf '%s' d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a | xxd -r -p | base64)
 export SQUISHY_VERSION=0.12.3
 ( source "$packager" --app "$work/Fixture.app" --out "$work" --identity - --entitlements-dir "$entitlements" )
-hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$work/mount" "$work/Malleable.dmg"
+hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$work/mount" "$work/Executor-Browse.dmg"
 mounted=true
 [[ $(diskutil info -plist "$work/mount" | plutil -extract VolumeName raw -) == "Executor Browse" ]]
 [[ $(readlink "$work/mount/Applications") == /Applications ]]
