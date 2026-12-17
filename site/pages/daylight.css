@@ -90,3 +90,11 @@ body > .daylight::after {
     background: linear-gradient(var(--shade-color) 61%, transparent 78%);
   }
 }
+/* Keep the twilight shade behind both actions on the taller iPhone hero. */
+body:has(.hero a.cta) > .daylight {
+  mask-image: linear-gradient(black 490px, transparent 88%);
+}
+body:has(.hero a.cta) > .daylight::after {
+  opacity: calc(1.54 * var(--sky-shade));
+  background: linear-gradient(var(--shade-color) 490px, transparent 650px);
+}

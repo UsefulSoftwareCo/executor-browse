@@ -63,9 +63,9 @@ class Distribution(unittest.TestCase):
         self.input.mkdir()
         self.site = self.root / "out" / "browser"
 
-    def build(self, *, success=True):
+    def build(self, *options, success=True):
         result = subprocess.run(
-            [sys.executable, SITE / "build-site.py", self.input, self.site.parent],
+            [sys.executable, SITE / "build-site.py", self.input, self.site.parent, *options],
             capture_output=True, text=True,
         )
         self.assertEqual(result.returncode == 0, success, result.stderr)
@@ -165,6 +165,41 @@ class Distribution(unittest.TestCase):
         self.build()
         page = (self.site.parent / "index.html").read_text()
         self.assertIn('href="/browser/releases/0.3.0/Squishy-Browser.dmg"', page)
+
+    def test_testflight_is_opt_in_and_changes_only_the_homepages(self):
+        release = self.input / "0.2.0"
+        release.mkdir()
+        for name in ("Malleable.dmg", "malleable-browser-linux.tar.gz"):
+            (release / name).write_bytes(b"package")
+        self.build()
+        baseline = self.root / "baseline"
+        self.site.parent.rename(baseline)
+        invite = "https://testflight.apple.com/join/Ab12Cd34"
+        self.build("--testflight-url", invite)
+        for file in baseline.rglob("*"):
+            if not file.is_file():
+                continue
+            other = self.site.parent / file.relative_to(baseline)
+            if file.name != "index.html":
+                self.assertEqual(other.read_bytes(), file.read_bytes())
+                continue
+            before, after = file.read_text(), other.read_text()
+            self.assertNotIn("TestFlight", before)
+            self.assertNotIn("testflight.apple.com", before)
+            self.assertIn("Download for iPhone", after)
+            self.assertIn("TestFlight Beta", after)
+            self.assertCountEqual(Page(after).links, [*Page(before).links, invite])
+            self.assertEqual(re.findall(r"<script>.*?</script>", before, re.S),
+                             re.findall(r"<script>.*?</script>", after, re.S))
+
+    def test_invalid_testflight_invite_leaves_no_output(self):
+        base = "https://testflight.apple.com/join/"
+        for url in ("", base, base + "short", base + "Ab12Cd34?query", base + 'Ab12Cd34"',
+                    "http://testflight.apple.com/join/Ab12Cd34",
+                    "https://testflight.apple.com.example.org/join/Ab12Cd34"):
+            with self.subTest(url=url):
+                self.build("--testflight-url", url, success=False)
+                self.assertFalse(self.site.parent.exists())
 
     def test_extension_download(self):
         self.build()

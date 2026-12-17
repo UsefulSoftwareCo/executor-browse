@@ -14,6 +14,14 @@ mkdir "$staging/builds"
 python3 site/build-site.py "$staging/builds" "$staging/public"
 ```
 
+To offer the iPhone beta, first verify on a compatible device that Apple’s public invitation opens Squishy and accepts new testers. Set `TESTFLIGHT_URL` to that link and use this build command in place of the one above.
+
+```sh
+python3 site/build-site.py "$staging/builds" "$staging/public" --testflight-url "${TESTFLIGHT_URL:?}"
+```
+
+The builder accepts only HTTPS links on `testflight.apple.com` with a `/join/` path and an eight-character alphanumeric code. It checks the URL format offline. Omit the flag to remove the offer from both homepages. The invite lives in the HTML, so changing it leaves the Worker’s script hashes unchanged.
+
 Inspect `$staging/public/browser/SKILL.md` before publishing. The builder combines the [introduction](../../site/pages/SKILL.md), [download verifier](../../site/pages/download.md), and instructions for the available platforms. It selects the newest version of each artifact independently and pairs each alpha hub with its matching browser. Only the assembled guide includes the release commands and catalog public key. The local build leaves out signature envelopes until the publication step.
 
 Include every previously released version in the private input before building the site. Keep the original alpha files byte for byte. From 0.2.0 onward, the desktop and headless browser use the same package. A release can include one or both platforms.

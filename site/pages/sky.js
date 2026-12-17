@@ -4,11 +4,25 @@
     /linux/i.test(platform) && !/android/i.test(navigator.userAgent) ? "Linux" :
     /mac/i.test(platform) && navigator.maxTouchPoints < 2 ? "macOS" : "";
   const builds = [...document.querySelectorAll(".latest a")];
-  if (builds.length > 1 && builds.some(link => link.dataset.platform === os)) {
+  const iphone = builds.find(link => link.dataset.platform === "iOS");
+  // iPadOS Safari in desktop mode reports MacIntel with multiple touch points.
+  const ios = /iPhone|iPad/i.test(platform) || /iPhone|iPad/i.test(navigator.userAgent) ||
+    (/mac/i.test(platform) && navigator.maxTouchPoints > 1);
+  const version = navigator.userAgent.match(/(?:CPU (?:iPhone )?OS |Version\/)(\d+)/);
+  const offerBeta = iphone && ios && (!version || Number(version[1]) >= 17);
+  if (offerBeta) {
+    const action = iphone.cloneNode(true);
+    action.className = "cta";
+    const agent = document.getElementById("agent-start");
+    agent.classList.remove("cta");
+    agent.before(action);
+  }
+  const preferred = offerBeta ? "iOS" : os;
+  if (builds.length > 1 && builds.some(link => link.dataset.platform === preferred)) {
     const platforms = document.querySelector(".platforms");
     platforms.hidden = false;
     for (const link of builds) {
-      if (link.dataset.platform !== os) platforms.querySelector("div").append(link);
+      if (link.dataset.platform !== preferred) platforms.querySelector("div").append(link);
     }
   }
   for (const menu of document.querySelectorAll(".choice details")) {

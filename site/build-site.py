@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import re
 import shutil
 import sys
 import tempfile
@@ -149,7 +150,11 @@ def install_guide(native, alpha):
     return "\n".join(sections)
 
 
-def build(source, output):
+def build(source, output, testflight_url=None):
+    if testflight_url is not None and not re.fullmatch(
+        r"https://testflight\.apple\.com/join/[A-Za-z0-9]{8}", testflight_url
+    ):
+        raise ValueError("Expected a public Apple TestFlight join URL with an eight-character code")
     if output.exists() or output.is_symlink():
         raise ValueError(f"Choose a fresh output directory: {output}")
     versions = sorted(source.iterdir(), key=lambda path: version_key(path.name), reverse=True)
@@ -204,6 +209,12 @@ def build(source, output):
                 f'<a data-platform="{platforms[target]}" href="/browser/releases/{version}/{filename}"{title}>'
                 f'<svg aria-hidden="true" viewBox="0 0 24 24"><use href="#download"/></svg>{caption}</a>'
             )
+        if testflight_url:
+            downloads.append(
+                f'<a data-platform="iOS" href="{testflight_url}">'
+                '<svg aria-hidden="true" viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="3"/>'
+                '<path d="M10 19h4"/></svg><span>Download for iPhone<small>TestFlight Beta</small></span></a>'
+            )
         script = "".join(read_template(name) for name in ("copy.js", "sky.js", "clouds.js", "browser-demo.js"))
         home = (page("home.html")
                 .replace("/* DEMO */", read_template("browser-demo.css"))
@@ -228,8 +239,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path, help="folder containing version directories")
     parser.add_argument("output", type=Path, help="new static web root")
+    parser.add_argument("--testflight-url", help="verified public Apple TestFlight invite for the iPhone beta")
     args = parser.parse_args()
     try:
-        build(args.source, args.output)
+        build(args.source, args.output, args.testflight_url)
     except (OSError, ValueError) as error:
         parser.error(str(error))

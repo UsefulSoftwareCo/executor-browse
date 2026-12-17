@@ -4,21 +4,21 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { webkit } from "playwright";
+import { devices, webkit } from "playwright";
 
-function build() {
+function build(...options) {
   const root = mkdtempSync(join(tmpdir(), "squishy-daylight-"));
   try {
     mkdirSync(join(root, "builds"));
-    execFileSync("python3", [join(import.meta.dirname, "build-site.py"), join(root, "builds"), join(root, "out")]);
-    return readFileSync(join(root, "out/index.html"), "utf8");
+    execFileSync("python3", [join(import.meta.dirname, "build-site.py"), join(root, "builds"), join(root, "out"), ...options]);
+    return readFileSync(join(root, "out/index.html"), "utf8")
+      .replace("</head>", `<script>window.initialSun = document.documentElement.style.getPropertyValue("--sky-sun")</script></head>`);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 }
 
-const home = build()
-  .replace("</head>", `<script>window.initialSun = document.documentElement.style.getPropertyValue("--sky-sun")</script></head>`);
+const home = build();
 
 // Freeze only the solar clock. WebKit needs native animation frames to
 // composite WebGL and apply changes to the reduced-motion media query.
@@ -37,16 +37,18 @@ async function setTime(page, time) {
   }, Date.parse(time));
 }
 
-async function scene(t, timezoneId, time, coordinates = "") {
+async function scene(t, timezoneId, time, coordinates = "", iphone = false) {
   const browser = await webkit.launch();
   t.after(() => browser.close());
-  const page = await browser.newPage({ timezoneId });
+  const userAgent = iphone ? devices["iPhone 15"].userAgent : undefined;
+  const page = await browser.newPage({ timezoneId, userAgent });
+  const html = iphone ? build("--testflight-url", "https://testflight.apple.com/join/Ab12Cd34") : home;
   const errors = [];
   page.on("request", request => errors.push(request.url()));
   page.on("pageerror", error => errors.push(error.message));
   t.after(() => assert.deepEqual(errors, []));
   await setTime(page, time);
-  await page.setContent(home.replace('<html lang="en">', `<html lang="en" ${coordinates}>`));
+  await page.setContent(html.replace('<html lang="en">', `<html lang="en" ${coordinates}>`));
   assert.equal(await page.evaluate(() => window.initialSun), String((await light(page)).sun));
   return page;
 }
@@ -257,7 +259,16 @@ test("all three sky volumes evolve, pause in hidden tabs and respect reduced mot
 });
 
 test("mobile twilight keeps header and lead text readable through the ink change", async t => {
-  const page = await scene(t, "UTC", "2026-03-20T17:24:00Z");
+  await checkTwilight(t, false);
+});
+
+test("iPhone beta keeps the secondary setup action readable at twilight", async t => {
+  await checkTwilight(t, true);
+});
+
+async function checkTwilight(t, iphone) {
+  const page = await scene(t, "UTC", "2026-03-20T17:24:00Z", "", iphone);
+  assert.equal(await page.locator(".hero a.cta").isVisible(), iphone);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.addStyleTag({ content: "header, .hero { visibility: hidden }" });
@@ -283,7 +294,9 @@ test("mobile twilight keeps header and lead text readable through the ink change
         const [r, g, b] = rgb.map(c => c <= 10 ? c / 3294.6 : ((c / 255 + 0.055) / 1.055) ** 2.4);
         return 0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05;
       };
-      return ["header", ".lead", "#agent-hint"].map(selector => {
+      const selectors = ["header", ".lead", "#agent-hint"];
+      if (document.querySelector(".hero a.cta")) selectors.push("#agent-start");
+      return selectors.map(selector => {
         const node = document.querySelector(selector);
         const ink = luminance(getComputedStyle(node).color.match(/\d+/g).map(Number));
         const { x, y, width, height } = node.getBoundingClientRect();
@@ -297,4 +310,4 @@ test("mobile twilight keeps header and lead text readable through the ink change
     }, image.toString("base64"));
     assert.ok(contrast.every(ratio => ratio >= 4.5), `${time} contrast was ${contrast}`);
   }
-});
+}
