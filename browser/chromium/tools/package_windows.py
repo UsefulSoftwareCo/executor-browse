@@ -204,7 +204,7 @@ def package(
                 bundle.write(target, f"{PRODUCT}/{name}")
         artifacts = [(archive, output)]
         if installer:
-            setup = stage.parent / "Setup.exe"
+            setup = stage.parent / "ExecutorBrowseInstaller.exe"
             args = [f"-DSOURCE={stage}", f"-DOUTPUT={setup}", f"-DVERSION={installer_version}"]
             if certificate:
                 args.append(f"-DCERTIFICATE={certificate}")
