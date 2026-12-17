@@ -4,6 +4,8 @@ mod native_host;
 mod release;
 mod service;
 mod shell_path;
+#[cfg(windows)]
+mod windows;
 
 use std::{
     io::{BufRead, IsTerminal, Read},
@@ -597,6 +599,14 @@ impl Client {
     }
 }
 
+fn token_path(dir: &Path) -> PathBuf {
+    #[cfg(windows)]
+    if windows::bundled() {
+        return dir.join("control.token");
+    }
+    dir.join("local.token")
+}
+
 /// Bearer token for CLI and MCP calls: `--token`/`SQ_TOKEN`, then `local.token` in `--data-dir`,
 /// the managed service's data directory when it serves `port`, or the default data directory.
 fn client_token(cli_token: Option<String>, data_dir: Option<PathBuf>, port: u16) -> Result<String> {
@@ -610,7 +620,12 @@ fn client_token(cli_token: Option<String>, data_dir: Option<PathBuf>, port: u16)
             .filter(|(managed_port, _, _)| *managed_port == port)
             .map(|(_, _, dir)| dir)
     };
-    let path = resolve_data_dir(data_dir.or_else(managed))?.join("local.token");
+    let dir = resolve_data_dir(data_dir.or_else(managed))?;
+    let path = token_path(&dir);
+    #[cfg(windows)]
+    if windows::bundled() && !path.is_file() {
+        bail!("Open Squishy Browser first. No companion token at {}", path.display());
+    }
     std::fs::read_to_string(&path)
         .map(|t| t.trim().to_string())
         .with_context(|| {
@@ -722,6 +737,9 @@ fn local_client(port: u16, token: String) -> Result<Client> {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    #[cfg(windows)]
+    let cli = windows::parse()?;
+    #[cfg(not(windows))]
     let cli = Cli::parse();
     match cli.command {
         Cmd::Install {
@@ -778,6 +796,7 @@ async fn main() -> Result<()> {
                 .map(drop);
         }
         Cmd::Background { headless } => {
+            #[cfg(unix)]
             rustix::process::setsid()?;
             // Headless servers prelaunch Chromium and load synced cookies into it. Desktops
             // leave the browser off: sync only stores data, and `sq open` or MCP launches

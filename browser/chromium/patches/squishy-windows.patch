@@ -74,14 +74,19 @@ diff --git a/chrome/app/chrome_exe_main_win.cc b/chrome/app/chrome_exe_main_win.
 diff --git a/chrome/app/chrome_main_delegate.cc b/chrome/app/chrome_main_delegate.cc
 --- a/chrome/app/chrome_main_delegate.cc
 +++ b/chrome/app/chrome_main_delegate.cc
-@@ -646,6 +646,22 @@
+@@ -210,2 +210,3 @@
+ #include "chrome/chrome_elf/chrome_elf_main.h"
++#include "chrome/install_static/squishy_startup_win.h"
+ #endif  // BUILDFLAG(IS_WIN)
+@@ -646,6 +647,23 @@
  // Initializes the user data dir. Must be called before InitializeLocalState().
  void InitializeUserDataDir(base::CommandLine* command_line) {
  #if BUILDFLAG(IS_WIN)
 +  // chrome_elf reads the OS command line before Squishy selects its
 +  // persistent profile. Honor policy and fail closed on a mismatched host.
 +  if (!command_line->HasSwitch(switches::kProcessType) &&
-+      command_line->HasSwitch("squishy-local-backend") &&
++      install_static::HasSquishyHost(
++          base::PathService::CheckedGet(base::FILE_EXE).value()) &&
 +      command_line->HasSwitch(switches::kUserDataDir)) {
 +    const auto requested = command_line->GetSwitchValuePath(switches::kUserDataDir);
 +    auto effective = requested;

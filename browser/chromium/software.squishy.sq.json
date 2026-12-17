@@ -1,0 +1,10 @@
+{
+  "name": "software.squishy.sq",
+  "description": "Squishy Browser companion",
+  "path": "sq.exe",
+  "type": "stdio",
+  "allowed_origins": [
+    "chrome-extension://ofifpnmjlonfihnbijmopbgdffliidoj/",
+    "chrome-extension://fpgplhakaeodbmdpikmmnfakohejdmlj/"
+  ]
+}

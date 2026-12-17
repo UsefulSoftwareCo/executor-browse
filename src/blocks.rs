@@ -472,7 +472,12 @@ impl BlockStore {
             let path = self
                 .path_for(vault_id, h)
                 .map_err(|e| invalid_input(e.to_string()))?;
-            File::open(path)?.sync_all()?;
+            // Windows FlushFileBuffers requires a handle with GENERIC_WRITE.
+            File::options()
+                .read(true)
+                .write(cfg!(windows))
+                .open(path)?
+                .sync_all()?;
         }
         #[cfg(unix)]
         if !seen.is_empty() {

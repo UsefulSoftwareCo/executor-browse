@@ -11,7 +11,6 @@ use std::{
     env,
     fs::{self, File},
     io::{ErrorKind, Write},
-    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
@@ -36,6 +35,17 @@ struct Info {
     data_dir: PathBuf,
 }
 
+fn private_append(path: &Path) -> Result<File> {
+    let mut options = File::options();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    Ok(options.open(path)?)
+}
+
 fn dir() -> Result<PathBuf> {
     Ok(env::home_dir()
         .context("Missing home")?
@@ -58,11 +68,7 @@ impl Instance {
     pub fn acquire(port: u16, headless: bool, data_dir: &Path) -> Result<Self> {
         let root = dir()?;
         fs::create_dir_all(&root)?;
-        let lock = File::options()
-            .create(true)
-            .append(true)
-            .mode(0o600)
-            .open(root.join("service.lock"))?;
+        let lock = private_append(&root.join("service.lock"))?;
         lock.try_lock()
             .context("A Squishy service already owns this profile")?;
         let key = Uuid::new_v4().to_string();
@@ -189,11 +195,7 @@ pub async fn start(binary: &Path, port: u16, headless: bool, data_dir: &Path) ->
     let root = dir()?;
     fs::create_dir_all(&root)?;
     let path = root.join("service.log");
-    let log = File::options()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(&path)?;
+    let log = private_append(&path)?;
     let mut child = Command::new(binary);
     child
         .arg("--port")

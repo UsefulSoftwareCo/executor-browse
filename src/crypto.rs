@@ -24,6 +24,9 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use base64::Engine;
 use zeroize::Zeroizing;
 
+#[cfg(windows)]
+mod dpapi;
+
 pub const KEY_LEN: usize = 32;
 const NONCE_LEN: usize = 12;
 const KEY_ID_LEN: usize = 8;
@@ -165,6 +168,8 @@ impl MasterKey {
         if path.exists() {
             tighten_private_file(&path)?;
             let raw = Zeroizing::new(std::fs::read(&path)?);
+            #[cfg(windows)]
+            let raw = dpapi::unprotect(&raw)?;
             ensure!(
                 raw.len() == KEY_LEN,
                 "master.key must contain exactly 32 bytes"
@@ -174,6 +179,9 @@ impl MasterKey {
             return Ok(Self::from_raw(&key));
         }
         let key = random_key();
+        #[cfg(windows)]
+        write_private_file(&path, &dpapi::protect(key.as_ref())?)?;
+        #[cfg(not(windows))]
         write_private_file(&path, key.as_ref())?;
         Ok(Self::from_raw(&key))
     }
