@@ -548,9 +548,24 @@ std::string CleanItemText(std::string_view text, size_t max_bytes) {
   return result;
 }
 
+bool IsTakeoverUrl(const GURL& url) {
+  if (!url.is_valid() || !url.SchemeIsHTTPOrHTTPS() || !url.has_host()) {
+    return false;
+  }
+  const std::string_view host = url.host();
+  const bool loopback = host == "127.0.0.1" || host == "localhost" ||
+                        host == "[::1]" || host == "::1";
+  if (!loopback) {
+    return false;
+  }
+  const std::string_view path = url.path();
+  return path == "/v1/takeover" || path.starts_with("/v1/takeover/");
+}
+
 bool IsSyncableItemUrl(const GURL& url) {
   return url.is_valid() && url.SchemeIsHTTPOrHTTPS() && url.has_host() &&
          !url.has_username() && !url.has_password() &&
+         !IsTakeoverUrl(url) &&
          url.spec().size() <= kMaxItemUrlBytes;
 }
 

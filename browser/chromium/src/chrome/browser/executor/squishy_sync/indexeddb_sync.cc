@@ -32,6 +32,7 @@
 #include "components/services/storage/public/cpp/buckets/bucket_locator.h"
 #include "content/public/browser/storage_partition.h"
 #include "crypto/hash.h"
+#include "mojo/public/cpp/bindings/callback_helpers.h"
 #include "net/base/net_errors.h"
 #include "net/http/http_request_headers.h"
 #include "net/http/http_response_headers.h"
@@ -402,6 +403,7 @@ struct IndexedDbSync::Origin {
 };
 
 struct IndexedDbSync::Manifest {
+  base::OnceCallback<void(bool)> done;
   int64_t revision = 0;
   std::vector<IndexedDbFile> files;
 };
@@ -784,24 +786,32 @@ void IndexedDbSync::Pump(const OriginKey& key) {
   }
   // An acknowledgement can overtake a manifest waiting behind the put.
   if (origin.pending_remote &&
-      origin.pending_remote->revision <= origin.revision) {
-    origin.pending_remote.reset();
+      origin.pending_remote->revision < origin.revision) {
+    auto stale = std::move(origin.pending_remote);
+    std::move(stale->done).Run(false);
     UpdateAppliedThrough();
   }
   if (origin.pending_remote) {
     const std::string sent = std::exchange(origin.sent_digest, {});
-    if (sent.empty() || sent != ManifestDigest(origin.pending_remote->files)) {
+    const bool already_applied =
+        origin.pending_remote->revision == origin.revision &&
+        origin.files == origin.pending_remote->files && !origin.dirty;
+    if (!already_applied &&
+        (sent.empty() ||
+         sent != ManifestDigest(origin.pending_remote->files))) {
       StartApply(key);
       return;
     }
     // Catch-up identified our own committed put. Advance the base, but keep
     // the live bucket dirty until its next snapshot proves it is unchanged.
     origin.revision = origin.pending_remote->revision;
+    hub_revision_ = std::max(hub_revision_, origin.revision);
     origin.files = std::move(origin.pending_remote->files);
-    origin.pending_remote.reset();
+    auto applied = std::move(origin.pending_remote);
     origin.retry = kFirstRetry;
     delegate_->OnIndexedDbStateChanged();
     UpdateAppliedThrough();
+    std::move(applied->done).Run(true);
   }
   if (!origin.flush_waiters.empty()) {
     if (origin.dirty && delegate_->PrepareIndexedDbUpload(key)) {
@@ -897,7 +907,8 @@ void IndexedDbSync::OnSocketClosed() {
   }
 }
 
-void IndexedDbSync::OnIndexedDbSync(const base::DictValue& message) {
+void IndexedDbSync::OnIndexedDbSync(const base::DictValue& message,
+                                    base::OnceCallback<void(bool)> done) {
   const std::string* context_id = message.FindString("contextId");
   const std::string* origin = message.FindString("origin");
   const base::ListValue* files = message.FindList("files");
@@ -905,6 +916,7 @@ void IndexedDbSync::OnIndexedDbSync(const base::DictValue& message) {
       static_cast<int64_t>(message.FindDouble("revision").value_or(0));
   if (!context_id || !origin || !files || !IsSyncContextId(*context_id) ||
       !ParseStorageOrigin(*origin).has_value() || revision <= 0) {
+    std::move(done).Run(false);
     return;
   }
   auto manifest = std::make_shared<Manifest>();
@@ -915,21 +927,22 @@ void IndexedDbSync::OnIndexedDbSync(const base::DictValue& message) {
     if (!file || !paths.insert(file->path).second) {
       LOG(WARNING) << "Executor Browse sync: ignoring an invalid IndexedDB manifest "
                    << "of " << *origin;
+      std::move(done).Run(false);
       return;
     }
     manifest->files.push_back(std::move(*file));
   }
   std::ranges::sort(manifest->files, {}, &IndexedDbFile::path);
-  hub_revision_ = std::max(hub_revision_, revision);
   const OriginKey key{*context_id, *origin};
   Watch(*context_id);
   Origin& state = OriginFor(key);
-  if (revision <= state.revision ||
-      (state.pending_apply && revision <= state.pending_apply->revision) ||
-      (state.pending_remote && revision <= state.pending_remote->revision)) {
-    UpdateAppliedThrough();
+  // A site serializes its bundles. Never displace an outstanding callback.
+  if (state.pending_apply || state.pending_remote ||
+      revision < state.revision) {
+    std::move(done).Run(false);
     return;
   }
+  manifest->done = std::move(done);
   state.pending_remote = std::move(manifest);
   Pump(key);
 }
@@ -1309,8 +1322,7 @@ void IndexedDbSync::StartApply(const OriginKey& key) {
   const base::expected<url::Origin, std::string> parsed =
       ParseStorageOrigin(key.second);
   if (!partition || !parsed.has_value()) {
-    FinishOperation(key);
-    UpdateAppliedThrough();
+    FailApply(key, {}, "unknown context or origin");
     return;
   }
   const base::FilePath staging = NewWorkPath("apply");
@@ -1372,9 +1384,7 @@ void IndexedDbSync::StartApply(const OriginKey& key) {
   // A quiesced copy of the live bucket (only when no page has it open), to
   // take unchanged tables and blob files from instead of downloading them.
   const base::FilePath reuse_dir = NewWorkPath("reuse");
-  partition->GetIndexedDBControl().SnapshotBucketFiles(
-      blink::StorageKey::CreateFirstParty(*parsed), reuse_dir,
-      /*force_close=*/false,
+  auto reuse =
       base::BindOnce(
           [](base::OnceCallback<void(base::FilePath)> stage,
              scoped_refptr<base::SequencedTaskRunner> files,
@@ -1388,7 +1398,12 @@ void IndexedDbSync::StartApply(const OriginKey& key) {
                             base::GetDeletePathRecursivelyCallback(reuse_dir));
             std::move(stage).Run(base::FilePath());
           },
-          std::move(stage), file_task_runner_, reuse_dir));
+          std::move(stage), file_task_runner_, reuse_dir);
+  partition->GetIndexedDBControl().SnapshotBucketFiles(
+      blink::StorageKey::CreateFirstParty(*parsed), reuse_dir,
+      /*force_close=*/false,
+      mojo::WrapCallbackWithDefaultInvokeIfNotRun(
+          std::move(reuse), storage::mojom::IndexedDBSnapshotStatus::kFailed));
 }
 
 void IndexedDbSync::DownloadNext(const OriginKey& key,
@@ -1463,8 +1478,10 @@ void IndexedDbSync::OnStaged(const OriginKey& key,
                 blink::StorageKey::CreateFirstParty(
                     *ParseStorageOrigin(key.second)),
                 staging, /*create_bucket=*/!manifest->files.empty(),
-                base::BindOnce(&IndexedDbSync::OnReplaced, self, key, manifest,
-                               staging, std::move(*stamps)));
+                mojo::WrapCallbackWithDefaultInvokeIfNotRun(
+                    base::BindOnce(&IndexedDbSync::OnReplaced, self, key,
+                                   manifest, staging, std::move(*stamps)),
+                    false));
           },
           origin.apply_callbacks.GetWeakPtr(), key, manifest, staging));
 }
@@ -1482,6 +1499,7 @@ void IndexedDbSync::OnReplaced(const OriginKey& key,
                               base::GetDeletePathRecursivelyCallback(staging));
   Origin& origin = OriginFor(key);
   origin.revision = manifest->revision;
+  hub_revision_ = std::max(hub_revision_, origin.revision);
   origin.files = manifest->files;
   // What pages wrote here since the last upload is replaced, not merged.
   origin.dirty = false;
@@ -1499,6 +1517,7 @@ void IndexedDbSync::OnReplaced(const OriginKey& key,
   delegate_->OnIndexedDbStateChanged();
   FinishOperation(key);
   UpdateAppliedThrough();
+  std::move(manifest->done).Run(true);
 }
 
 void IndexedDbSync::FailApply(const OriginKey& key,
@@ -1506,20 +1525,19 @@ void IndexedDbSync::FailApply(const OriginKey& key,
                               const std::string& why) {
   Origin& origin = OriginFor(key);
   LOG(WARNING) << "Executor Browse sync: applying IndexedDB of " << key.second
-               << " failed (" << why << "); retrying";
-  file_task_runner_->PostTask(FROM_HERE,
-                              base::GetDeletePathRecursivelyCallback(staging));
-  // Retried later unless a newer manifest came meanwhile.
-  if (!origin.pending_remote) {
-    origin.pending_remote = std::move(origin.pending_apply);
+               << " failed (" << why << ")";
+  if (!staging.empty()) {
+    file_task_runner_->PostTask(
+        FROM_HERE, base::GetDeletePathRecursivelyCallback(staging));
   }
-  origin.pending_apply.reset();
-  origin.retry = std::min(origin.retry * 2, kMaxRetry);
-  origin.running = false;
-  origin.timer.Start(FROM_HERE, origin.retry,
-                     base::BindOnce(&IndexedDbSync::Pump,
-                                    weak_factory_.GetWeakPtr(), key));
-  RunFlushWaiters(origin);
+  base::OnceCallback<void(bool)> done;
+  if (origin.pending_apply) {
+    done = std::move(origin.pending_apply->done);
+  }
+  FinishOperation(key);
+  if (done) {
+    std::move(done).Run(false);
+  }
 }
 
 // HTTP -----------------------------------------------------------------------
