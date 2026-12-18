@@ -11,6 +11,12 @@ Choose the requested setup. Default to the local desktop app. Confirm the machin
 - **Executor Browse for Chrome** can sync logins between browsers. Check that each browser supports unpacked Chrome extensions and can connect to the local `sq` companion on the same computer.
 - **Headless Chromium** runs on the machine where your agent works. Start with a separate browser profile. Pair only if needed.
 
+## Before choosing headless access
+
+Ask whether the owner needs to watch the task or approve each action. After sync, an authorized agent can use the server’s browser while the laptop sleeps. Pairing doesn’t provide a live view or ask permission for each action. If supervision is required, keep the task in a browser the owner controls and confirm how the agent client handles approvals.
+
+Start with `https://example.com/` without pairing or signing in. If a site later asks for two-step verification, stop and have the owner complete sign-in privately on a trusted device. Never ask for one-time codes in chat. Some sites require verification on the server itself. If the owner cannot do that privately, leave the task with them.
+
 ## Install the `sq` companion
 
 Check for an existing `sq` installation first. Run its absolute path with `--help` to rule out unrelated programs named `sq`. On macOS (Apple silicon or Intel) and Linux (x64 or ARM64), install Chromium and use Bash for the [installer](https://executor.sh/browse/install).
@@ -83,7 +89,7 @@ Use `executor-browse` as the MCP server key. For stdio, run the verified executa
 {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"browser_open_tab","arguments":{"identity":"work","target":"headless","url":"https://example.com/"}}}
 ```
 
-Use the same Identity and target with the returned `tabId` for `browser_snapshot` and `browser_close_tab`. Scoped agent tokens work through MCP. Ordinary CLI commands require the local operator’s control credential. The operator can run `sq --identity work --target headless open https://example.com/`, then `sq --identity work --target headless snapshot --tab ID` and `sq --identity work --target headless close-tab ID`. Confirm “Example Domain”. Other targets include `native` and `extension`. Revoke temporary grants with `sq tokens revoke CLIENT_ID` and verify with `sq tokens`.
+Use the same Identity and target with the returned `tabId` for `browser_snapshot` and `browser_close_tab`. Scoped agent tokens work through MCP. Ordinary CLI commands require the local operator’s control credential. The operator can run `sq --identity work --target headless open https://example.com/`, then `sq --identity work --target headless snapshot --tab ID` and `sq --identity work --target headless close-tab ID`. Confirm “Example Domain”. Other targets include `native` and `extension`. To interrupt a task, cancel it in the agent client. Pausing sync leaves agent access intact. Revoke temporary grants with `sq tokens revoke CLIENT_ID` and verify with `sq tokens`.
 
 **Stop here for Chrome or Headless.** Report what was installed, tested and authorized, and how to stop it.
 

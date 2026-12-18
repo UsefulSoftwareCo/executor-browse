@@ -347,6 +347,14 @@ class Distribution(unittest.TestCase):
                 if dest.fragment:
                     self.assertIn(dest.fragment, pages[target].ids, (url, link))
 
+    def test_headless_guidance_precedes_setup(self):
+        self.build()
+        guide = (self.site / "SKILL.md").read_text()
+        before_install = guide[:guide.index("curl -fsSL")]
+        for term in ("live view", "approve each action", "two-step verification",
+                     "one-time codes", "without pairing"):
+            self.assertIn(term, before_install)
+
     def test_unified_setup_without_browser_artifacts(self):
         self.build()
         guide = (self.site / "SKILL.md").read_text()
