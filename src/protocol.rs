@@ -1,8 +1,11 @@
 //! Unified authenticated local protocol.
 //!
 //! * Loopback-only HTTP; every `/v1/*` and `/mcp` route requires
-//!   `Authorization: Bearer <token>` (`?token=` is accepted on WebSocket upgrades). `/mcp` also
-//!   accepts scoped agent tokens. `GET /v1/health` is the only unauthenticated `/v1` route.
+//!   `Authorization: Bearer <token>` (`?token=` is accepted on WebSocket upgrades). `/mcp` and
+//!   `/v1/tools/*` also accept scoped agent tokens. `GET /v1/health` is the only unauthenticated
+//!   `/v1` route. A sign-in takeover's live view authenticates on its own, so its token never
+//!   appears in an HTTP request URL: the page (`GET /v1/takeover/{id}`) holds no secrets, its socket (`/ws`)
+//!   takes the token in its first message, and `/finish` takes an `X-Takeover-Token` header.
 //! * `GET /v1/client/ws` speaks the versioned client protocol (`Hello`/`Welcome` with additive
 //!   capabilities, site bundles, cooperative flush, bookmarks/history deltas, Space metadata,
 //!   tab snapshots and live command routing).
@@ -172,12 +175,55 @@ fn unauthorized() -> Response {
     resp
 }
 
+/// Header carrying a takeover's one-time token to `POST /v1/takeover/{id}/finish`.
+const TAKEOVER_TOKEN_HEADER: &str = "x-takeover-token";
+
+/// A takeover live-view route, which authenticates without the control token.
+#[derive(Debug, PartialEq, Eq)]
+enum TakeoverRoute<'a> {
+    /// `GET /v1/takeover/{id}` (a page without secrets) or `GET .../ws` (authenticated by its
+    /// first message).
+    View,
+    /// `POST /v1/takeover/{id}/finish`.
+    Finish(&'a str),
+}
+
+fn takeover_route<'a>(method: &axum::http::Method, path: &'a str) -> Option<TakeoverRoute<'a>> {
+    let rest = path.strip_prefix("/v1/takeover/")?;
+    let (id, tail) = rest.split_once('/').unwrap_or((rest, ""));
+    if id.is_empty() || id == "start" {
+        return None;
+    }
+    match (method, tail) {
+        (&axum::http::Method::GET, "" | "ws") => Some(TakeoverRoute::View),
+        (&axum::http::Method::POST, "finish") => Some(TakeoverRoute::Finish(id)),
+        _ => None,
+    }
+}
+
 /// Bearer authentication for `/v1/*` (except health) and `/mcp`.
 pub async fn auth_layer(State(state): State<AppState>, mut req: Request, next: Next) -> Response {
     let path = req.uri().path().to_string();
     let protected = path == "/mcp" || path.starts_with("/v1/");
     if !protected || path == "/v1/health" {
         return next.run(req).await;
+    }
+    // A takeover's live view: its page and socket check for themselves, and its finish takes
+    // that takeover's token in a header. Nothing else accepts a takeover token.
+    #[cfg(not(target_os = "ios"))]
+    match takeover_route(req.method(), &path) {
+        Some(TakeoverRoute::View) => return next.run(req).await,
+        Some(TakeoverRoute::Finish(id)) => {
+            if let Some(token) = req.headers().get(TAKEOVER_TOKEN_HEADER) {
+                let token = token.to_str().unwrap_or_default();
+                return match state.browser.takeover(id) {
+                    Some(t) if t.token_matches(token) => next.run(req).await,
+                    Some(_) => unauthorized(),
+                    None => takeover_ended(),
+                };
+            }
+        }
+        None => {}
     }
     let is_ws = path == "/v1/client/ws";
     let token =
@@ -187,7 +233,7 @@ pub async fn auth_layer(State(state): State<AppState>, mut req: Request, next: N
     };
     let principal = if state.is_control_token(&token) {
         Principal::Control
-    } else if path == "/mcp" {
+    } else if path == "/mcp" || path.starts_with("/v1/tools/") {
         match state.store.authenticate_agent(&token).await {
             Ok(Some(scope)) => Principal::Agent(scope),
             _ => return unauthorized(),
@@ -1856,14 +1902,16 @@ impl P2pHandler for PeerServices {
             let mut args = if args.is_null() { json!({}) } else { args };
             if let Some(obj) = args.as_object_mut() {
                 obj.insert("vault".into(), json!(vault));
-                // A sidecar can reconnect to peers before the browser reattaches.
-                // Remote tab commands must stay in that browser. Fetch uses the synced jar.
-                let target = if state.sidecar && tool != "browser_fetch" {
-                    "native"
-                } else {
-                    "auto"
-                };
+                // The device names the browser here (its `peerTarget`) and may forbid fallbacks.
+                let strict = obj.get("strict").and_then(Value::as_bool).unwrap_or(false);
+                let target = crate::tools::peer_command_target(
+                    obj.get("target"),
+                    strict,
+                    state.sidecar,
+                    &tool,
+                )?;
                 obj.insert("target".into(), json!(target));
+                obj.remove("peerTarget");
             }
             crate::tools::call_tool(&state, &Principal::Peer { vault }, &tool, args).await
         })
@@ -1908,7 +1956,20 @@ pub async fn status_json(state: &AppState, principal: &Principal) -> Result<Valu
         sync.push(summary);
     }
     #[cfg(target_os = "ios")]
-    let (headed, browsers) = (false, Vec::<Value>::new());
+    let (headed, browsers, dbsc) = (false, Vec::<Value>::new(), Value::Null);
+    #[cfg(not(target_os = "ios"))]
+    let dbsc = {
+        for vault in &vaults {
+            state.browser.load_protected_profile(&vault.vault_id);
+        }
+        let capability = state.browser.dbsc_capability();
+        json!({
+            "platform": capability.platform,
+            "supported": capability.supported,
+            "tier": capability.tier,
+            "note": capability.note,
+        })
+    };
     #[cfg(not(target_os = "ios"))]
     let headed = state.browser.headed();
     #[cfg(not(target_os = "ios"))]
@@ -1937,6 +1998,7 @@ pub async fn status_json(state: &AppState, principal: &Principal) -> Result<Valu
         "vaults": vaults,
         "clients": clients,
         "browsers": browsers,
+        "dbsc": dbsc,
         "sync": sync,
         "p2p": p2p,
         "syncProgress": sync_progress,
@@ -3025,6 +3087,642 @@ async fn mcp_delete() -> StatusCode {
     StatusCode::OK
 }
 
+// ---------------------------------------------------------------------------------------------
+// Device-bound sessions and sign-in takeovers
+// ---------------------------------------------------------------------------------------------
+
+#[cfg(not(target_os = "ios"))]
+#[derive(Deserialize)]
+struct DbscSiteQuery {
+    #[serde(default, alias = "vaultId", alias = "identity")]
+    vault: Option<String>,
+    #[serde(default)]
+    site: Option<String>,
+}
+
+#[cfg(not(target_os = "ios"))]
+#[derive(Deserialize)]
+struct DbscSiteBody {
+    #[serde(default, alias = "vaultId", alias = "identity")]
+    vault: Option<String>,
+    site: String,
+    #[serde(default)]
+    source: Option<String>,
+}
+
+#[cfg(not(target_os = "ios"))]
+fn dbsc_sites_json(vault: &str, vb: &crate::browser::VaultBrowser) -> Value {
+    let dbsc = vb.dbsc_status();
+    json!({
+        "vaultId": vault,
+        "dbsc": {
+            "platform": dbsc.platform,
+            "supported": dbsc.supported,
+            "tier": dbsc.tier,
+            "note": dbsc.note,
+        },
+        "sites": dbsc.protected_sites,
+        "sitesError": dbsc.protected_sites_error,
+    })
+}
+
+#[cfg(not(target_os = "ios"))]
+async fn dbsc_sites_list(
+    State(state): State<AppState>,
+    Query(q): Query<DbscSiteQuery>,
+) -> ApiResult<Json<Value>> {
+    let vault = state
+        .store
+        .resolve_vault(q.vault.as_deref())
+        .await
+        .map_err(api_err)?;
+    Ok(Json(dbsc_sites_json(&vault, &state.browser.vault(&vault))))
+}
+
+#[cfg(not(target_os = "ios"))]
+async fn dbsc_site_protect(
+    State(state): State<AppState>,
+    Json(body): Json<DbscSiteBody>,
+) -> ApiResult<Json<Value>> {
+    let vault = state
+        .store
+        .resolve_vault(body.vault.as_deref())
+        .await
+        .map_err(api_err)?;
+    let source = body.source.as_deref().unwrap_or("manual");
+    if !matches!(source, "manual" | "login" | "dbsc") {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "source must be manual, login or dbsc".to_string(),
+        ));
+    }
+    let vb = state.browser.vault(&vault);
+    let site = vb
+        .protect_site(&body.site, source, "manual", None)
+        .map_err(api_err)?;
+    let mut out = dbsc_sites_json(&vault, &vb);
+    out["ok"] = json!(true);
+    out["site"] = json!(site);
+    Ok(Json(out))
+}
+
+#[cfg(not(target_os = "ios"))]
+async fn dbsc_site_unprotect(
+    State(state): State<AppState>,
+    Query(q): Query<DbscSiteQuery>,
+) -> ApiResult<Json<Value>> {
+    let site = q
+        .site
+        .filter(|s| !s.trim().is_empty())
+        .ok_or((StatusCode::BAD_REQUEST, "site is required".to_string()))?;
+    let vault = state
+        .store
+        .resolve_vault(q.vault.as_deref())
+        .await
+        .map_err(api_err)?;
+    let vb = state.browser.vault(&vault);
+    let _access = vb.tool_access().map_err(api_err)?;
+    let removed = vb.unprotect_site(&site).map_err(api_err)?;
+    let mut out = dbsc_sites_json(&vault, &vb);
+    out["ok"] = json!(true);
+    out["removed"] = json!(removed);
+    Ok(Json(out))
+}
+
+#[cfg(not(target_os = "ios"))]
+#[derive(Deserialize)]
+struct TakeoverStartBody {
+    url: String,
+    #[serde(default, alias = "vaultId", alias = "identity")]
+    vault: Option<String>,
+}
+
+#[cfg(not(target_os = "ios"))]
+async fn takeover_start(
+    State(state): State<AppState>,
+    Json(body): Json<TakeoverStartBody>,
+) -> ApiResult<Json<Value>> {
+    let vault = state
+        .store
+        .resolve_vault(body.vault.as_deref())
+        .await
+        .map_err(api_err)?;
+    // A disconnected HTTP client cannot interrupt start between protection and rollback.
+    let browser = state.browser.clone();
+    let started = tokio::spawn(async move { browser.start_takeover(&vault, &body.url).await })
+        .await
+        .map_err(|err| api_err(err.into()))?
+        .map_err(api_err)?;
+    let takeover = &started.takeover;
+    Ok(Json(json!({
+        "ok": true,
+        "takeoverId": takeover.id,
+        "tabId": takeover.tab_id,
+        "siteKey": takeover.site_key,
+        "vaultId": takeover.vault_id,
+        "expiresAt": takeover.expires_at,
+        "url": started.tab.url,
+        "title": started.tab.title,
+        // The token rides in the fragment, which never reaches a server, a log or a Referer.
+        // The page reads it and removes it from the address bar and history.
+        "liveUrl": format!(
+            "http://127.0.0.1:{}/v1/takeover/{}#{}",
+            state.port, takeover.id, started.token
+        ),
+        "token": started.token,
+    })))
+}
+
+#[cfg(not(target_os = "ios"))]
+fn takeover_ended() -> Response {
+    (
+        StatusCode::NOT_FOUND,
+        "This sign-in has ended. Start a new one with sq login.",
+    )
+        .into_response()
+}
+
+/// The live view: a canvas of the tab's screencast that forwards the person's input.
+#[cfg(not(target_os = "ios"))]
+const TAKEOVER_HTML: &str = r##"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Sign in to {{SITE}} · Executor Browse</title>
+<style nonce="{{NONCE}}">
+  :root { color-scheme: dark; --bg: #0d1117; --panel: #161b22; --line: #30363d; --text: #e6edf3; --muted: #8b949e; --accent: #2f81f7; --ok: #3fb950; --warn: #d29922; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  body { display: flex; flex-direction: column; }
+  header { display: flex; gap: 10px; align-items: center; padding: 10px 14px; background: var(--panel); border-bottom: 1px solid var(--line); }
+  header strong { white-space: nowrap; }
+  form { display: flex; flex: 1; gap: 6px; margin: 0; }
+  input { flex: 1; min-width: 0; padding: 7px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font: inherit; }
+  button { padding: 7px 12px; border-radius: 6px; border: 1px solid var(--line); background: #21262d; color: var(--text); font: inherit; cursor: pointer; white-space: nowrap; }
+  button.done { background: var(--ok); border-color: var(--ok); color: #04130a; font-weight: 600; }
+  button:disabled { opacity: .5; cursor: default; }
+  #status { color: var(--muted); white-space: nowrap; }
+  #status.live { color: var(--ok); }
+  #status.error { color: var(--warn); }
+  main { flex: 1; display: flex; align-items: center; justify-content: center; padding: 12px; min-height: 0; }
+  canvas { max-width: 100%; max-height: 100%; background: #fff; border-radius: 6px; box-shadow: 0 8px 30px rgba(0,0,0,.45); outline: none; cursor: default; }
+  canvas:focus { box-shadow: 0 0 0 2px var(--accent), 0 8px 30px rgba(0,0,0,.45); }
+  footer { padding: 6px 14px; color: var(--muted); font-size: 12px; border-top: 1px solid var(--line); }
+  #ended { display: none; text-align: center; }
+  #ended h1 { font-size: 20px; margin: 0 0 8px; }
+  body.ended canvas { display: none; }
+  body.ended #ended { display: block; }
+</style>
+</head>
+<body>
+<header>
+  <strong>Takeover · {{SITE}}</strong>
+  <form id="nav">
+    <input id="url" type="url" placeholder="https://" spellcheck="false" autocomplete="off" aria-label="Address">
+    <button type="submit">Go</button>
+  </form>
+  <span id="status">Connecting…</span>
+  <button id="done" class="done" type="button">Done — Hand back to agents</button>
+</header>
+<main>
+  <canvas id="screen" width="1280" height="840" tabindex="0" aria-label="Remote browser tab"></canvas>
+  <div id="ended"><h1>Handed back to agents</h1><p>The signed-in session stays on this device. You can close this tab.</p></div>
+</main>
+<footer>Agents cannot use this tab until you hand it back. Your session for {{SITE}} stays on this device and is never synced.</footer>
+<script nonce="{{NONCE}}">
+(() => {
+  const config = {{CONFIG}};
+  // Read the one-time token from the fragment, then drop it from the address bar and history.
+  const token = location.hash.slice(1);
+  history.replaceState(null, '', location.pathname);
+  const base = '/v1/takeover/' + encodeURIComponent(config.id);
+  const canvas = document.getElementById('screen');
+  const ctx = canvas.getContext('2d');
+  const statusEl = document.getElementById('status');
+  const urlEl = document.getElementById('url');
+  const doneEl = document.getElementById('done');
+  let device = { w: 1280, h: 840 };
+  let ws = null;
+  let ended = false;
+  let pendingMove = null;
+
+  function setStatus(text, kind) { statusEl.textContent = text; statusEl.className = kind || ''; }
+  function send(msg) { if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg)); }
+  function finish(text) {
+    ended = true;
+    document.body.classList.add('ended');
+    doneEl.disabled = true;
+    setStatus(text || 'Handed back', 'live');
+    if (ws) ws.close();
+  }
+  function point(e) {
+    const r = canvas.getBoundingClientRect();
+    return { x: (e.clientX - r.left) * device.w / r.width, y: (e.clientY - r.top) * device.h / r.height };
+  }
+  function modifiers(e) { return (e.altKey ? 1 : 0) | (e.ctrlKey ? 2 : 0) | (e.metaKey ? 4 : 0) | (e.shiftKey ? 8 : 0); }
+  const buttons = ['left', 'middle', 'right'];
+
+  function connect() {
+    if (!token) { stop('This link is missing its sign-in token. Start a new one with sq login.'); return; }
+    const scheme = location.protocol === 'https:' ? 'wss://' : 'ws://';
+    ws = new WebSocket(scheme + location.host + base + '/ws');
+    ws.onopen = () => {
+      ws.send(JSON.stringify({ type: 'auth', token }));
+      setStatus('Live', 'live');
+      canvas.focus();
+    };
+    ws.onmessage = (ev) => {
+      let msg;
+      try { msg = JSON.parse(ev.data); } catch (_) { return; }
+      if (msg.type === 'frame') {
+        device = { w: msg.deviceWidth || 1280, h: msg.deviceHeight || 840 };
+        const img = new Image();
+        img.onload = () => {
+          if (canvas.width !== img.naturalWidth || canvas.height !== img.naturalHeight) {
+            canvas.width = img.naturalWidth;
+            canvas.height = img.naturalHeight;
+          }
+          ctx.drawImage(img, 0, 0);
+        };
+        img.src = 'data:image/jpeg;base64,' + msg.data;
+      } else if (msg.type === 'url') {
+        if (document.activeElement !== urlEl) urlEl.value = msg.url || '';
+      } else if (msg.type === 'error') {
+        setStatus(msg.message || 'Error', 'error');
+      } else if (msg.type === 'finished') {
+        finish('Handed back');
+      }
+    };
+    ws.onclose = (ev) => {
+      if (ended) return;
+      if (ev.code === 4404) { finish('This sign-in has ended'); return; }
+      if (ev.code === 4401) { stop('This link is not valid for this sign-in. Start a new one with sq login.'); return; }
+      setStatus('Reconnecting…', 'error');
+      setTimeout(connect, 1500);
+    };
+  }
+  function stop(text) {
+    ended = true;
+    doneEl.disabled = true;
+    setStatus(text, 'error');
+    if (ws) ws.close();
+  }
+
+  canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+  canvas.addEventListener('mousedown', (e) => {
+    canvas.focus();
+    e.preventDefault();
+    send(Object.assign({ type: 'mouse', event: 'down', button: buttons[e.button] || 'left', clickCount: e.detail || 1, modifiers: modifiers(e) }, point(e)));
+  });
+  canvas.addEventListener('mouseup', (e) => {
+    e.preventDefault();
+    send(Object.assign({ type: 'mouse', event: 'up', button: buttons[e.button] || 'left', clickCount: e.detail || 1, modifiers: modifiers(e) }, point(e)));
+  });
+  canvas.addEventListener('mousemove', (e) => {
+    const first = pendingMove === null;
+    pendingMove = Object.assign({ type: 'mouse', event: 'move', button: 'none', clickCount: 0, modifiers: modifiers(e) }, point(e));
+    if (first) requestAnimationFrame(() => { send(pendingMove); pendingMove = null; });
+  });
+  canvas.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    send(Object.assign({ type: 'wheel', deltaX: e.deltaX, deltaY: e.deltaY, modifiers: modifiers(e) }, point(e)));
+  }, { passive: false });
+  function key(e, event) {
+    // Let the viewer's own paste shortcut through; the paste event forwards the text.
+    if ((e.ctrlKey || e.metaKey) && (e.key === 'v' || e.key === 'V')) return;
+    e.preventDefault();
+    const printable = e.key.length === 1 && !e.ctrlKey && !e.metaKey;
+    const text = event === 'down' ? (printable ? e.key : (e.key === 'Enter' ? '\r' : undefined)) : undefined;
+    send({ type: 'key', event, key: e.key, code: e.code, keyCode: e.keyCode, text, modifiers: modifiers(e) });
+  }
+  canvas.addEventListener('keydown', (e) => key(e, 'down'));
+  canvas.addEventListener('keyup', (e) => key(e, 'up'));
+  canvas.addEventListener('paste', (e) => {
+    const text = e.clipboardData ? e.clipboardData.getData('text') : '';
+    if (text) { e.preventDefault(); send({ type: 'text', text }); }
+  });
+  document.getElementById('nav').addEventListener('submit', (e) => {
+    e.preventDefault();
+    let url = urlEl.value.trim();
+    if (!url) return;
+    if (!/^https?:\/\//i.test(url)) url = 'https://' + url;
+    send({ type: 'navigate', url });
+    canvas.focus();
+  });
+  doneEl.addEventListener('click', async () => {
+    doneEl.disabled = true;
+    setStatus('Handing back…');
+    try {
+      const resp = await fetch(base + '/finish', { method: 'POST', headers: { 'X-Takeover-Token': token } });
+      if (resp.ok || resp.status === 404) finish('Handed back');
+      else { doneEl.disabled = false; setStatus('Could not hand back (' + resp.status + ')', 'error'); }
+    } catch (err) {
+      doneEl.disabled = false;
+      setStatus('Could not hand back', 'error');
+    }
+  });
+  connect();
+})();
+</script>
+</body>
+</html>
+"##;
+
+#[cfg(not(target_os = "ios"))]
+fn html_escape(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            '&' => "&amp;".to_string(),
+            '<' => "&lt;".to_string(),
+            '>' => "&gt;".to_string(),
+            '"' => "&quot;".to_string(),
+            '\'' => "&#39;".to_string(),
+            c => c.to_string(),
+        })
+        .collect()
+}
+
+#[cfg(not(target_os = "ios"))]
+async fn takeover_page(State(state): State<AppState>, Param(id): Param<String>) -> Response {
+    let Some(takeover) = state.browser.takeover(&id) else {
+        return takeover_ended();
+    };
+    let nonce = crate::crypto::random_token("");
+    // `<` cannot end the script element early once escaped.
+    let config = json!({ "id": takeover.id, "siteKey": takeover.site_key })
+        .to_string()
+        .replace('<', "\\u003c");
+    let html = TAKEOVER_HTML
+        .replace("{{NONCE}}", &nonce)
+        .replace("{{CONFIG}}", &config)
+        .replace("{{SITE}}", &html_escape(&takeover.site_key));
+    let port = state.port;
+    let csp = format!(
+        "default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; img-src data:; \
+         connect-src 'self' ws://127.0.0.1:{port} ws://localhost:{port} ws://[::1]:{port}; \
+         base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    );
+    let mut resp = ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], html).into_response();
+    let headers = resp.headers_mut();
+    if let Ok(csp) = HeaderValue::from_str(&csp) {
+        headers.insert(header::CONTENT_SECURITY_POLICY, csp);
+    }
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    resp
+}
+
+/// Close codes the live view acts on: it stops reconnecting on either.
+#[cfg(not(target_os = "ios"))]
+const VIEW_CLOSE_UNAUTHORIZED: u16 = 4401;
+#[cfg(not(target_os = "ios"))]
+const VIEW_CLOSE_ENDED: u16 = 4404;
+
+/// How long a viewer has to send its token after connecting.
+#[cfg(not(target_os = "ios"))]
+const VIEW_AUTH_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Whether `origin` (an `Origin` header) is a page this daemon serves on loopback.
+#[cfg(not(target_os = "ios"))]
+fn loopback_page_origin(origin: &str, port: u16) -> bool {
+    ["127.0.0.1", "localhost", "[::1]"]
+        .iter()
+        .any(|host| origin == format!("http://{host}:{port}"))
+}
+
+#[cfg(not(target_os = "ios"))]
+async fn takeover_ws(
+    ws: WebSocketUpgrade,
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Param(id): Param<String>,
+) -> Response {
+    // Only the live view page itself, or a client that is not a web page, may connect.
+    if let Some(origin) = headers.get(header::ORIGIN)
+        && !origin
+            .to_str()
+            .is_ok_and(|o| loopback_page_origin(o, state.port))
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    ws.on_upgrade(move |socket| async move {
+        let mut socket = socket;
+        let code = match authenticate_viewer(&state, &id, &mut socket).await {
+            Ok(takeover) => return run_takeover_view(state, takeover, socket).await,
+            Err(code) => code,
+        };
+        let reason = if code == VIEW_CLOSE_ENDED {
+            "This sign-in has ended"
+        } else {
+            "Invalid sign-in token"
+        };
+        let _ = socket
+            .send(WsMessage::Close(Some(axum::extract::ws::CloseFrame {
+                code,
+                reason: reason.into(),
+            })))
+            .await;
+    })
+}
+
+/// Waits for the viewer's `{"type":"auth","token":...}`, which must be its first text message.
+/// Errs with the close code to send.
+#[cfg(not(target_os = "ios"))]
+async fn authenticate_viewer(
+    state: &AppState,
+    id: &str,
+    socket: &mut WebSocket,
+) -> std::result::Result<crate::browser::Takeover, u16> {
+    #[derive(Deserialize)]
+    struct Auth {
+        #[serde(rename = "type")]
+        kind: String,
+        token: String,
+    }
+    if state.browser.takeover(id).is_none() {
+        return Err(VIEW_CLOSE_ENDED);
+    }
+    let first = tokio::time::timeout(VIEW_AUTH_TIMEOUT, async {
+        loop {
+            match socket.recv().await {
+                Some(Ok(WsMessage::Text(text))) => return Some(text),
+                Some(Ok(WsMessage::Ping(_) | WsMessage::Pong(_))) => {}
+                _ => return None,
+            }
+        }
+    })
+    .await
+    .ok()
+    .flatten()
+    .ok_or(VIEW_CLOSE_UNAUTHORIZED)?;
+    let auth = serde_json::from_str::<Auth>(&first)
+        .ok()
+        .filter(|auth| auth.kind == "auth")
+        .ok_or(VIEW_CLOSE_UNAUTHORIZED)?;
+    match state.browser.takeover(id) {
+        Some(takeover) if takeover.token_matches(&auth.token) => Ok(takeover),
+        Some(_) => Err(VIEW_CLOSE_UNAUTHORIZED),
+        None => Err(VIEW_CLOSE_ENDED),
+    }
+}
+
+#[cfg(not(target_os = "ios"))]
+fn view_message(kind: &str, fields: Value) -> String {
+    let mut msg = fields;
+    msg["type"] = json!(kind);
+    msg.to_string()
+}
+
+/// Runs `input` until it or `pump` ends, then makes sure `pump` has ended. A finished pump is
+/// never polled again.
+#[cfg(not(target_os = "ios"))]
+async fn until_either(mut pump: tokio::task::JoinHandle<()>, input: impl Future<Output = ()>) {
+    tokio::pin!(input);
+    let pump_done = tokio::select! {
+        _ = &mut pump => true,
+        () = &mut input => false,
+    };
+    if !pump_done {
+        pump.abort();
+        let _ = pump.await;
+    }
+}
+
+/// Streams the takeover tab to one viewer and forwards its input until the viewer leaves or the
+/// takeover ends.
+#[cfg(not(target_os = "ios"))]
+async fn run_takeover_view(state: AppState, takeover: crate::browser::Takeover, socket: WebSocket) {
+    use crate::browser::{RemoteInput, ScreencastEvent};
+
+    let vb = state.browser.vault(&takeover.vault_id);
+    let (mut sink, mut stream) = socket.split();
+    let (cast, mut frames) = match vb.start_screencast(&takeover.tab_id).await {
+        Ok(pair) => pair,
+        Err(err) => {
+            let msg = view_message("error", json!({ "message": format!("{err:#}") }));
+            let _ = sink.send(WsMessage::Text(msg.into())).await;
+            return;
+        }
+    };
+    let (out, mut outbox) = mpsc::channel::<WsMessage>(8);
+    let writer = tokio::spawn(async move {
+        while let Some(msg) = outbox.recv().await {
+            let close = matches!(msg, WsMessage::Close(_));
+            if sink.send(msg).await.is_err() || close {
+                break;
+            }
+        }
+        let _ = sink.close().await;
+    });
+    let text = |s: String| WsMessage::Text(s.into());
+    let pump = {
+        let (state, id, cast, out) = (
+            state.clone(),
+            takeover.id.clone(),
+            cast.clone(),
+            out.clone(),
+        );
+        tokio::spawn(async move {
+            let mut idle = false;
+            loop {
+                if state.browser.takeover(&id).is_none() {
+                    let _ = out.send(text(view_message("finished", json!({})))).await;
+                    let _ = out
+                        .send(WsMessage::Close(Some(axum::extract::ws::CloseFrame {
+                            code: VIEW_CLOSE_ENDED,
+                            reason: "This sign-in has ended".into(),
+                        })))
+                        .await;
+                    break;
+                }
+                if idle && cast.restart().await.is_err() {
+                    break;
+                }
+                idle = false;
+                let msg = match frames.next(Duration::from_secs(3)).await {
+                    ScreencastEvent::Frame(frame) => view_message("frame", json!(frame)),
+                    ScreencastEvent::Navigated(url) => view_message("url", json!({ "url": url })),
+                    ScreencastEvent::Idle => {
+                        idle = true;
+                        continue;
+                    }
+                    ScreencastEvent::Closed => break,
+                };
+                if out.send(text(msg)).await.is_err() {
+                    break;
+                }
+            }
+        })
+    };
+    let input = async {
+        loop {
+            match stream.next().await {
+                Some(Ok(WsMessage::Text(msg))) => {
+                    if state.browser.takeover(&takeover.id).is_none() {
+                        break;
+                    }
+                    let result = match serde_json::from_str::<RemoteInput>(&msg) {
+                        Ok(input) => cast.input(&input).await,
+                        Err(err) => Err(anyhow!("Unrecognized input: {err}")),
+                    };
+                    if let Err(err) = result {
+                        let _ = out
+                            .send(text(view_message(
+                                "error",
+                                json!({ "message": format!("{err:#}") }),
+                            )))
+                            .await;
+                    }
+                }
+                Some(Ok(WsMessage::Close(_)) | Err(_)) | None => break,
+                Some(Ok(_)) => {}
+            }
+        }
+    };
+    until_either(pump, input).await;
+    drop(out);
+    let _ = writer.await;
+    cast.stop().await;
+}
+
+#[cfg(not(target_os = "ios"))]
+async fn takeover_finish(State(state): State<AppState>, Param(id): Param<String>) -> Response {
+    if state.browser.takeover(&id).is_none() {
+        return takeover_ended();
+    }
+    // Always finish the cookie snapshot even when the viewer disconnects.
+    let finished = tokio::spawn(async move { state.browser.finish_takeover(&id).await }).await;
+    let Ok(finished) = finished else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    match finished {
+        Some(finished) => {
+            let takeover = &finished.takeover;
+            if let Some(error) = finished.error {
+                return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({
+                    "ok": false,
+                    "error": format!("Sign-in is still locked. Fix the site list and retry. {error}"),
+                }))).into_response();
+            }
+            let out = json!({
+                "ok": true,
+                "takeoverId": takeover.id,
+                "tabId": takeover.tab_id,
+                "siteKey": takeover.site_key,
+                "vaultId": takeover.vault_id,
+                "protectedSites": finished.protected_sites,
+            });
+            Json(out).into_response()
+        }
+        None => takeover_ended(),
+    }
+}
+
 pub fn router(state: AppState) -> Router {
     let router = Router::new()
         .route("/v1/health", get(health))
@@ -3090,9 +3788,381 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/cookies", get(data_cookies));
     #[cfg(not(target_os = "ios"))]
     let router = router
+        .route(
+            "/v1/dbsc/sites",
+            get(dbsc_sites_list)
+                .post(dbsc_site_protect)
+                .delete(dbsc_site_unprotect),
+        )
+        .route("/v1/takeover/start", post(takeover_start))
+        .route("/v1/takeover/{id}", get(takeover_page))
+        .route("/v1/takeover/{id}/ws", get(takeover_ws))
+        .route("/v1/takeover/{id}/finish", post(takeover_finish))
         .route("/v1/tools/{name}", post(tool_route))
         .route("/mcp", post(mcp_post).get(mcp_get).delete(mcp_delete))
         .route("/agent/requests", post(agent_request_create))
         .route("/agent/requests/{id}/poll", post(agent_request_poll));
     router.with_state(state)
+}
+
+#[cfg(all(test, not(target_os = "ios")))]
+mod takeover_tests {
+    use super::*;
+    use crate::p2p::{P2pNode, P2pOptions, load_or_create_node_identity};
+    use anyhow::Context;
+    use tokio_tungstenite::tungstenite::{
+        self, client::IntoClientRequest, protocol::frame::coding::CloseCode,
+    };
+
+    const CONTROL: &str = "control-fixture";
+
+    struct Daemon {
+        state: AppState,
+        base: String,
+        _dir: tempfile::TempDir,
+        server: tokio::task::JoinHandle<()>,
+    }
+
+    async fn daemon() -> Result<Daemon> {
+        let dir = tempfile::tempdir()?;
+        let (key, id) = load_or_create_node_identity(dir.path())?;
+        let store = SyncStore::open(dir.path(), id)?;
+        let p2p = P2pNode::bind_with(
+            key,
+            store.clone(),
+            "host".into(),
+            false,
+            P2pOptions {
+                loopback: true,
+                ..P2pOptions::default()
+            },
+        )
+        .await?;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        let state = AppState {
+            hub: Hub::new(store.clone(), "host".into()),
+            browser: crate::browser::BrowserManager::new(dir.path(), store.clone(), false),
+            p2p,
+            store,
+            control_token_hash: Arc::new(blake3::hash(CONTROL.as_bytes())),
+            port,
+            sidecar: false,
+            started_at: 0,
+        };
+        let app = crate::daemon::secure(router(state.clone()), state.clone());
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        Ok(Daemon {
+            state,
+            base: format!("http://127.0.0.1:{port}"),
+            _dir: dir,
+            server,
+        })
+    }
+
+    impl Daemon {
+        async fn stop(self) {
+            self.server.abort();
+            self.state.browser.shutdown().await;
+            self.state.p2p.shutdown().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn lazy_browser_reports_damaged_protection_without_launch() -> Result<()> {
+        let d = daemon().await?;
+        let vault = d.state.store.default_vault().await?;
+        let profile = d._dir.path().join("profiles").join(&vault);
+        std::fs::create_dir_all(&profile)?;
+        let path = profile.join(crate::browser::PROTECTED_SITES_FILE);
+        std::fs::write(&path, b"{}")?;
+        let status = status_json(&d.state, &Principal::Control).await?;
+        assert_eq!(status["browsers"][0]["running"], false);
+        assert!(status["browsers"][0]["dbsc"]["protectedSitesError"].is_string());
+        let sites = reqwest::Client::new()
+            .get(format!("{}/v1/dbsc/sites", d.base))
+            .bearer_auth(CONTROL)
+            .send()
+            .await?
+            .json::<Value>()
+            .await?;
+        assert!(sites["sitesError"].is_string());
+        assert!(
+            d.state
+                .browser
+                .start_takeover(&vault, "https://vault.test/")
+                .await
+                .is_err()
+        );
+        assert!(!d.state.browser.vault(&vault).takeover_active());
+        assert_eq!(std::fs::read(path)?, b"{}");
+        d.stop().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn tool_routes_limit_agent_tokens_to_their_identities() -> Result<()> {
+        let d = daemon().await?;
+        let vault = d.state.store.default_vault().await?;
+        let other = d
+            .state
+            .store
+            .create_vault(None, "Work".into(), None)
+            .await?
+            .vault_id;
+        let grant = d
+            .state
+            .store
+            .create_agent_token("test".into(), Some(vec![vault.clone()]), "headless")
+            .await?;
+        let client = reqwest::Client::new();
+        let post = |path: &str| {
+            client
+                .post(format!("{}{path}", d.base))
+                .bearer_auth(&grant.token)
+        };
+        let allowed = post("/v1/tools/browser_origins")
+            .json(&json!({}))
+            .send()
+            .await?;
+        assert_eq!(allowed.status(), StatusCode::OK);
+        assert_eq!(allowed.json::<Value>().await?["vaultId"], vault);
+        let forbidden = post("/v1/tools/browser_origins")
+            .json(&json!({"identity": other}))
+            .send()
+            .await?;
+        assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
+        for path in [
+            "/v1/takeover/start",
+            "/v1/dbsc/sites",
+            "/v1/agent-access/tokens",
+        ] {
+            assert_eq!(
+                post(path).json(&json!({})).send().await?.status(),
+                StatusCode::UNAUTHORIZED,
+                "{path}"
+            );
+        }
+        let (takeover, _) = d.state.browser.insert_test_takeover(&vault, "T1");
+        let locked = post("/v1/tools/browser_list_tabs")
+            .json(&json!({"target":"headless"}))
+            .send()
+            .await?;
+        assert_eq!(locked.status(), StatusCode::LOCKED);
+        let finish = post(&format!("/v1/takeover/{}/finish", takeover.id))
+            .send()
+            .await?;
+        assert_eq!(finish.status(), StatusCode::UNAUTHORIZED);
+        d.stop().await;
+        Ok(())
+    }
+
+    /// The close code the server sends a viewer that says `first` (nothing if `None`).
+    async fn viewer_close(base: &str, id: &str, first: Option<String>) -> Result<Option<u16>> {
+        let url = format!("{}/v1/takeover/{id}/ws", base.replace("http://", "ws://"));
+        let (mut ws, _) = tokio_tungstenite::connect_async(url).await?;
+        if let Some(first) = first {
+            ws.send(tungstenite::Message::Text(first.into())).await?;
+        }
+        let next = tokio::time::timeout(VIEW_AUTH_TIMEOUT + Duration::from_secs(3), ws.next())
+            .await
+            .context("viewer was never closed")?;
+        Ok(match next {
+            Some(Ok(tungstenite::Message::Close(Some(frame)))) => Some(u16::from(frame.code)),
+            _ => None,
+        })
+    }
+
+    fn auth(token: &str) -> String {
+        json!({ "type": "auth", "token": token }).to_string()
+    }
+
+    /// The takeover token never rides in a URL: the page is public but empty of secrets, the
+    /// socket takes the token first, `/finish` takes a header, and `?token=` opens nothing.
+    #[tokio::test]
+    async fn takeover_tokens_stay_out_of_urls() -> Result<()> {
+        let d = daemon().await?;
+        let http = reqwest::Client::new();
+        let vault = d.state.store.default_vault().await?;
+        let (takeover, token) = d.state.browser.insert_test_takeover(&vault, "T1");
+        let page_url = format!("{}/v1/takeover/{}", d.base, takeover.id);
+
+        // The page needs no credentials and carries none.
+        let page = http.get(&page_url).send().await?;
+        assert_eq!(page.status(), StatusCode::OK);
+        let csp = page.headers()[header::CONTENT_SECURITY_POLICY]
+            .to_str()?
+            .to_string();
+        assert!(csp.contains("script-src 'nonce-"), "{csp}");
+        let html = page.text().await?;
+        assert!(!html.contains(&token) && !html.contains("sq_takeover_"));
+        assert!(html.contains("location.hash.slice(1)"));
+        assert!(html.contains("history.replaceState(null, '', location.pathname)"));
+        assert!(
+            !html.contains("?token="),
+            "the viewer never puts the token in a URL"
+        );
+
+        // `?token=` is no credential anywhere.
+        for path in [
+            format!("/v1/takeover/{}/finish", takeover.id),
+            "/v1/takeover/start".to_string(),
+        ] {
+            let resp = http
+                .post(format!("{}{path}?token={token}", d.base))
+                .json(&json!({ "url": "https://vault.test/" }))
+                .send()
+                .await?;
+            assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "{path}");
+        }
+        let status = http
+            .get(format!("{}/v1/status?token={token}", d.base))
+            .send()
+            .await?;
+        assert_eq!(status.status(), StatusCode::UNAUTHORIZED);
+        // The takeover token is no bearer token either.
+        let status = http
+            .get(format!("{}/v1/status", d.base))
+            .bearer_auth(&token)
+            .send()
+            .await?;
+        assert_eq!(status.status(), StatusCode::UNAUTHORIZED);
+
+        // The socket closes 4401 for a wrong token, a non-auth first message or silence.
+        let wrong = viewer_close(&d.base, &takeover.id, Some(auth("sq_takeover_wrong"))).await?;
+        assert_eq!(wrong, Some(VIEW_CLOSE_UNAUTHORIZED));
+        let input = json!({ "type": "text", "text": "hi" }).to_string();
+        let not_auth = viewer_close(&d.base, &takeover.id, Some(input)).await?;
+        assert_eq!(not_auth, Some(VIEW_CLOSE_UNAUTHORIZED));
+        let silent = viewer_close(&d.base, &takeover.id, None).await?;
+        assert_eq!(silent, Some(VIEW_CLOSE_UNAUTHORIZED));
+        // A foreign page cannot open it at all.
+        let mut foreign = format!(
+            "{}/v1/takeover/{}/ws",
+            d.base.replace("http", "ws"),
+            takeover.id
+        )
+        .into_client_request()?;
+        foreign.headers_mut().insert(
+            header::ORIGIN,
+            HeaderValue::from_static("https://evil.test"),
+        );
+        assert!(tokio_tungstenite::connect_async(foreign).await.is_err());
+
+        // Finishing needs the takeover's header token (or the control token).
+        let finish = format!("{page_url}/finish");
+        let resp = http.post(&finish).send().await?;
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+        let resp = http
+            .post(&finish)
+            .header(TAKEOVER_TOKEN_HEADER, "sq_takeover_wrong")
+            .send()
+            .await?;
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+        assert!(d.state.browser.vault(&vault).takeover_active());
+        let resp = http
+            .post(&finish)
+            .header(TAKEOVER_TOKEN_HEADER, &token)
+            .send()
+            .await?;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body: Value = resp.json().await?;
+        assert_eq!(body["takeoverId"], json!(takeover.id));
+        assert!(!d.state.browser.vault(&vault).takeover_active());
+
+        // Ended: the page, its socket and finish all say so, so the viewer stops retrying.
+        assert_eq!(
+            http.post(&finish)
+                .header(TAKEOVER_TOKEN_HEADER, &token)
+                .send()
+                .await?
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            http.post(&finish)
+                .bearer_auth(CONTROL)
+                .send()
+                .await?
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            http.get(&page_url).send().await?.status(),
+            StatusCode::NOT_FOUND
+        );
+        let ended = viewer_close(&d.base, &takeover.id, Some(auth(&token))).await?;
+        assert_eq!(ended, Some(VIEW_CLOSE_ENDED));
+        let unknown = viewer_close(&d.base, "no-such-takeover", None).await?;
+        assert_eq!(unknown, Some(VIEW_CLOSE_ENDED));
+        assert_eq!(u16::from(CloseCode::from(VIEW_CLOSE_ENDED)), 4404);
+
+        // The control token finishes a live takeover too.
+        let (other, _) = d.state.browser.insert_test_takeover(&vault, "T2");
+        let resp = http
+            .post(format!("{}/v1/takeover/{}/finish", d.base, other.id))
+            .bearer_auth(CONTROL)
+            .send()
+            .await?;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert!(
+            d.state.browser.statuses().await.iter().all(|b| !b.running),
+            "no step launched Chromium"
+        );
+        d.stop().await;
+        Ok(())
+    }
+
+    #[test]
+    fn only_the_live_view_routes_skip_the_control_token() {
+        use axum::http::Method;
+        assert_eq!(
+            takeover_route(&Method::GET, "/v1/takeover/abc"),
+            Some(TakeoverRoute::View)
+        );
+        assert_eq!(
+            takeover_route(&Method::GET, "/v1/takeover/abc/ws"),
+            Some(TakeoverRoute::View)
+        );
+        assert_eq!(
+            takeover_route(&Method::POST, "/v1/takeover/abc/finish"),
+            Some(TakeoverRoute::Finish("abc"))
+        );
+        for (method, path) in [
+            (Method::POST, "/v1/takeover/start"),
+            (Method::GET, "/v1/takeover/start"),
+            (Method::POST, "/v1/takeover/abc"),
+            (Method::GET, "/v1/takeover/abc/finish"),
+            (Method::GET, "/v1/takeover/abc/other"),
+            (Method::GET, "/v1/takeover/"),
+            (Method::GET, "/v1/status"),
+        ] {
+            assert_eq!(takeover_route(&method, path), None, "{method} {path}");
+        }
+    }
+
+    /// The view's pump may end first (the takeover finished) or last (the viewer left). Either
+    /// way the join returns without polling a finished task, so the screencast always stops.
+    #[tokio::test]
+    async fn the_view_never_polls_a_finished_pump() {
+        let pump = tokio::spawn(async {});
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            until_either(pump, std::future::pending()),
+        )
+        .await
+        .expect("a finished pump ends the view");
+
+        let (tx, rx) = oneshot::channel::<()>();
+        let pump = tokio::spawn(async move {
+            let _keep = tx;
+            std::future::pending::<()>().await;
+        });
+        tokio::time::timeout(Duration::from_secs(2), until_either(pump, async {}))
+            .await
+            .expect("a leaving viewer ends the view");
+        assert!(rx.await.is_err(), "the pump was aborted");
+    }
 }
