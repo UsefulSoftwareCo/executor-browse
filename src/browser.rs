@@ -266,6 +266,7 @@ const SNAPSHOT_SCRIPT: &str = r#"
     if (style.visibility === 'hidden' || style.display === 'none') continue;
     const label = (
       el.getAttribute('aria-label') ||
+      Array.from(el.labels || [], label => label.innerText).join(' ').trim() ||
       el.innerText ||
       el.textContent ||
       el.getAttribute('placeholder') ||

@@ -3592,3 +3592,42 @@ async fn v1_restart_preserves_only_requested_base_sessions() -> Result<()> {
     assert_eq!(update["cookies"][0]["name"], "prefs");
     daemon.stop_cleanly().await
 }
+
+#[tokio::test]
+async fn headless_snapshot_names_controls_from_their_html_labels() -> Result<()> {
+    let data = tempfile::tempdir()?;
+    let app = start_app().await?;
+    let daemon = Daemon::start(data.path()).await?;
+    let api = &daemon.api;
+    let opened = api.open(&app.app_url(), None).await?;
+    let tab = opened["tabId"].as_str().context("tabId")?;
+    api.eval(
+        tab,
+        r#"document.body.innerHTML = `
+        <label for="first">First</label><input id="first" placeholder="example">
+        <label>Last <input name="surname"></label>
+        <label>Alternate <input aria-label="Email"></label>
+        <label for="notes">More</label><label for="notes"> details </label>
+        <textarea id="notes">Default</textarea>
+        <input placeholder="Fallback">
+    `; true"#,
+    )
+    .await?;
+    let snapshot = api
+        .post(
+            "/v1/tools/browser_snapshot",
+            &json!({ "target": "headless", "tabId": tab }),
+        )
+        .await?;
+    let names: Vec<_> = snapshot["elements"]
+        .as_array()
+        .context("elements")?
+        .iter()
+        .map(|el| &el["name"])
+        .collect();
+    assert_eq!(
+        names,
+        ["First", "Last", "Email", "More details", "Fallback"]
+    );
+    Ok(())
+}
