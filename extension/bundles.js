@@ -445,6 +445,9 @@ async function submitBundle(s, site, { cookies, tabs }, force, reconciling, hand
   if ([...s.pending.values()].some((item) => item.siteKey === site)) return outcome();
   const socket = s.socket;
   const base = s.versions.get(site);
+  // The worker can restart before sq replays a staged update. A background
+  // rotation must not publish on the older local stamp in that interval.
+  if (!tabs.size && base?.awaitingWinner && !s.failedSites.has(site)) return outcome();
   if (base?.receiving && !(await changedCookies(s, base, cookies))) return outcome();
   const partial = cookies.length < (base?.markers?.length || 0) &&
     base.markers.some((m) => hiddenCookie(s, m));
@@ -602,11 +605,23 @@ async function applied(s, { siteKey, epoch, nodeId, requestId, applied, conflict
       cancelCapture(s, siteKey);
       paint();
     }
+    // A losing ack identifies the saved local copy. The winner follows in a
+    // separate update, possibly after another rotation or a worker restart.
+    if (applied === false) version.awaitingWinner = true;
     s.versions.set(siteKey, { ...version, epoch, nodeId });
     await saveState(s);
   }
   if (recapture) schedule(s, "site:" + siteKey, 0, () => flushSite(s, siteKey, false));
   if (!pending.length) await stageDeferred(s, siteKey);
+}
+
+// Only the worker holds the remote payload. Persist a flag on the old
+// baseline so background captures still wait after a worker restart.
+async function markAwaitingWinner(s, site) {
+  const base = s.versions.get(site);
+  if (!base || base.awaitingWinner) return;
+  s.versions.set(site, { ...base, awaitingWinner: true });
+  await saveState(s);
 }
 
 function holdBundle(s, bundle) {
@@ -751,9 +766,16 @@ async function stageBundle(s, msg) {
   if (previous && !s.sentBundles.has(siteKey) && !s.failedSites.has(siteKey)) {
     if (await observeSessions(s, previous, local)) await saveState(s);
     const edited = await changedCookies(s, previous, local);
+    if (edited && previous.awaitingWinner && !tabs.size) {
+      // Keep both copies until a live document can capture the local edits
+      // on their original base. Never adopt the peer stamp for local cookies.
+      holdBundle(s, bundle);
+      return;
+    }
     if (edited || tabs.size || previous.origins?.length || s.captureWarnings.has(siteKey)) {
       const captured = await pushBundle(s, siteKey, { cookies: local, tabs }, false, true);
       if (awaitingCapture(s, siteKey, tabs, captured.captureIssue)) {
+        await markAwaitingWinner(s, siteKey);
         holdBundle(s, bundle);
         return;
       }
@@ -788,6 +810,7 @@ async function stageBundle(s, msg) {
     });
     await saveState(s);
   } else {
+    await markAwaitingWinner(s, siteKey);
     const expectedCookies = JSON.stringify(local);
     for (const data of origins) {
       const opfs = data.opfs?.length ? data.opfs : opfsManifests.filter((item) => item.origin === data.origin);
@@ -874,8 +897,8 @@ async function applyPending(s, origin) {
 
 // A version that fails to restore every time must not hold the site forever.
 // Dismissing it skips that version for every origin of the site and keeps this
-// device's data. Sync resumes from the last applied version, so a later local
-// change reaches sq as a conflict instead of replacing the skipped version.
+// device's data. When the site is open, sync resumes from the last applied
+// version so local changes can conflict with the skipped version.
 function dismissPending(s, origin) {
   const pending = s.pending.get(origin);
   if (!pending) return { ok: true };

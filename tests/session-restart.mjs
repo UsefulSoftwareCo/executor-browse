@@ -25,8 +25,8 @@ async function ack(socket, push, epoch) {
 }
 
 // Sync K and S once, with an optional open tab whose storage is captured.
-async function synced({ tab = false, extra = {} } = {}) {
-  const f = await worker({ ...enabled(), ...extra });
+async function synced({ tab = false, extra = {}, routes } = {}) {
+  const f = await worker({ ...enabled(), ...extra }, routes);
   f.cookies.push({ ...K }, { ...S });
   if (extra.excludedSites) f.cookies.push({ ...X });
   if (tab) {
@@ -700,4 +700,116 @@ test("an older marker without session or scope metadata learns the scope from a 
   await g.message({ type: "sync" });
   assert.deepEqual(pushes(socket)[0].preserveSessionCookies, [sidScope]);
   assert.deepEqual(g.cookies.map((c) => c.name), ["keep"]);
+});
+
+const winner = {
+  tag: "SiteBundleUpdate", vaultId: "personal", siteKey, epoch: 17, nodeId: "peer",
+  cookies: [{ ...K, value: "peer" }, S], origins: [{ ...storage, localStorage: { draft: "peer" } }],
+};
+
+test("a closed site's pending restore survives worker restart without publishing background rotations", async () => {
+  const f = await synced({ tab: true });
+  f.tabs.length = 0;
+  await f.sockets[0].receive(winner);
+  assert.deepEqual((await f.message({ type: "status" })).pendingReloadOrigins, [origin]);
+
+  const g = await relaunch(f, { cookies: [{ ...K, value: "rotated" }, S], session: f.session });
+  const socket = await connect(g);
+  assert.deepEqual(pushes(socket), [], "initial capture must wait for the known winner");
+  await socket.receive(winner);
+  g.cookies[0].value = "rotated again";
+  cookieChange(g, g.cookies[0], false);
+  await g.tick();
+  await g.message({ type: "sync" });
+  await socket.receive({ tag: "FlushRequest", vaultId: "personal", requestId: "handoff", siteKey });
+  assert.equal(socket.sent.find((m) => m.tag === "FlushAck").flushed, false);
+  assert.deepEqual(pushes(socket), []);
+  assert.equal(g.cookies[0].value, "rotated again");
+  assert.equal((await g.message({ type: "status" })).error, "");
+
+  // With a live document, preserve genuine edits on their original base before offering the winner.
+  g.tabs.push({ id: 8, url: origin + "/", active: true });
+  g.chrome.scripting.executeScript = async () => captured({ ...storage, localStorage: { draft: "local" } });
+  await g.message({ type: "sync" });
+  const [edit] = pushes(socket);
+  assert.equal(edit.baseEpoch, 1);
+  assert.equal(edit.baseNodeId, "local");
+  assert.equal(edit.cookies.find((c) => c.name === K.name).value, "rotated again");
+  assert.equal(edit.origins[0].localStorage.draft, "local");
+  await socket.receive({
+    tag: "SiteBundleApplied", vaultId: "personal", siteKey, requestId: edit.requestId,
+    epoch: 2, nodeId: "local", applied: false, conflictId: "saved",
+  });
+  assert.deepEqual((await g.message({ type: "status" })).pendingReloadOrigins, [origin]);
+  assert.equal(pushes(socket).length, 1);
+});
+
+test("rotations during a losing push and after conflict dismissal wait for the winner", async () => {
+  const f = await synced({ tab: true, routes: { "/v1/conflicts/saved/dismiss": {} } });
+  const socket = f.sockets[0];
+  f.tabs.length = 0;
+  f.cookies[0].value = "offline edit";
+  await socket.receive(winner);
+  const edit = pushes(socket)[1];
+  assert.equal(edit.baseEpoch, 1);
+  assert.equal(edit.preserveOrigins, true);
+  f.cookies[0].value = "rotated";
+  cookieChange(f, f.cookies[0], false);
+  await f.tick();
+  await socket.receive({
+    tag: "SiteBundleApplied", vaultId: "personal", siteKey, requestId: edit.requestId,
+    epoch: 2, nodeId: "local", applied: false, conflictId: "saved",
+  });
+  await f.tick();
+  await socket.receive(winner);
+  await socket.receive({
+    tag: "SiteConflictDetected", vaultId: "personal", siteKey, conflictId: "saved",
+    winnerEpoch: winner.epoch, loserEpoch: 2,
+  });
+  assert.deepEqual(await f.message({ type: "conflict", conflictId: "saved", action: "dismiss" }), { ok: true });
+  f.cookies[0].value = "after dismissal";
+  cookieChange(f, f.cookies[0], false);
+  await f.tick();
+  await f.message({ type: "sync" });
+  assert.equal(pushes(socket).length, 2);
+  assert.equal(f.cookies[0].value, "after dismissal");
+});
+
+test("closing a tab during capture retry keeps the deferred winner ahead of cookie-only snapshots", async () => {
+  const f = await synced({ tab: true });
+  const socket = f.sockets[0];
+  f.chrome.scripting.executeScript = async () => [];
+  await socket.receive(winner);
+  assert.deepEqual((await f.message({ type: "status" })).pendingReloadOrigins, []);
+  f.tabs.length = 0;
+  f.emit("tabs.onRemoved", 8);
+  f.cookies[0].value = "rotated";
+  cookieChange(f, f.cookies[0], false);
+  await f.tick();
+  assert.equal(pushes(socket).length, 1);
+  assert.equal(f.cookies[0].value, "rotated");
+});
+
+test("applying the winner releases closed-site rotations on the restored base", async () => {
+  const f = await synced({ tab: true });
+  const socket = f.sockets[0];
+  const tab = f.tabs.pop();
+  await socket.receive({ ...winner, cookies: [K, S] });
+  f.tabs.push(tab);
+  const sender = { tab, frameId: 0, documentId: "doc", url: tab.url };
+  f.chrome.scripting.executeScript = async ({ files }) => {
+    if (!files) return captured(structuredClone(storage));
+    const { restoreId } = await f.message({ type: "getHydrationData", origin }, sender);
+    const result = await f.message({ type: "hydrationComplete", origin, restoreId, ok: true }, sender);
+    return [{ result }];
+  };
+  assert.equal((await f.message({ type: "applyPendingOrigin", origin })).ok, true);
+  f.tabs.length = 0;
+  f.cookies[0].value = "new rotation";
+  cookieChange(f, f.cookies[0], false);
+  await f.tick();
+  const rotation = pushes(socket)[1];
+  assert.equal(rotation.baseEpoch, winner.epoch);
+  assert.equal(rotation.baseNodeId, winner.nodeId);
+  assert.equal(rotation.preserveOrigins, true);
 });
