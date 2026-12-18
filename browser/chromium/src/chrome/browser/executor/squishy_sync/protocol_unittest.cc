@@ -621,11 +621,16 @@ TEST(SquishySyncProtocol, OnlyWebUrlsAreItems) {
   EXPECT_TRUE(IsTakeoverUrl(GURL("http://127.0.0.1:7337/v1/takeover/abc#tok")));
   EXPECT_TRUE(IsTakeoverUrl(GURL("http://localhost:7337/v1/takeover/abc")));
   EXPECT_TRUE(IsTakeoverUrl(GURL("http://[::1]:7337/v1/takeover/abc")));
+  EXPECT_TRUE(IsTakeoverUrl(GURL("http://127.0.0.1:7337/v1/remote-takeover/abc#tok")));
+  EXPECT_TRUE(IsTakeoverUrl(GURL("http://localhost:7337/v1/remote-takeover/abc")));
   EXPECT_FALSE(IsTakeoverUrl(GURL("https://example.com/v1/takeover/abc")));
+  EXPECT_FALSE(IsTakeoverUrl(GURL("https://example.com/v1/remote-takeover/abc")));
   EXPECT_FALSE(IsSyncableItemUrl(
       GURL("http://127.0.0.1:7337/v1/takeover/abc#sq_takeover_secret")));
   EXPECT_FALSE(IsSyncableItemUrl(
       GURL("http://localhost:7337/v1/takeover/abc#sq_takeover_secret")));
+  EXPECT_FALSE(IsSyncableItemUrl(
+      GURL("http://127.0.0.1:7337/v1/remote-takeover/abc#sq_takeover_secret")));
   EXPECT_TRUE(IsValidItemId("ext-device:42"));
   EXPECT_FALSE(IsValidItemId(""));
   EXPECT_FALSE(IsValidItemId("  "));

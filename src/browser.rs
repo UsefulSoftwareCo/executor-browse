@@ -797,6 +797,7 @@ fn valid_site_key(site: &str) -> Result<String> {
 /// file until it reads cleanly again.
 #[derive(Clone)]
 struct ProtectedSites {
+    observer: Option<(String, BrowserObserverRef)>,
     path: PathBuf,
     state: Arc<RwLock<ProtectedState>>,
 }
@@ -813,6 +814,7 @@ struct ProtectedState {
 impl ProtectedSites {
     fn open(profile_dir: &Path) -> Self {
         let sites = Self {
+            observer: None,
             path: profile_dir.join(PROTECTED_SITES_FILE),
             state: Arc::default(),
         };
@@ -821,6 +823,14 @@ impl ProtectedSites {
             eprintln!("[Executor Browse] {err:#}");
         }
         sites
+    }
+
+    fn notify_change(&self) {
+        if let Some((vault, observer)) = &self.observer
+            && let Some(listener) = observer.get().and_then(std::sync::Weak::upgrade)
+        {
+            listener.sites_changed(vault);
+        }
     }
 
     fn read_file(path: &Path) -> Result<BTreeMap<String, ProtectedSiteRecord>> {
@@ -999,6 +1009,8 @@ impl ProtectedSites {
         let mut next = state.sites.clone();
         next.insert(key, record.clone());
         self.commit(&mut state, next)?;
+        drop(state);
+        self.notify_change();
         Ok(record)
     }
 
@@ -1012,6 +1024,8 @@ impl ProtectedSites {
         let mut next = state.sites.clone();
         next.remove(&key);
         self.commit(&mut state, next)?;
+        drop(state);
+        self.notify_change();
         Ok(true)
     }
 }
@@ -1748,10 +1762,12 @@ struct ActiveTakeover {
 }
 
 /// A person signing in to a site in one headless tab through the live view while agents wait.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Takeover {
     pub id: String,
-    token_hash: blake3::Hash,
+    pub(crate) token: Arc<str>,
+    pub(crate) url: String,
+    pub(crate) reason: Option<String>,
     pub vault_id: String,
     pub tab_id: String,
     pub site_key: String,
@@ -1763,7 +1779,7 @@ pub struct Takeover {
 impl Takeover {
     /// Constant-time check of the viewer's one-time token.
     pub fn token_matches(&self, token: &str) -> bool {
-        blake3::hash(token.as_bytes()) == self.token_hash
+        blake3::hash(token.as_bytes()) == blake3::hash(self.token.as_bytes())
     }
 }
 
@@ -1775,7 +1791,7 @@ pub struct FinishedTakeover {
     pub error: Option<String>,
 }
 
-/// A started takeover and the token for its live view, which is shown only once.
+/// A started takeover and the token for its live view.
 pub struct StartedTakeover {
     pub takeover: Takeover,
     pub token: String,
@@ -3612,9 +3628,17 @@ fn key_info(key: &str) -> Result<(String, String, i64, Option<String>)> {
     }
 }
 
+pub(crate) trait BrowserObserver: Send + Sync {
+    fn sites_changed(&self, vault: &str);
+    fn takeover_ended(&self, takeover: &Takeover);
+}
+
+type BrowserObserverRef = Arc<std::sync::OnceLock<std::sync::Weak<dyn BrowserObserver>>>;
+
 /// Owns one isolated headless/headed Chromium per vault, created lazily.
 #[derive(Clone)]
 pub struct BrowserManager {
+    observer: BrowserObserverRef,
     data_dir: PathBuf,
     store: SyncStore,
     headed: bool,
@@ -3627,6 +3651,7 @@ pub struct BrowserManager {
 impl BrowserManager {
     pub fn new(data_dir: &Path, store: SyncStore, headed: bool) -> Self {
         let mgr = Self {
+            observer: Arc::default(),
             data_dir: data_dir.to_path_buf(),
             store,
             headed,
@@ -3667,6 +3692,16 @@ impl BrowserManager {
         mgr
     }
 
+    pub(crate) fn observe(&self, observer: Arc<dyn BrowserObserver>) {
+        let _ = self.observer.set(Arc::downgrade(&observer));
+    }
+
+    fn notify_ended(&self, takeover: &Takeover) {
+        if let Some(observer) = self.observer.get().and_then(std::sync::Weak::upgrade) {
+            observer.takeover_ended(takeover);
+        }
+    }
+
     pub fn headed(&self) -> bool {
         self.headed
     }
@@ -3686,13 +3721,15 @@ impl BrowserManager {
             .expect("browser map")
             .entry(vault_id.to_string())
             .or_insert_with(|| {
-                VaultBrowser::new(
+                let mut vb = VaultBrowser::new(
                     &self.data_dir,
                     vault_id,
                     self.store.clone(),
                     self.headed,
                     self.launch_env.clone(),
-                )
+                );
+                vb.protected.observer = Some((vault_id.into(), self.observer.clone()));
+                vb
             })
             .clone()
     }
@@ -3722,6 +3759,15 @@ impl BrowserManager {
     /// view until [`finish_takeover`](Self::finish_takeover). While it lasts, agents wait for the
     /// identity's whole browser. A takeover that lapses is finished for the person.
     pub async fn start_takeover(&self, vault_id: &str, url: &str) -> Result<StartedTakeover> {
+        self.request_takeover(vault_id, url, None).await
+    }
+
+    pub(crate) async fn request_takeover(
+        &self,
+        vault_id: &str,
+        url: &str,
+        reason: Option<String>,
+    ) -> Result<StartedTakeover> {
         ensure!(
             valid_http_url(url),
             bad_request("Expected a valid http:// or https:// URL")
@@ -3768,7 +3814,9 @@ impl BrowserManager {
         let token = crate::crypto::random_token("sq_takeover_");
         let takeover = Takeover {
             id,
-            token_hash: blake3::hash(token.as_bytes()),
+            token: token.as_str().into(),
+            url: url.into(),
+            reason,
             vault_id: vault_id.to_string(),
             tab_id,
             site_key: site,
@@ -3794,6 +3842,17 @@ impl BrowserManager {
             token,
             tab,
         })
+    }
+
+    pub(crate) fn active_takeovers(&self) -> Vec<Takeover> {
+        let now = now_ms();
+        self.takeovers
+            .lock()
+            .expect("takeovers")
+            .values()
+            .filter(|entry| entry.takeover.expires_at > now)
+            .map(|entry| entry.takeover.clone())
+            .collect()
     }
 
     /// The live takeover `id`, if it has not finished or lapsed.
@@ -3841,6 +3900,7 @@ impl BrowserManager {
                         takeover.site_key
                     ));
                     drop(hold);
+                    self.notify_ended(&takeover);
                 }
                 return Some(FinishedTakeover {
                     takeover,
@@ -3850,6 +3910,7 @@ impl BrowserManager {
             }
         };
         drop(hold);
+        self.notify_ended(&takeover);
         let _ = vb.sync_back_cookies().await;
         Some(FinishedTakeover {
             takeover,
@@ -3865,7 +3926,9 @@ impl BrowserManager {
         let expires_at = now_ms() + TAKEOVER_TTL_MS;
         let takeover = Takeover {
             id: uuid::Uuid::new_v4().to_string(),
-            token_hash: blake3::hash(token.as_bytes()),
+            token: token.as_str().into(),
+            url: "https://vault.test/".into(),
+            reason: None,
             vault_id: vault_id.to_string(),
             tab_id: tab_id.to_string(),
             site_key: "vault.test".to_string(),

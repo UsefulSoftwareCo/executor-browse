@@ -779,3 +779,141 @@ main:has(#copyFallback:not([hidden])) .guide .agentHint {
   background: var(--chip);
   font-size: 12px;
 }
+/* Another device is waiting on a sign-in that only this browser can finish.
+   The most urgent request gets the full card, any others a single line. */
+#takeovers {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+}
+.takeover {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 9px 11px;
+  padding: 11px 12px 12px;
+  border-radius: 12px;
+  background: var(--picked);
+  box-shadow: inset 0 0 0 1px var(--picked-line);
+}
+.takeover > :is(.cta, .takeoverError) {
+  grid-column: 1 / -1;
+}
+.takeoverIcon {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  color: var(--btnink);
+  background: var(--act);
+}
+/* Remote text can be any length, so it never grows the popup past two lines. */
+.takeoverTitle {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  font-size: 14.5px;
+  font-weight: 660;
+  letter-spacing: -0.3px;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+.takeoverMeta {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  margin-top: 3px;
+  font-size: 12px;
+}
+.takeoverSite {
+  flex: 0 1 auto;
+  min-width: 4em;
+  padding: 1px 8px;
+  border-radius: 99px;
+  font-weight: 560;
+  color: var(--picked-ink);
+  background: var(--base);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.takeoverReason {
+  flex: 1 1 0;
+  min-width: 0;
+  color: var(--sub);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.takeover .cta {
+  min-height: 36px;
+  gap: 6px;
+}
+.takeover .cta .ic {
+  width: 15px;
+  height: 15px;
+}
+.takeoverError {
+  font-size: 12px;
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
+.takeover.compact {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  padding: 7px 8px 7px 10px;
+  border-radius: 10px;
+  background: none;
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.compact .takeoverIcon {
+  width: 26px;
+  height: 26px;
+}
+.compact .takeoverIcon .ic {
+  width: 15px;
+  height: 15px;
+}
+.compact .takeoverTitle {
+  display: block;
+  font-size: 12.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.compact .takeoverMeta {
+  margin-top: 1px;
+  font-size: 11.5px;
+}
+.compact .takeoverReason {
+  display: none;
+}
+.takeover.compact > .cta {
+  grid-column: auto;
+  min-height: 30px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+.compact .cta .ic {
+  display: none;
+}
+#conflictList .row {
+  flex-wrap: wrap;
+}
+#conflictList button.separate {
+  flex-basis: 100%;
+  justify-content: start;
+  padding: 2px 0 0;
+  background: none;
+  color: var(--act);
+  font-weight: 560;
+}
+#conflictList button.separate:hover {
+  box-shadow: none;
+  text-decoration: underline;
+}
+.compact .takeoverSite {
+  background: var(--picked);
+}

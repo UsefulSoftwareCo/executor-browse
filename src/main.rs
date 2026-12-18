@@ -234,7 +234,7 @@ enum Cmd {
         action: Option<DbscCmd>,
     },
     /// Sign in to a site yourself through a live view of the headless browser. The session
-    /// stays on this device and agents wait until you hand the tab back.
+    /// stays on the chosen device. Use --target <peer> to sign in there and wait for handback.
     Login { url: String },
     /// Synced bookmarks.
     Bookmarks {
@@ -1054,12 +1054,29 @@ async fn main() -> Result<()> {
             }
         },
         Cmd::Login { url } => {
-            let reply = client.post("/v1/takeover/start", json!({ "url": url, "vault": identity })).await?;
+            let reply = client.post("/v1/takeover/start", json!({ "url": url, "vault": identity, "target": cli.target })).await?;
             let live = reply["liveUrl"].as_str().context("Missing live view URL")?;
             eprintln!(
                 "Open this link in a browser on this computer to sign in. Agents wait until you press Done. Keep it private: it controls the tab."
             );
             println!("{live}");
+            if cli.target.as_deref().is_some_and(|t| {
+                !t.trim().is_empty()
+                    && !t.eq_ignore_ascii_case("auto")
+                    && !t.eq_ignore_ascii_case("headless")
+            }) {
+                let device = reply["deviceName"].as_str().context("Missing sign-in device")?;
+                eprintln!("Waiting for sign-in on {device}…");
+                loop {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    let pending = client.get("/v1/takeover/pending", &[]).await?;
+                    if !pending["takeovers"].as_array().context("Missing pending sign-ins")?
+                        .iter().any(|t| t["takeoverId"] == reply["takeoverId"]) {
+                        break;
+                    }
+                }
+                eprintln!("Sign-in on {device} ended.");
+            }
             return Ok(());
         }
         Cmd::Bookmarks { q, limit } => {

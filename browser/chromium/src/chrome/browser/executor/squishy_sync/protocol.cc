@@ -559,7 +559,9 @@ bool IsTakeoverUrl(const GURL& url) {
     return false;
   }
   const std::string_view path = url.path();
-  return path == "/v1/takeover" || path.starts_with("/v1/takeover/");
+  return path == "/v1/takeover" || path.starts_with("/v1/takeover/") ||
+         path == "/v1/remote-takeover" ||
+         path.starts_with("/v1/remote-takeover/");
 }
 
 bool IsSyncableItemUrl(const GURL& url) {

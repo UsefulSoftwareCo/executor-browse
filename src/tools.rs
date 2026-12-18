@@ -22,7 +22,8 @@ use crate::{
 };
 
 /// Tools a paired device may invoke on this daemon (browser tab work in a shared identity only).
-pub const PEER_TOOLS: [&str; 8] = [
+pub const PEER_TOOLS: [&str; 9] = [
+    "browser_request_login",
     "browser_open_tab",
     "browser_list_tabs",
     "browser_close_tab",
@@ -160,6 +161,16 @@ pub fn tool_definitions() -> Value {
                 ("via", VIA_PROP),
                 ("identity", IDENTITY_PROP), ("vault", VAULT_PROP), ("target", TARGET_PROP),
                 ("strict", STRICT_PROP), ("peerTarget", PEER_TARGET_PROP),
+            ], &["url"]),
+        },
+        {
+            "name": "browser_request_login",
+            "description": "Ask the user to sign in on this device or a paired device. Wait for handback before retrying.",
+            "inputSchema": schema(&[
+                ("url", r#"{ "type": "string", "description": "http(s) sign-in URL" }"#),
+                ("reason", r#"{ "type": "string" }"#),
+                ("identity", IDENTITY_PROP), ("vault", VAULT_PROP),
+                ("target", r#"{ "type": "string", "description": "Paired device name or id, or auto for this device" }"#),
             ], &["url"]),
         },
         {
@@ -367,7 +378,7 @@ pub fn peer_command_target(
         !strict || target != "auto",
         bad_request("strict routing needs an explicit target")
     );
-    if !sidecar || tool == "browser_fetch" {
+    if !sidecar || matches!(tool, "browser_fetch" | "browser_request_login") {
         return Ok(target);
     }
     match target {
@@ -691,6 +702,73 @@ fn annotate(mut value: Value, target: &str, vault: &str, extra: Option<(&str, &s
     value
 }
 
+pub(crate) async fn request_peer_login(
+    state: &AppState,
+    vault: &str,
+    target: &str,
+    url: &str,
+    reason: Option<String>,
+) -> Result<(crate::p2p::TakeoverNotice, Vec<String>)> {
+    let Route::Peer { node, display } = resolve_named_target(state, vault, target).await? else {
+        bail!(bad_request(
+            "A sign-in needs the headless browser or a paired device"
+        ));
+    };
+    let reply = state
+        .p2p
+        .remote_command(
+            &node,
+            vault,
+            "browser_request_login",
+            json!({"url":url,"reason":reason,"target":"auto"}),
+            Duration::from_secs(90),
+        )
+        .await
+        .map_err(|e| http_err(StatusCode::BAD_GATEWAY, format!("Device '{display}': {e}")))?;
+    // The request is queued before the command reply on this session. Only use a
+    // registration from the selected device and identity, never an arbitrary reply URL.
+    let notice = reply["takeoverId"]
+        .as_str()
+        .and_then(|id| state.p2p.remote_takeover(id))
+        .filter(|t| t.node_id == node && t.vault_id == vault)
+        .ok_or_else(|| {
+            http_err(
+                StatusCode::BAD_GATEWAY,
+                "Device did not register the sign-in",
+            )
+        })?;
+    let peers: Vec<String> = serde_json::from_value(reply["notifiedPeers"].clone())?;
+    Ok((notice, peers))
+}
+
+async fn request_login(state: &AppState, principal: &Principal, args: &Value) -> Result<Value> {
+    let vault = resolve_vault(state, principal, args).await?;
+    let url = required(args, "url")?;
+    ensure!(valid_http_url(url), bad_request("Expected an http(s) URL"));
+    let reason = match args.get("reason") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) => Some(text.clone()),
+        _ => bail!(bad_request("Expected a sign-in reason string")),
+    };
+    let req = RouteRequest::parse(args)?;
+    let (notice, peers) = if matches!(req.target.as_str(), "auto" | "headless") {
+        let (_, notice, peers) = state.start_login(vault, url.into(), reason).await?;
+        (notice, peers)
+    } else {
+        ensure!(
+            !matches!(principal, Principal::Peer { .. }),
+            forbidden("Peer commands cannot be forwarded to another device")
+        );
+        request_peer_login(state, &vault, &req.target, url, reason).await?
+    };
+    Ok(json!({
+        "status":"waiting_for_user", "takeoverId":notice.takeover_id, "siteKey":notice.site_key,
+        "vaultId":notice.vault_id, "deviceName":notice.device_name, "notifiedPeers":peers,
+        "expiresAt":notice.expires_at,
+        "message":"Sent a one-click sign-in request to your paired devices. Ask the user to click 'Open live sign-in' in Executor Browse, then retry."
+    }))
+}
+
 /// Runs a canonical tool (or alias) and returns its JSON result. Screenshots carry a base64
 /// PNG in `image`.
 pub async fn call_tool(
@@ -722,6 +800,7 @@ pub async fn call_tool(
         "browser_status" => status_json(state, principal).await,
         "browser_contexts" => contexts(state, principal, &args).await,
         "browser_devices" => devices(state, principal).await,
+        "browser_request_login" => request_login(state, principal, &args).await,
         "browser_origins" => {
             let vault = resolve_vault(state, principal, &args).await?;
             let q = str_arg(&args, "query")
@@ -748,13 +827,71 @@ pub async fn call_tool(
             }
             let vault = resolve_vault(state, principal, &args).await?;
             let req = RouteRequest::parse(&args)?;
-            let via = if name == "browser_fetch" {
+            let mut via = if name == "browser_fetch" {
                 FetchVia::parse(&args)?
             } else {
                 FetchVia::Auto
             };
-            let route = route(state, principal, &vault, &req).await?;
+            let mut route = route(state, principal, &vault, &req).await?;
             req.check(&route)?;
+            // A client's device-bound session lives in that client's browser profile.
+            // Only tab commands run on attached clients; browser_fetch runs in Chromium via local_fetch.
+            if matches!(principal, Principal::Peer { .. })
+                && req.is_auto()
+                && name == "browser_open_tab"
+                && let Some(url) = str_arg(&args, "url").filter(|url| valid_http_url(url))
+                && let Some(key) = site_key(url)
+                && !state.browser.vault(&vault).is_site_protected(&key)
+                && let Some(client) = state.hub.protecting_client(&vault, &key)
+            {
+                let result = state
+                    .hub
+                    .command(&client, &vault, name, tool_params(&args))
+                    .await?;
+                return Ok(annotate(
+                    result,
+                    &client.info.client_kind,
+                    &vault,
+                    Some(("clientId", &client.info.client_id)),
+                ));
+            }
+            let mut routed_peer = None;
+            let mut offline = None;
+            if req.is_auto()
+                && via == FetchVia::Auto
+                && matches!(name, "browser_open_tab" | "browser_fetch")
+                && !matches!(principal, Principal::Peer { .. })
+                && !state.hub.has_interactive_client(&vault)
+                && let Some(url) = str_arg(&args, "url").filter(|url| valid_http_url(url))
+                && let Some(key) = site_key(url)
+                && !state.browser.vault(&vault).is_site_protected(&key)
+            {
+                let require_fetchable = name == "browser_fetch";
+                let routable = state
+                    .p2p
+                    .protecting_peers(&vault, &key, require_fetchable)
+                    .await?;
+                if let Some(peer) = routable.first().filter(|p| p.connected) {
+                    route = Route::Peer {
+                        node: peer.node_id.clone(),
+                        display: peer.name.clone(),
+                    };
+                    routed_peer = Some(json!({"nodeId":peer.node_id,"name":peer.name}));
+                    if name == "browser_fetch" {
+                        via = FetchVia::Browser;
+                        args["via"] = json!("browser");
+                    }
+                } else {
+                    let hint_peers = if require_fetchable {
+                        state.p2p.protecting_peers(&vault, &key, false).await?
+                    } else {
+                        routable
+                    };
+                    if !hint_peers.is_empty() {
+                        offline = Some((key, hint_peers));
+                    }
+                }
+            }
             match route {
                 Route::Peer { node, display } => {
                     let result = state
@@ -789,13 +926,30 @@ pub async fn call_tool(
                             )
                         );
                     }
-                    Ok(annotate(result, "peer", &vault, Some(("deviceId", &node))))
+                    let mut result = annotate(result, "peer", &vault, Some(("deviceId", &node)));
+                    if let Some(peer) = routed_peer {
+                        result["routedPeer"] = peer;
+                    }
+                    Ok(result)
                 }
                 Route::Client(c) if name == "browser_fetch" => {
                     local_fetch(state, &vault, &req, Some(c), via, &args).await
                 }
                 Route::Headless(_) if name == "browser_fetch" => {
-                    local_fetch(state, &vault, &req, None, via, &args).await
+                    let mut result = local_fetch(state, &vault, &req, None, via, &args).await?;
+                    if let Some((site, peers)) = offline
+                        && matches!(result["status"].as_u64(), Some(401 | 403))
+                    {
+                        let devices: Vec<_> = peers
+                            .iter()
+                            .map(|p| json!({"name":p.name,"nodeId":p.node_id}))
+                            .collect();
+                        result["loginHint"] = json!({
+                            "siteKey":site,"offlinePeers":devices,"action":"browser_request_login",
+                            "message":"A device with this site's protected session is offline. Call browser_request_login to ask the user to sign in here."
+                        });
+                    }
+                    Ok(result)
                 }
                 Route::Client(c) => {
                     let result = state
@@ -1213,7 +1367,7 @@ mod tests {
     use super::*;
     use crate::sync::SyncedCookie;
 
-    const TOOL_NAMES: [&str; 13] = [
+    const TOOL_NAMES: [&str; 14] = [
         "browser_status",
         "browser_contexts",
         "browser_devices",
@@ -1225,6 +1379,7 @@ mod tests {
         "browser_eval",
         "browser_action",
         "browser_fetch",
+        "browser_request_login",
         "browser_origins",
         "browser_conflicts",
     ];
@@ -1345,7 +1500,7 @@ mod tests {
     fn tab_tools_take_strict_and_peer_target_and_fetch_takes_via() {
         for def in tool_definitions().as_array().unwrap() {
             let props = &def["inputSchema"]["properties"];
-            let tab_tool = props.get("target").is_some();
+            let tab_tool = props.get("target").is_some() && def["name"] != "browser_request_login";
             assert_eq!(props.get("strict").is_some(), tab_tool, "{}", def["name"]);
             assert_eq!(
                 props.get("peerTarget").is_some(),

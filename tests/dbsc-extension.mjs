@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import vm from "node:vm";
-import { captured, connect, load, settle, worker } from "./worker-fixture.mjs";
+import { captured, connect, enabled, load, settle, worker } from "./worker-fixture.mjs";
 
 const sitePolicy = vm.runInNewContext(load("public-suffixes.js") + "\n" + load("site-policy.js") + "\nsitePolicy", { URL });
 const siteKey = "example.org";
@@ -324,6 +324,10 @@ test("local takeover live views never reach tab, command, bookmark or history sy
     "http://127.0.0.1:7543/v1/takeover/abc?token=secret",
     "http://localhost:7543/v1/takeover/abc/finish",
     "http://[::1]:7543/v1/Takeover/abc",
+    // Relayed from another device, with the one-time token in the fragment.
+    "http://127.0.0.1:7543/v1/remote-takeover/abc#secret",
+    "http://localhost.:7543/v1/Remote-Takeover/abc#secret",
+    "http://[::1]:7543/v1/remote-takeover",
   ];
   const kept = "https://news.test/";
   f.tabs.push(...live.map((url, i) => ({ id: i + 1, url, title: "Sign in", active: i === 0 })));
@@ -444,4 +448,211 @@ test("the popup explains a bound site calmly and asks before allowing sync", asy
   } finally {
     await browser.close();
   }
+});
+
+const LIVE = "http://127.0.0.1:7543/v1/remote-takeover/t1#tok-secret";
+const asked = (extra = {}) => ({
+  tag: "TakeoverRequested", takeoverId: "t1", vaultId: "personal", siteKey, url: origin + "/login",
+  reason: "Session expired", deviceName: "Desk", nodeId: "peer", remote: true, expiresAt: Date.now() + 60000,
+  ...extra,
+});
+
+// Record what the worker paints, since the badge is the only signal outside the popup.
+function toolbar(f) {
+  const paint = {};
+  f.chrome.action.setTitle = ({ title }) => { paint.title = title; };
+  f.chrome.action.setBadgeBackgroundColor = ({ color }) => { paint.color = color; };
+  return paint;
+}
+
+test("a sign-in request from another device reaches the badge and popup but never its token", async () => {
+  const opens = [];
+  const f = await worker(enabled(), {
+    "/v1/takeover/open": (url, init) => {
+      opens.push({ body: JSON.parse(init.body), method: init.method, auth: init.headers.Authorization });
+      return Response.json({ liveUrl: LIVE, token: "tok-secret" });
+    },
+  });
+  const paint = toolbar(f);
+  const socket = await connect(f);
+  assert.equal(f.badge, "+");
+  assert.deepEqual((await status(f)).pendingTakeovers, []);
+  // Neither another Identity's request nor an expired one is shown.
+  await socket.receive(asked({ takeoverId: "other", vaultId: "work" }));
+  await socket.receive(asked({ takeoverId: "old", expiresAt: Date.now() - 1 }));
+  assert.deepEqual((await status(f)).pendingTakeovers.map((item) => item.takeoverId), []);
+  await socket.receive(asked({ token: "tok-secret", liveUrl: LIVE }));
+  const state = await status(f);
+  assert.deepEqual(state.pendingTakeovers, [{
+    takeoverId: "t1", vaultId: "personal", siteKey, url: origin + "/login", reason: "Session expired",
+    deviceName: "Desk", nodeId: "peer", remote: true, expiresAt: state.pendingTakeovers[0].expiresAt,
+  }]);
+  assert.doesNotMatch(JSON.stringify(state), /tok-secret|liveUrl|remote-takeover/);
+  assert.equal(f.badge, "!");
+  assert.equal(paint.color, "#2563EB");
+  assert.equal(paint.title, "Executor Browse · Sign-in requested for example.org on Desk");
+
+  // Only Executor Browse's own pages may open the live view.
+  assert.equal((await f.message({ type: "openTakeover", takeoverId: "t1" }, { url: origin })).ok, false);
+  assert.deepEqual(opens, []);
+  const reply = await f.message({ type: "openTakeover", takeoverId: "t1" });
+  assert.deepEqual(reply, { ok: true, takeoverId: "t1" });
+  assert.deepEqual(opens, [{ body: { takeoverId: "t1" }, method: "POST", auth: "Bearer t+/=" }]);
+  assert.deepEqual(structuredClone(f.calls.filter(([name]) => name === "tabs.create")),
+    [["tabs.create", { url: LIVE, active: true }]]);
+  // The open live view is never synced or listed.
+  await f.message({ type: "sync" });
+  assert.doesNotMatch(JSON.stringify(socket.sent), /remote-takeover|tok-secret/);
+  assert.doesNotMatch(JSON.stringify(f.stored), /tok-secret|Session expired|Desk/);
+
+  await socket.receive({ tag: "TakeoverEnded", takeoverId: "t1", vaultId: "work", siteKey, reason: "done" });
+  assert.equal((await status(f)).pendingTakeovers.length, 1, "another Identity cannot end this request");
+  await socket.receive({ tag: "TakeoverEnded", takeoverId: "t1", vaultId: "personal", siteKey, reason: "done" });
+  assert.deepEqual((await status(f)).pendingTakeovers, []);
+  assert.equal(f.badge, "+");
+  assert.doesNotMatch(paint.title, /Sign-in/);
+});
+
+test("several requests sort by expiry and a paused or failing sync keeps its own badge", async () => {
+  const f = await worker(enabled());
+  const paint = toolbar(f);
+  const socket = await connect(f);
+  await socket.receive(asked({ takeoverId: "later", expiresAt: Date.now() + 90000, deviceName: "" }));
+  await socket.receive(asked({ takeoverId: "sooner", siteKey: "other.test" }));
+  await socket.receive(asked({ takeoverId: "open-ended", expiresAt: undefined }));
+  const state = await status(f);
+  assert.deepEqual(state.pendingTakeovers.map((item) => item.takeoverId), ["sooner", "later", "open-ended"]);
+  assert.equal(state.pendingTakeovers[1].deviceName, "");
+  assert.equal(f.badge, "3");
+  assert.equal(paint.title, "Executor Browse · Sign-in requested for other.test on Desk · 2 more");
+  await f.message({ type: "pause", paused: true });
+  assert.equal(f.badge, "Ⅱ");
+  assert.deepEqual((await status(f)).pendingTakeovers, [], "stopping sync forgets every request");
+});
+
+test("Welcome restores pending requests, and older companions without the endpoint report none", async () => {
+  const pending = {
+    takeovers: [
+      asked({ tag: undefined }),
+      asked({ takeoverId: "other", vaultId: "work" }),
+      asked({ takeoverId: "old", expiresAt: Date.now() - 1 }),
+    ],
+  };
+  const f = await worker(enabled(), { "/v1/takeover/pending": pending });
+  const socket = await connect(f);
+  const url = f.requests.find((r) => new URL(r.url).pathname === "/v1/takeover/pending").url;
+  assert.equal(new URL(url).search, "?vaultId=personal");
+  assert.deepEqual((await status(f)).pendingTakeovers.map((item) => item.takeoverId), ["t1"]);
+  // A reconnect replaces the list with what sq still has open.
+  pending.takeovers = [];
+  socket.close();
+  await f.tick(3000);
+  await connect(f);
+  assert.deepEqual((await status(f)).pendingTakeovers, []);
+
+  const old = await worker(enabled());
+  await connect(old);
+  const state = await status(old);
+  assert.deepEqual(state.pendingTakeovers, []);
+  assert.equal(state.error, "");
+});
+
+test("a request that ends while the list loads stays ended, and one pushed meanwhile is kept", async () => {
+  const gate = Promise.withResolvers();
+  const f = await worker(enabled(), {
+    "/v1/takeover/pending": async () => {
+      await gate.promise;
+      return Response.json({ takeovers: [asked(), asked({ takeoverId: "t2" })] });
+    },
+  });
+  const socket = await connect(f);
+  await socket.receive({ tag: "TakeoverEnded", takeoverId: "t1", vaultId: "personal", siteKey, reason: "done" });
+  await socket.receive(asked({ takeoverId: "t3" }));
+  gate.resolve();
+  await settle();
+  assert.deepEqual((await status(f)).pendingTakeovers.map((item) => item.takeoverId).sort(), ["t2", "t3"]);
+});
+
+for (const [label, liveUrl] of [
+  ["a remote host", "https://evil.test/v1/remote-takeover/t1#tok-secret"],
+  ["plain http elsewhere", "http://evil.test:7543/v1/remote-takeover/t1#tok-secret"],
+  ["a loopback page that is not a live view", "http://127.0.0.1:7543/v1/status"],
+  ["no link", undefined],
+]) {
+  test("a live sign-in link to " + label + " is never opened", async () => {
+    const f = await worker(enabled(), { "/v1/takeover/open": { liveUrl } });
+    const socket = await connect(f);
+    await socket.receive(asked());
+    const reply = await f.message({ type: "openTakeover", takeoverId: "t1" });
+    assert.equal(reply.ok, false);
+    assert.match(reply.error, /invalid sign-in link/);
+    assert.doesNotMatch(JSON.stringify(reply), /evil|tok-secret/);
+    assert.ok(!f.calls.some(([name]) => name === "tabs.create"));
+  });
+}
+
+test("an expired request explains itself and leaves the list", async () => {
+  const f = await worker(enabled(), { "/v1/takeover/open": () => Response.json({}, { status: 404 }) });
+  const socket = await connect(f);
+  await socket.receive(asked());
+  const reply = await f.message({ type: "openTakeover", takeoverId: "t1" });
+  assert.deepEqual(reply, { ok: false, error: "This sign-in request has ended or expired." });
+  assert.deepEqual((await status(f)).pendingTakeovers, []);
+  assert.ok(!f.calls.some(([name]) => name === "tabs.create"));
+  await f.message({ type: "pause", paused: true });
+  assert.equal((await f.message({ type: "openTakeover", takeoverId: "t1" })).ok, false, "paused sync opens nothing");
+});
+
+test("protected sites reach sq, including ones the user keeps separate by hand", async () => {
+  const { f } = await fixture();
+  const protectedSites = (socket) => socket.sent.filter((msg) => msg.tag === "ProtectedSites");
+  let socket = await connect(f);
+  assert.deepEqual(protectedSites(socket), [], "nothing to report yet");
+  f.headers("Secure-Session-Registration");
+  assert.deepEqual(protectedSites(socket), [{ tag: "ProtectedSites", vaultId: "personal", sites: [siteKey] }]);
+  // A protected site again changes nothing.
+  f.headers("Sec-Session-Challenge");
+  const manual = await f.message({ type: "protectSite", siteKey: "other.test" });
+  assert.deepEqual(manual.boundSites.map(({ siteKey, source }) => [siteKey, source]),
+    [[siteKey, "dbsc"], ["other.test", "manual"]]);
+  assert.deepEqual(protectedSites(socket).at(-1), { tag: "ProtectedSites", vaultId: "personal", sites: [siteKey, "other.test"] });
+  for (const bad of ["https://other.test", "login.other.test", "", 7, "other.test/path"])
+    assert.equal((await f.message({ type: "protectSite", siteKey: bad })).ok, false, String(bad));
+  assert.equal((await f.message({ type: "protectSite", siteKey: "third.test" }, { url: origin })).ok, false);
+  assert.equal((await status(f)).boundSites.length, 2);
+  // Data for a site kept separate by hand is neither published nor applied.
+  f.cookies.push({ ...cookie, domain: ".other.test" }, { ...cookie, domain: "unrelated.test" });
+  await f.message({ type: "sync" });
+  assert.deepEqual(pushes(socket).map((msg) => msg.siteKey), ["unrelated.test"]);
+  await socket.receive({ ...update, siteKey: "other.test", cookies: [{ ...cookie, domain: ".other.test", value: "remote" }] });
+  assert.ok(!f.calls.some(([name]) => ["cookies.set", "cookies.remove"].includes(name)));
+
+  // An older sq rejects the report. Local protection still holds, so nothing is wrong.
+  await socket.receive({ tag: "Error", code: "unknown_message", message: "Unknown message tag 'ProtectedSites'" });
+  assert.equal((await status(f)).error, "");
+
+  // Each new connection hears the full list, including that the last site was allowed.
+  await f.message({ type: "allowBoundSite", siteKey });
+  socket = await connect(f);
+  assert.deepEqual(protectedSites(socket), [{ tag: "ProtectedSites", vaultId: "personal", sites: ["other.test"] }]);
+  await f.message({ type: "allowBoundSite", siteKey: "other.test" });
+  socket = await connect(f);
+  assert.deepEqual(protectedSites(socket), [{ tag: "ProtectedSites", vaultId: "personal", sites: [] }]);
+  await f.message({ type: "pause", paused: true });
+  await f.message({ type: "pause", paused: false });
+  socket = await connect(f);
+  assert.deepEqual(protectedSites(socket), [], "an empty list is reported once");
+});
+
+test("protection loaded at startup is reported once the connection is accepted", async () => {
+  const { f } = await fixture();
+  await connect(f);
+  const saved = boundWrite(f);
+  await f.message({ type: "protectSite", siteKey: "other.test" });
+  await saved;
+  assert.doesNotMatch(JSON.stringify(f.stored), /other\.test/);
+  const next = await worker(structuredClone(f.stored));
+  const socket = await connect(next);
+  assert.deepEqual(socket.sent.filter((msg) => msg.tag === "ProtectedSites"),
+    [{ tag: "ProtectedSites", vaultId: "personal", sites: ["other.test"] }]);
 });

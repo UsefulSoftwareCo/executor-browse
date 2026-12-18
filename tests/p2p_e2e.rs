@@ -33,11 +33,19 @@ const VAULT: &str = "personal";
 /// `SQE1` magic + key id + nonce + GCM tag around every sealed 4 KiB page.
 const SEAL_OVERHEAD: usize = 4 + 8 + 12 + 16;
 
-struct Daemon(Child);
+struct Daemon(Child, bool);
 
 impl Daemon {
     fn stop(&mut self) -> std::io::Result<()> {
         if self.0.try_wait()?.is_none() {
+            // Give browser tests a chance to close their Chromium child on shutdown.
+            #[cfg(unix)]
+            if self.1 {
+                use rustix::process::{Pid, Signal, kill_process};
+                kill_process(Pid::from_child(&self.0), Signal::TERM)?;
+                self.0.wait()?;
+                return Ok(());
+            }
             self.0.kill()?;
             self.0.wait()?;
         }
@@ -73,9 +81,20 @@ async fn response_json(request: RequestBuilder) -> Result<Value> {
 
 impl Node {
     async fn start(name: &'static str) -> Result<Self> {
+        Self::start_with_browser(name, false).await
+    }
+
+    async fn start_with_browser(name: &'static str, browser: bool) -> Result<Self> {
         let dir = tempfile::tempdir()?;
+        let mut command = Command::new(env!("CARGO_BIN_EXE_sq"));
+        if browser {
+            command.env("SQUISHY_CHROME_NO_SANDBOX", "1").env(
+                "SQUISHY_CHROME_EXTRA_ARGS",
+                "--no-proxy-server --host-resolver-rules=MAP strict.example 127.0.0.1",
+            );
+        }
         let mut daemon = Daemon(
-            Command::new(env!("CARGO_BIN_EXE_sq"))
+            command
                 .args(["serve", "--port", "0", "--data-dir"])
                 .arg(dir.path())
                 .args(["--no-browser", "--name", name])
@@ -84,6 +103,7 @@ impl Node {
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .spawn()?,
+            browser,
         );
         let stdout = ChildStdout::from_std(daemon.0.stdout.take().context("missing sq stdout")?)?;
         let mut lines = BufReader::new(stdout).lines();
@@ -983,6 +1003,378 @@ async fn ws_until(ws: &mut Ws, tag: &str) -> Result<(Value, Vec<Value>)> {
             skipped.push(msg);
         }
     }
+}
+
+async fn login_site() -> Result<u16> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let app = axum::Router::new()
+        .route(
+            "/denied",
+            axum::routing::get(|| async { StatusCode::UNAUTHORIZED }),
+        )
+        .fallback(|| async { axum::response::Html("<title>Sign in</title><input autofocus>") });
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    Ok(port)
+}
+
+fn no_viewer_secret(value: &Value) {
+    let text = value.to_string();
+    assert!(
+        !text.contains("sq_takeover_") && !text.contains("liveUrl") && !text.contains("\"token\"")
+    );
+}
+
+async fn viewer_event(ws: &mut Ws, kind: &str) -> Result<Value> {
+    timeout(WAIT, async {
+        while let Some(msg) = ws.next().await {
+            if let tokio_tungstenite::tungstenite::Message::Text(text) = msg? {
+                let value: Value = serde_json::from_str(&text)?;
+                ensure!(
+                    value["type"] != "error",
+                    "viewer error: {}",
+                    value["message"]
+                );
+                if value["type"] == kind {
+                    return Ok(value);
+                }
+            }
+        }
+        anyhow::bail!("Viewer closed before {kind}")
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn agent_login_over_iroh_authenticates_viewer_and_hands_back() -> Result<()> {
+    use tokio_tungstenite::tungstenite::Message;
+    let port = login_site().await?;
+    let server = Node::start_with_browser("server", true).await?;
+    let laptop = Node::start("laptop").await?;
+    server.pair(&laptop).await?;
+    let mut listener = laptop.ws("laptop-client", VAULT).await?;
+    let mut local = server.ws("server-client", VAULT).await?;
+    let agent = |node: &Node| {
+        let request = node
+            .client
+            .post(node.url("/v1/agent-access/tokens"))
+            .json(&json!({"name":"browser agent","vaultIds":[VAULT]}));
+        response_json(request)
+    };
+    let server_agent = agent(&server).await?;
+    let laptop_agent = agent(&laptop).await?;
+    let url = format!("http://127.0.0.1:{port}/login");
+    let http = Client::builder().no_proxy().timeout(WAIT).build()?;
+    let login = response_json(
+        http.post(server.url("/v1/tools/browser_request_login"))
+            .bearer_auth(server_agent["token"].as_str().unwrap())
+            .json(&json!({"url":url,"reason":"Continue","identity":VAULT})),
+    )
+    .await?;
+    no_viewer_secret(&login);
+    assert_eq!(login["status"], "waiting_for_user");
+    assert_eq!(login["notifiedPeers"], json!([laptop.id]));
+    let id = login["takeoverId"].as_str().context("takeover id")?;
+    let (requested, _) = ws_until(&mut listener, "TakeoverRequested").await?;
+    let (here, _) = ws_until(&mut local, "TakeoverRequested").await?;
+    for (event, remote) in [(&requested, true), (&here, false)] {
+        no_viewer_secret(event);
+        assert_eq!(event["takeoverId"], id);
+        assert_eq!(event["remote"], remote);
+        assert_eq!(event["nodeId"], server.id);
+        assert_eq!(event["reason"], "Continue");
+        assert_eq!(event["url"], url);
+    }
+    let pending = "/v1/takeover/pending";
+    let open = "/v1/takeover/open";
+    let body = json!({"takeoverId":id});
+    let list = laptop.get(pending).await?;
+    no_viewer_secret(&list);
+    assert_eq!(list["takeovers"][0]["takeoverId"], id);
+    assert_eq!(server.get(pending).await?["takeovers"][0]["remote"], false);
+    assert_eq!(
+        laptop.get("/v1/takeover/pending?vaultId=other").await?["takeovers"],
+        json!([])
+    );
+    for req in [
+        http.get(laptop.url(pending)),
+        http.post(laptop.url(open)).json(&body),
+    ] {
+        assert_eq!(
+            req.bearer_auth(laptop_agent["token"].as_str().unwrap())
+                .send()
+                .await?
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    let opened = laptop.post(open, body.clone()).await?;
+    let path = format!("/v1/remote-takeover/{id}");
+    let base = laptop.url(&path);
+    let token = opened["liveUrl"]
+        .as_str()
+        .and_then(|u| u.strip_prefix(&format!("{base}#")))
+        .context("private viewer link")?;
+    assert!(token.starts_with("sq_takeover_"));
+    let page = http.get(&base).send().await?.error_for_status()?;
+    assert_eq!(page.headers()["referrer-policy"], "no-referrer");
+    assert_eq!(page.headers()["x-frame-options"], "DENY");
+    assert!(
+        page.headers()["content-security-policy"]
+            .to_str()?
+            .contains("script-src 'nonce-")
+    );
+    let html = page.text().await?;
+    assert!(html.contains(&path) && html.contains("(server)") && !html.contains(token));
+    let socket = format!("{}/ws", base.replace("http://", "ws://"));
+    let (mut bad, _) = connect_async(&socket).await?;
+    ws_send(&mut bad, json!({"type":"auth","token":"wrong"})).await?;
+    let closed = timeout(WAIT, bad.next())
+        .await?
+        .context("expected 4401")??;
+    assert!(matches!(closed, Message::Close(Some(frame)) if u16::from(frame.code) == 4401));
+    let (mut viewer, _) = connect_async(&socket).await?;
+    ws_send(&mut viewer, json!({"type":"auth","token":token})).await?;
+    let frame = viewer_event(&mut viewer, "frame").await?;
+    assert!(frame["data"].as_str().is_some_and(|s| !s.is_empty()));
+    let next = format!("http://127.0.0.1:{port}/success");
+    ws_send(&mut viewer, json!({"type":"navigate","url":next})).await?;
+    assert_eq!(viewer_event(&mut viewer, "url").await?["url"], next);
+    let finish = |token: &str| {
+        http.post(format!("{base}/finish"))
+            .header("X-Takeover-Token", token)
+    };
+    assert_eq!(
+        finish("wrong").send().await?.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let tabs = || {
+        http.post(server.url("/v1/tools/browser_list_tabs"))
+            .bearer_auth(server_agent["token"].as_str().unwrap())
+            .json(&json!({"target":"headless"}))
+    };
+    assert_eq!(tabs().send().await?.status(), StatusCode::LOCKED);
+    let finished = response_json(finish(token)).await?;
+    assert_eq!(finished["takeoverId"], id);
+    assert!(response_json(tabs()).await?["tabs"].is_array());
+    for ws in [&mut listener, &mut local] {
+        let (ended, _) = ws_until(ws, "TakeoverEnded").await?;
+        assert_eq!(ended["takeoverId"], id);
+        assert_eq!(ended["reason"], "finished");
+    }
+    assert_eq!(laptop.get(pending).await?["takeovers"], json!([]));
+    assert_eq!(server.get(pending).await?["takeovers"], json!([]));
+    assert_eq!(
+        server.get("/v1/dbsc/sites").await?["sites"][0]["siteKey"],
+        "127.0.0.1"
+    );
+    assert_eq!(
+        http.get(&base).send().await?.status(),
+        StatusCode::NOT_FOUND
+    );
+    let (mut ended, _) = connect_async(&socket).await?;
+    let closed = timeout(WAIT, ended.next())
+        .await?
+        .context("expected 4404")??;
+    assert!(matches!(closed, Message::Close(Some(frame)) if u16::from(frame.code) == 4404));
+    drop(local);
+    drop(viewer);
+    Ok(())
+}
+
+#[tokio::test]
+async fn targeted_login_prints_a_local_view_and_waits_for_handback() -> Result<()> {
+    let port = login_site().await?;
+    let server = Node::start_with_browser("server", true).await?;
+    let laptop = Node::start("laptop").await?;
+    server.pair(&laptop).await?;
+    let url = format!("http://127.0.0.1:{port}/login");
+    let mut cli = tokio::process::Command::new(env!("CARGO_BIN_EXE_sq"))
+        .args(["--data-dir"])
+        .arg(laptop.dir.path())
+        .args([
+            "--port",
+            laptop.base.rsplit(':').next().unwrap(),
+            "login",
+            "--target",
+            "server",
+            &url,
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    let mut lines = BufReader::new(cli.stdout.take().unwrap()).lines();
+    let live = timeout(WAIT, lines.next_line())
+        .await??
+        .context("expected live sign-in link")?;
+    let (page, token) = live.split_once('#').context("expected token in fragment")?;
+    assert!(page.starts_with(&laptop.url("/v1/remote-takeover/")));
+    assert!(cli.try_wait()?.is_none());
+    let request = server.get("/v1/takeover/pending").await?;
+    let id = request["takeovers"][0]["takeoverId"]
+        .as_str()
+        .context("missing request")?;
+    assert!(page.ends_with(id));
+    let done = response_json(
+        laptop
+            .client
+            .post(format!("{page}/finish"))
+            .header("X-Takeover-Token", token),
+    )
+    .await?;
+    assert_eq!(done["takeoverId"], id);
+    let output = timeout(WAIT, cli.wait_with_output()).await??;
+    assert!(output.status.success());
+    assert!(String::from_utf8(output.stderr)?.contains("ended."));
+    Ok(())
+}
+
+#[tokio::test]
+async fn protected_sites_route_to_an_awake_peer_and_hint_when_offline() -> Result<()> {
+    let port = login_site().await?;
+    let server = Node::start_with_browser("server", true).await?;
+    let laptop = Node::start_with_browser("laptop", true).await?;
+    let sites = "/v1/dbsc/sites";
+    let fetch = "/v1/tools/browser_fetch";
+    let strict = format!("http://strict.example:{port}/login");
+    let denied = format!("http://127.0.0.1:{port}/denied");
+    laptop.post(sites, json!({"site":"strict.example"})).await?;
+    server.pair(&laptop).await?;
+    // Advertise the second site after Hello and use it to observe propagation of both.
+    laptop.post(sites, json!({"site":"127.0.0.1"})).await?;
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let result = server
+            .post(fetch, json!({"url":denied}))
+            .await
+            .context("peer loopback fetch")?;
+        if result["routedPeer"]["nodeId"] == laptop.id {
+            assert_eq!(result["status"], 401);
+            assert!(result.get("loginHint").is_none());
+            break;
+        }
+        ensure!(Instant::now() < deadline, "protected site was never routed");
+        sleep(Duration::from_millis(30)).await;
+    }
+    let peer = json!({"name":"laptop","nodeId":laptop.id});
+    let tab = server
+        .post("/v1/tools/browser_open_tab", json!({"url":strict}))
+        .await?;
+    assert_eq!(tab["routedPeer"], peer);
+    let routed = server
+        .post(fetch, json!({"url":strict,"target":"auto","via":"auto"}))
+        .await
+        .context("peer strict.example fetch")?;
+    assert_eq!(routed["routedPeer"], peer);
+    assert_eq!(routed["status"], 200);
+    assert_eq!(routed["via"], "browser");
+    for args in [
+        json!({"url":denied,"via":"daemon"}),
+        json!({"url":denied,"via":"browser"}),
+        json!({"url":denied,"target":"headless"}),
+    ] {
+        let local = server.post(fetch, args).await?;
+        assert_eq!(local["status"], 401);
+        assert!(local.get("routedPeer").is_none());
+    }
+    let client = server.ws("attached", VAULT).await?;
+    let local = server.post(fetch, json!({"url":denied})).await?;
+    assert_eq!(local["target"], "native");
+    assert!(local.get("routedPeer").is_none());
+    drop(client);
+    server
+        .wait_json("/v1/status", |s| {
+            s["clients"].as_array().is_some_and(Vec::is_empty)
+        })
+        .await?;
+    server.post(sites, json!({"site":"strict.example"})).await?;
+    let tab = server
+        .post("/v1/tools/browser_open_tab", json!({"url":strict}))
+        .await?;
+    assert!(tab.get("routedPeer").is_none());
+    let local = server.post(fetch, json!({"url":strict})).await?;
+    assert_eq!(local["status"], 200);
+    assert_eq!(local["via"], "browser");
+    assert!(local.get("routedPeer").is_none());
+    laptop.post("/v1/hosting/stop", json!({})).await?;
+    server
+        .wait_json(PEERS, |s| s["peers"][0]["connected"] == false)
+        .await?;
+    let offline = server.post(fetch, json!({"url":denied})).await?;
+    assert_eq!(offline["status"], 401);
+    assert_eq!(offline["via"], "daemon");
+    assert_eq!(offline["loginHint"]["offlinePeers"], json!([peer]));
+    assert_eq!(offline["loginHint"]["action"], "browser_request_login");
+    assert_eq!(offline["loginHint"]["siteKey"], "127.0.0.1");
+    let explicit = server
+        .post(fetch, json!({"url":denied,"via":"daemon"}))
+        .await?;
+    assert!(explicit.get("loginHint").is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn client_protected_sites_only_route_while_bound_and_attached() -> Result<()> {
+    let port = login_site().await?;
+    let (server, laptop) = Node::paired("laptop").await?;
+    let mut client = laptop.ws("attached", VAULT).await?;
+    let url = format!("http://127.0.0.1:{port}/denied");
+    let fetch = "/v1/tools/browser_fetch";
+    let open = "/v1/tools/browser_open_tab";
+    ws_send(
+        &mut client,
+        json!({"tag":"ProtectedSites","vaultId":"other","sites":["127.0.0.1"]}),
+    )
+    .await?;
+    assert_eq!(ws_until(&mut client, "Error").await?.0["code"], "forbidden");
+    ws_send(
+        &mut client,
+        json!({"tag":"ProtectedSites","vaultId":VAULT,"sites":["127.0.0.1"]}),
+    )
+    .await?;
+    ws_send(&mut client, json!({"tag":"Ping"})).await?;
+    ws_until(&mut client, "Pong").await?;
+    // A command on the same ordered peer stream follows the advertisement.
+    laptop
+        .post(fetch, json!({"target":server.id,"url":url,"via":"daemon"}))
+        .await?;
+    // Tab commands route to the awake peer's attached extension client.
+    let call = server.post(open, json!({"url":url}));
+    let respond = async {
+        let (request, _) = ws_until(&mut client, "CommandRequest").await?;
+        assert_eq!(request["method"], "browser_open_tab");
+        assert_eq!(request["params"]["url"], url);
+        ws_send(
+            &mut client,
+            json!({"tag":"CommandResponse","requestId":request["requestId"],"ok":true,
+            "result":{"tabId":42,"url":url}}),
+        )
+        .await
+    };
+    let (result, ()) = tokio::try_join!(call, respond)?;
+    assert_eq!(result["routedPeer"]["nodeId"], laptop.id);
+    assert_eq!(result["tabId"], 42);
+    // Extension-only protected sites do NOT 502 browser_fetch; they return 401 with loginHint.
+    let hinted = server.post(fetch, json!({"url":url})).await?;
+    assert_eq!(hinted["status"], 401);
+    assert!(hinted.get("routedPeer").is_none());
+    assert_eq!(hinted["loginHint"]["action"], "browser_request_login");
+    assert_eq!(hinted["loginHint"]["siteKey"], "127.0.0.1");
+    drop(client);
+    laptop
+        .wait_json("/v1/status", |s| {
+            s["clients"].as_array().is_some_and(Vec::is_empty)
+        })
+        .await?;
+    laptop
+        .post(fetch, json!({"target":server.id,"url":url,"via":"daemon"}))
+        .await?;
+    let local = server.post(fetch, json!({"url":url})).await?;
+    assert_eq!(local["status"], 401);
+    assert!(local.get("routedPeer").is_none());
+    assert!(local.get("loginHint").is_none());
+    Ok(())
 }
 
 #[tokio::test]

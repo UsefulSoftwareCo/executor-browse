@@ -23,6 +23,9 @@ let state = {};
 let site;
 let selectedId;
 let working = false;
+// The sign-in request being opened, and errors for requests that failed to open.
+let openingTakeover = null;
+const takeoverErrors = new Map();
 let dismissed = false;
 let sequence = 0;
 let polling;
@@ -412,9 +415,12 @@ function renderConflicts(items) {
       for (const button of row.querySelectorAll("button")) {
         button.setAttribute("aria-describedby", label.id);
         button.onclick = () =>
-          action({ type: "conflict", action: button.dataset.action, conflictId }, () => {
-            state.conflicts = state.conflicts.filter((c) => c.conflictId !== conflictId);
-          });
+          button.dataset.action === "separate"
+            ? action({ type: "protectSite", siteKey }, () =>
+                feedback("Logins for " + siteKey + " now stay on this device."))
+            : action({ type: "conflict", action: button.dataset.action, conflictId }, () => {
+                state.conflicts = state.conflicts.filter((c) => c.conflictId !== conflictId);
+              });
       }
       container.append(row);
     }
@@ -424,6 +430,7 @@ function renderConflicts(items) {
     row.querySelector(".desc").textContent =
       conflictSource(loserNodeId) + (loserEpoch ? " · Version " + loserEpoch : "");
     for (const button of row.querySelectorAll("button")) button.disabled = working || state.paused;
+    row.querySelector(".separate").hidden = !!state.boundSites?.some((entry) => entry.siteKey === siteKey);
   }
   rows.forEach((row) => row.remove());
   if (!items.length) root();
@@ -458,6 +465,71 @@ function renderWarnings(warnings, activeOrigin) {
   rows.forEach((row) => row.remove());
 }
 
+function takeoverCard({ takeoverId, siteKey, reason, deviceName }, compact) {
+  const id = String(takeoverId);
+  const card = $("takeoverTemplate").content.firstElementChild.cloneNode(true);
+  card.dataset.id = id;
+  card.classList.toggle("compact", compact);
+  // Every field comes from another device. Only ever set it as text.
+  const title = card.querySelector(".takeoverTitle");
+  title.id = "takeover-" + id;
+  title.textContent = title.title = deviceName ? "Sign in needed on " + deviceName : "Sign in needed";
+  const site = card.querySelector(".takeoverSite");
+  site.textContent = site.title = siteKey || "";
+  site.hidden = !siteKey;
+  const note = card.querySelector(".takeoverReason");
+  note.textContent = note.title = reason || "";
+  note.hidden = !reason;
+  const open = card.querySelector("[data-action=open-takeover]");
+  open.setAttribute("aria-describedby", title.id);
+  open.onclick = () => openTakeover(id);
+  return card;
+}
+
+function renderTakeovers(items) {
+  const container = $("takeovers");
+  const list = JSON.stringify(items.map((item) => [item.takeoverId, item.siteKey, item.reason, item.deviceName]));
+  if (container.dataset.list !== list) {
+    container.dataset.list = list;
+    container.replaceChildren(...items.map((item, index) => takeoverCard(item, index > 0)));
+  }
+  for (const card of container.children) {
+    const id = card.dataset.id;
+    const open = card.querySelector("[data-action=open-takeover]");
+    open.disabled = working || !!openingTakeover || !!state.paused;
+    open.firstChild.textContent = openingTakeover === id ? "Opening… " : "Open live sign-in ";
+    const problem = card.querySelector(".takeoverError");
+    problem.textContent = takeoverErrors.get(id) || "";
+    problem.hidden = !takeoverErrors.has(id);
+  }
+  // A request that ended while opening has no card left to explain why.
+  const live = new Set(items.map((item) => String(item.takeoverId)));
+  for (const [id, message] of takeoverErrors) {
+    if (live.has(id) || openingTakeover === id) continue;
+    takeoverErrors.delete(id);
+    feedback(message, true);
+  }
+  container.hidden = !items.length;
+}
+
+async function openTakeover(id) {
+  if (working || openingTakeover) return;
+  openingTakeover = id;
+  takeoverErrors.delete(id);
+  feedback();
+  render();
+  try {
+    const response = await send({ type: "openTakeover", takeoverId: id });
+    if (!response || response.ok !== true) throw new Error(response?.error || "Executor Browse didn’t respond.");
+  } catch (error) {
+    takeoverErrors.set(id, error.message);
+  } finally {
+    openingTakeover = null;
+    render();
+    refresh();
+  }
+}
+
 function render() {
   if (!view || (!state.consented && view !== "setup")) return show(state.consented ? "home" : "setup", false);
   if (view === "setup") {
@@ -472,6 +544,8 @@ function render() {
     return;
   }
   $("identity").textContent = state.vaults?.find((v) => v.vaultId === state.vaultId)?.name || state.vaultId;
+  const takeovers = state.pendingTakeovers || [];
+  renderTakeovers(takeovers);
   $("reviewConflicts").hidden = !state.conflicts?.length;
   $("conflictCount").textContent = state.conflicts?.length || "";
   if (view === "conflicts") return renderConflicts(state.conflicts || []);
@@ -505,7 +579,8 @@ function render() {
     $("later").hidden = !!failure;
     $("skip").hidden = !failure;
   }
-  if (view === "home" && pending && !dismissed) return root("reload");
+  // Another device waiting on a sign-in outranks a reload prompt.
+  if (view === "home" && pending && !dismissed && !takeovers.length) return root("reload");
   if (view === "reload" && !pending) return root();
 
   const [label, when, mood, target] = headline(online, all.length, pending);

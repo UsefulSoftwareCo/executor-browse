@@ -66,14 +66,15 @@ function guard(session) {
   if (!session || session !== current || !enabled()) throw new PublicError("Sync stopped.");
 }
 
-// A sign-in takeover's live view carries a one-time token that controls the
-// tab. Never treat it as a page to sync, open, list or inspect.
+// A sign-in takeover's live view, local or relayed from another device,
+// carries a one-time token that controls the tab. Never treat it as a page to
+// sync, open, list or inspect.
 const TAKEOVER_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
 function takeoverView(url) {
   try {
     const { protocol, hostname, pathname } = new URL(url);
     return protocol === "http:" && TAKEOVER_HOSTS.has(hostname.replace(/\.$/, "")) &&
-      /^\/v1\/takeover\//i.test(pathname);
+      /^\/v1\/(?:remote-)?takeover(?:\/|$)/i.test(pathname);
   } catch {
     return false;
   }
@@ -122,13 +123,115 @@ function onSessionHeaders(details) {
 
 // Close the gate before yielding, even if Chrome already sent the cookie event.
 // This also applies while paused, so resuming never syncs a bound session.
-function protectBoundSite(siteKey) {
+// The user can also keep a site's logins on this device by hand.
+function protectBoundSite(siteKey, source = "dbsc") {
   if (policy.bound.includes(siteKey)) return;
-  boundSites = [...boundSites, { siteKey, source: "dbsc", localBinding, seenAt: Date.now() }];
+  boundSites = [...boundSites, { siteKey, source, localBinding, seenAt: Date.now() }];
   policy = sitePolicy(policy.hosts, boundSites);
   if (current) retireSite(current, siteKey);
+  sendProtectedSites(current);
   paint();
   saveBoundSites().catch(reportBoundSites);
+}
+
+// sq keeps protected sites out of every device's sync, so it needs the
+// current list. Each report replaces the last one. A connection hears nothing
+// until there is a site to protect, or an earlier report to clear.
+let protectedReported = false;
+function sendProtectedSites(s) {
+  if (!s || s !== current || !s.accepted || s.socket?.readyState !== WebSocket.OPEN || !config.consented) return;
+  const sites = boundSites.map((entry) => entry.siteKey);
+  if (!sites.length && !protectedReported) return;
+  s.socket.send(JSON.stringify({ tag: "ProtectedSites", vaultId: config.vaultId, sites }));
+  protectedReported = sites.length > 0;
+}
+
+async function protectSite(siteKey) {
+  let valid = false;
+  try {
+    valid = typeof siteKey === "string" && new URL("https://" + siteKey).hostname === siteKey &&
+      siteKeyForHost(siteKey) === siteKey;
+  } catch {}
+  if (!config.consented || !valid) throw new PublicError("Unknown site.");
+  protectBoundSite(siteKey, "manual");
+  sendProtectedSites(current);
+  await paint();
+  return status();
+}
+
+// Sign-in requests from other devices live only in this worker's memory.
+// Neither the request nor its live view token is ever persisted or shown.
+function takeoverRequest(msg) {
+  const text = (value) => (typeof value === "string" ? value : "");
+  return {
+    takeoverId: text(msg.takeoverId),
+    vaultId: text(msg.vaultId),
+    siteKey: text(msg.siteKey),
+    url: text(msg.url),
+    reason: text(msg.reason),
+    deviceName: text(msg.deviceName),
+    nodeId: text(msg.nodeId),
+    remote: msg.remote === true,
+    expiresAt: Number.isFinite(msg.expiresAt) ? msg.expiresAt : undefined,
+  };
+}
+
+function ownTakeover(msg) {
+  return typeof msg?.takeoverId === "string" && msg.takeoverId &&
+    (!msg.vaultId || msg.vaultId === config.vaultId);
+}
+
+function pendingTakeovers() {
+  if (!config.consented || !current) return [];
+  const now = Date.now();
+  return [...current.takeoverRequests.values()]
+    .filter((item) => !(item.expiresAt && item.expiresAt <= now))
+    .sort((a, b) => (a.expiresAt ?? Infinity) - (b.expiresAt ?? Infinity))
+    .map((item) => ({ ...item }));
+}
+
+// A reconnect can miss pushes, so ask sq for the requests still open. Older
+// companions have no such endpoint and simply have none to report.
+async function loadTakeovers(s) {
+  const socket = s.socket;
+  s.takeoverLive = new Set();
+  s.takeoverEnded = new Set();
+  let list;
+  try {
+    list = await api("/takeover/pending?vaultId=" + encodeURIComponent(config.vaultId));
+  } catch {
+    return;
+  }
+  if (s !== current || socket !== s.socket) return;
+  const next = new Map();
+  for (const item of Array.isArray(list?.takeovers) ? list.takeovers : []) {
+    if (ownTakeover(item) && !s.takeoverEnded.has(item.takeoverId))
+      next.set(item.takeoverId, takeoverRequest(item));
+  }
+  for (const id of s.takeoverLive) {
+    const live = s.takeoverRequests.get(id);
+    if (live) next.set(id, live);
+  }
+  s.takeoverRequests = next;
+  paint();
+}
+
+async function openTakeover(s, takeoverId) {
+  if (typeof takeoverId !== "string" || !takeoverId) throw new PublicError("Unknown sign-in request.");
+  let resp;
+  try {
+    resp = await api("/takeover/open", config, { takeoverId });
+  } catch (e) {
+    if (!/\((?:404|410)\)/.test(e?.message)) throw e;
+    if (s === current) s.takeoverRequests.delete(takeoverId);
+    paint();
+    throw new PublicError("This sign-in request has ended or expired.");
+  }
+  guard(s);
+  if (typeof resp?.liveUrl !== "string" || !takeoverView(resp.liveUrl))
+    throw new PublicError("sq returned an invalid sign-in link.");
+  await chrome.tabs.create({ url: resp.liveUrl, active: true });
+  return { ok: true, takeoverId };
 }
 
 function reportBoundSites(e) {
@@ -154,6 +257,7 @@ async function allowBoundSite(siteKey) {
     throw e;
   } finally {
     await start();
+    sendProtectedSites(current);
     await paint();
   }
   return status();
@@ -176,6 +280,7 @@ function status() {
     busy: !!current?.busy,
     excludedSites: policy.hosts,
     boundSites: consented ? boundSites : [],
+    pendingTakeovers: pendingTakeovers(),
     conflicts: [...conflicts.values()],
     recoveryOrigin,
     captureWarnings: [...(current?.captureWarnings || [])]
@@ -349,6 +454,7 @@ function stop() {
   }
   s.restores.clear();
   s.pending.clear();
+  s.takeoverRequests.clear();
 }
 
 async function pause(paused) {
@@ -395,6 +501,9 @@ async function start(prepared, restoredAccess = false) {
     connectionError: "",
     failedSites: new Set(),
     echo: new Map(),
+    takeoverRequests: new Map(),
+    takeoverLive: new Set(),
+    takeoverEnded: new Set(),
     queue: Promise.resolve(),
     saving: null,
   });
@@ -522,6 +631,9 @@ function connect(s) {
         if (msg.vaultId != null && msg.vaultId !== config.vaultId) return;
         if (msg.contextId != null && msg.contextId !== CONTEXT) return;
         if (["unknown_vault", "vault_deleted", "vault_replaced"].includes(msg.code)) return await lostLink(s);
+        // An older sq cannot keep protected sites out of other devices' sync.
+        // Local protection still applies, so there is nothing for the user to fix.
+        if (msg.code === "unknown_message" && /'ProtectedSites'/.test(msg.message)) return;
         if (msg.requestId) {
           rejectBundle(s, msg.requestId);
           throw new PublicError("Executor Browse could not save local changes. Sync again to retry.");
@@ -550,10 +662,26 @@ function connect(s) {
           if (socket !== s.socket) return;
         }
         summary ??= { p2p: { nodeId: msg.nodeId, name: msg.deviceName, peers: [] } };
+        sendProtectedSites(s);
         schedule(s, "initial", 300, () => sync(s));
         schedule(s, "keepalive", 20000, () => keepAlive(s));
+        loadTakeovers(s);
         await refreshDevices(s);
         return;
+      }
+      if (s.accepted && msg.tag === "TakeoverRequested") {
+        if (!ownTakeover(msg)) return;
+        s.takeoverLive.add(msg.takeoverId);
+        s.takeoverEnded.delete(msg.takeoverId);
+        s.takeoverRequests.set(msg.takeoverId, takeoverRequest(msg));
+        return paint();
+      }
+      if (s.accepted && msg.tag === "TakeoverEnded") {
+        if (!ownTakeover(msg)) return;
+        s.takeoverLive.delete(msg.takeoverId);
+        s.takeoverEnded.add(msg.takeoverId);
+        s.takeoverRequests.delete(msg.takeoverId);
+        return paint();
       }
       if (s.accepted && msg.tag === "SyncProgress" && summary?.p2p &&
           (msg.vaultId == null || msg.vaultId === config.vaultId) &&
@@ -939,7 +1067,7 @@ function shareable(ids) {
 async function popup(msg) {
   const s = current;
   if (msg.origin && policy.blocksUrl(msg.origin)) throw new PublicError("Site excluded from sync.");
-  if (linking && ["enable", "enableWithPreferences", "excludeSite", "allowBoundSite"].includes(msg.type))
+  if (linking && ["enable", "enableWithPreferences", "excludeSite", "allowBoundSite", "protectSite"].includes(msg.type))
     return { ok: false, code: "setup-busy", error: "Setup is in progress in another window." };
   switch (msg.type) {
     case "status":
@@ -986,6 +1114,8 @@ async function popup(msg) {
       return pause(msg.paused);
     case "allowBoundSite":
       return allowBoundSite(msg.siteKey);
+    case "protectSite":
+      return protectSite(msg.siteKey);
     case "excludeSite":
       return excludeSite(msg.host, msg.excluded);
     case "retryCapture":
@@ -1015,6 +1145,8 @@ async function popup(msg) {
       return dismissPending(s, msg.origin);
     case "deferPending":
       return deferPending(s, msg.origin);
+    case "openTakeover":
+      return openTakeover(s, msg.takeoverId);
     case "p2pPair": {
       const response = await post("/hosting/pair", { vaultIds: shareable(msg.vaultIds) });
       return { ok: true, ticket: response.code, vaultIds: response.vaultIds };
@@ -1092,7 +1224,7 @@ const ready = (async () => {
       relinkRequired: stored.relinkRequired === true,
       deviceId: deviceId || crypto.randomUUID(),
     };
-    openBoundSites();
+    openBoundSites().then(() => sendProtectedSites(current), () => {});
     for (const siteKey of earlySignals) protectBoundSite(siteKey);
     earlySignals.clear();
     if (!deviceId) await chrome.storage.local.set({ deviceId: config.deviceId });

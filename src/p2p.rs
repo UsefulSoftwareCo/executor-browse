@@ -429,6 +429,43 @@ enum WireMsg {
         site_key: String,
         entries: Vec<BundleLineage>,
     },
+    TakeoverRequested {
+        takeover_id: String,
+        vault_id: String,
+        site_key: String,
+        url: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+        device_name: String,
+        token: String,
+        expires_at: u64,
+    },
+    TakeoverEnded {
+        takeover_id: String,
+        vault_id: String,
+        site_key: String,
+        reason: String,
+    },
+    TakeoverFinish {
+        request_id: String,
+        takeover_id: String,
+        token: String,
+    },
+    TakeoverFinishResult {
+        request_id: String,
+        ok: bool,
+        status: u16,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        result: Option<Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    ProtectedSitesSync {
+        vault_id: String,
+        sites: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        fetch_sites: Vec<String>,
+    },
     /// A message from a newer peer. Ignored instead of ending the session.
     #[serde(other)]
     Unknown,
@@ -448,8 +485,79 @@ pub struct PeerFlush {
     pub head: Option<(u64, String)>,
 }
 
+/// Only the explicit peer wire message and the control-only open endpoint carry the token.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TakeoverNotice {
+    pub takeover_id: String,
+    pub vault_id: String,
+    pub site_key: String,
+    pub url: String,
+    pub reason: Option<String>,
+    pub device_name: String,
+    pub node_id: String,
+    pub remote: bool,
+    pub expires_at: u64,
+    #[serde(skip)]
+    pub token: String,
+}
+
+impl TakeoverNotice {
+    pub fn active(&self) -> bool {
+        self.expires_at > crate::sync::now_ms() as u64
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct PeerSiteSet {
+    all: HashSet<String>,
+    fetchable: HashSet<String>,
+}
+
+type PeerSites = HashMap<String, HashMap<String, PeerSiteSet>>;
+pub type FinishReply = (u16, Option<Value>, Option<String>);
+pub type ViewStream = (SendStream, RecvStream);
+pub const VIEW_FRAME_LIMIT: usize = 16 * 1024 * 1024;
+const VIEW_HEADER_LIMIT: usize = 64 * 1024;
+const MAX_REMOTE_TAKEOVER_TTL_MS: u64 = 16 * 60 * 1000;
+const MAX_REMOTE_TAKEOVERS_PER_PEER: usize = 16;
+
+#[derive(Deserialize, Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+enum StreamHeader {
+    TakeoverView { takeover_id: String },
+}
+
+pub(crate) async fn write_view_frame(send: &mut SendStream, text: &str) -> Result<()> {
+    ensure!(text.len() <= VIEW_FRAME_LIMIT, "Viewer frame too large");
+    send.write_all(&(text.len() as u32).to_be_bytes()).await?;
+    send.write_all(text.as_bytes()).await?;
+    Ok(())
+}
+
+pub(crate) async fn read_view_frame(recv: &mut RecvStream, limit: usize) -> Result<String> {
+    let mut len = [0; 4];
+    recv.read_exact(&mut len).await?;
+    let len = u32::from_be_bytes(len) as usize;
+    ensure!(len <= limit, "Viewer frame too large");
+    let mut buf = vec![0; len];
+    recv.read_exact(&mut buf).await?;
+    Ok(String::from_utf8(buf)?)
+}
+
 /// Local services a peer can invoke over an authenticated session.
 pub trait P2pHandler: Send + Sync {
+    /// Returns `(all_protected_sites, headless_fetchable_sites)` for `vault`.
+    fn protected_sites(&self, vault: &str) -> (Vec<String>, Vec<String>);
+    fn takeover_requested(&self, notice: &TakeoverNotice);
+    fn takeover_ended(&self, vault: &str, id: &str, site: &str, reason: &str);
+    fn takeover_vault(&self, id: &str) -> Option<String>;
+    fn finish_takeover(&self, id: String, token: String) -> BoxFuture<'static, FinishReply>;
+    fn view_takeover(&self, id: String, streams: ViewStream) -> BoxFuture<'static, ()>;
     /// Flush the local live writer of `(vault, site)` and report the resulting head.
     fn local_flush(
         &self,
@@ -1186,6 +1294,9 @@ pub struct P2pNode {
     opts: Arc<P2pOptions>,
     caps: Arc<Vec<String>>,
     active: ActivePeerMap,
+    remote_takeovers: Arc<std::sync::Mutex<HashMap<String, TakeoverNotice>>>,
+    // Last advertisement survives disconnects for sign-in hints.
+    peer_sites: Arc<std::sync::Mutex<PeerSites>>,
     enabled: Arc<AtomicBool>,
     // An explicit stop or settings change supersedes a join still on the wire.
     hosting_revision: Arc<Mutex<u64>>,
@@ -1314,6 +1425,8 @@ impl P2pNode {
             opts: Arc::new(opts),
             caps: Arc::new(caps),
             active: Arc::new(Mutex::new(HashMap::new())),
+            remote_takeovers: Arc::default(),
+            peer_sites: Arc::default(),
             enabled: Arc::new(AtomicBool::new(enabled)),
             hosting_revision: Arc::default(),
             handler: Arc::default(),
@@ -1569,6 +1682,7 @@ impl P2pNode {
                     _ = stop.wait_for(|s| *s) => return,
                 }
                 let now = bg.engine.now();
+                bg.expire_remote_takeovers();
                 let cancels = bg.transfers.lock().expect("transfers").on_deadline(now);
                 let timeouts = bg.manifests.lock().expect("manifests").on_deadline(now);
                 let changed = !cancels.is_empty() || !timeouts.fallbacks.is_empty();
@@ -1614,9 +1728,6 @@ impl P2pNode {
 
     pub async fn refresh_grants(&self) {
         let active = self.active.lock().await;
-        if active.is_empty() {
-            return;
-        }
         let grants: HashMap<_, _> = self
             .store
             .list_peers()
@@ -1626,6 +1737,11 @@ impl P2pNode {
             .filter(|p| !p.paused && !p.revoked)
             .map(|p| (p.node_id, p.vault_ids))
             .collect();
+        self.retain_peer_state(|id, vault| {
+            grants
+                .get(id)
+                .is_some_and(|list| list.iter().any(|v| v == vault))
+        });
         for (id, session) in active.iter() {
             if grants.get(id) != Some(&session.local_vaults) {
                 session.shared.close(CloseReason::GrantsChanged);
@@ -2124,6 +2240,7 @@ impl P2pNode {
                     return;
                 }
             }
+            self.retain_peer_state(|id, vault| id != remote_id || granted.contains(vault));
             active.insert(
                 remote_id.clone(),
                 PeerSession {
@@ -2201,6 +2318,27 @@ impl P2pNode {
             &mut tasks,
             Box::pin(self.clone().serve_meta_loop(shared.clone())),
         );
+        spawn(
+            &mut tasks,
+            Box::pin(self.clone().accept_viewers(
+                shared.clone(),
+                connection.clone(),
+                grants.clone(),
+            )),
+        );
+        if let Some(handler) = self.services() {
+            for vault in &shared.vaults {
+                let (sites, fetch_sites) = handler.protected_sites(vault);
+                shared.control(
+                    &WireMsg::ProtectedSitesSync {
+                        vault_id: vault.clone(),
+                        sites,
+                        fetch_sites,
+                    },
+                    self.engine.now(),
+                );
+            }
+        }
         spawn(&mut tasks, Box::pin(self.clone().pump_loop(shared.clone())));
         spawn(&mut tasks, Box::pin(self.clone().ack_loop(shared.clone())));
 
@@ -2485,6 +2623,12 @@ impl P2pNode {
                 } => {
                     let handler = self.handler.lock().expect("peer handler").clone();
                     let allowed = sh.granted.contains(&vault_id);
+                    // Keep sign-in replies behind their TakeoverRequested frame in the same FIFO.
+                    let lane = if tool == "browser_request_login" {
+                        Lane::Control
+                    } else {
+                        Lane::Meta
+                    };
                     let busy = handlers.len() >= SESSION_HANDLERS_MAX;
                     let sh = sh.clone();
                     let engine = self.engine.clone();
@@ -2514,15 +2658,97 @@ impl P2pNode {
                                 error: Some(format!("{err:#}")),
                             },
                         };
-                        // Results can be large (screenshots): they take the Meta lane.
+                        let _ = sh.send(lane, FlowKey::default(), &msg, engine.now()).await;
+                    });
+                }
+                WireMsg::ProtectedSitesSync {
+                    vault_id,
+                    sites,
+                    fetch_sites,
+                } if sh.granted.contains(&vault_id) => {
+                    let all: HashSet<String> = sites.into_iter().collect();
+                    let fetchable: HashSet<String> = fetch_sites
+                        .into_iter()
+                        .filter(|s| all.contains(s))
+                        .collect();
+                    self.peer_sites
+                        .lock()
+                        .expect("peer sites")
+                        .entry(sh.node_id.clone())
+                        .or_default()
+                        .insert(vault_id, PeerSiteSet { all, fetchable });
+                }
+                WireMsg::TakeoverRequested {
+                    takeover_id,
+                    vault_id,
+                    site_key,
+                    url,
+                    reason,
+                    device_name,
+                    token,
+                    expires_at,
+                } if sh.granted.contains(&vault_id) => {
+                    let notice = TakeoverNotice {
+                        takeover_id,
+                        vault_id,
+                        site_key,
+                        url,
+                        reason,
+                        device_name,
+                        node_id: sh.node_id.clone(),
+                        remote: true,
+                        token,
+                        expires_at,
+                    };
+                    self.register_remote_takeover(notice);
+                }
+                WireMsg::TakeoverEnded {
+                    takeover_id,
+                    vault_id,
+                    site_key,
+                    reason,
+                } if sh.granted.contains(&vault_id) => {
+                    self.end_remote_takeover(
+                        &sh.node_id,
+                        &vault_id,
+                        &takeover_id,
+                        &site_key,
+                        &reason,
+                    );
+                }
+                WireMsg::TakeoverFinish {
+                    request_id,
+                    takeover_id,
+                    token,
+                } => {
+                    let handler = self.takeover_handler(&sh, &takeover_id);
+                    let busy = handlers.len() >= SESSION_HANDLERS_MAX;
+                    let sh = sh.clone();
+                    let engine = self.engine.clone();
+                    handlers.spawn(async move {
+                        let (status, result, error) = match handler {
+                            None => (404, None, Some("This sign-in has ended".into())),
+                            Some(_) if busy => (503, None, Some("Device busy".into())),
+                            Some(h) => h.finish_takeover(takeover_id, token).await,
+                        };
+                        let reply = WireMsg::TakeoverFinishResult {
+                            request_id,
+                            ok: (200..300).contains(&status),
+                            status,
+                            result,
+                            error,
+                        };
                         let _ = sh
-                            .send(Lane::Meta, FlowKey::default(), &msg, engine.now())
+                            .send(Lane::Meta, FlowKey::default(), &reply, engine.now())
                             .await;
                     });
                 }
-                reply @ (WireMsg::FlushAck { .. } | WireMsg::CommandResult { .. }) => {
+                reply @ (WireMsg::FlushAck { .. }
+                | WireMsg::CommandResult { .. }
+                | WireMsg::TakeoverFinishResult { .. }) => {
                     let id = match &reply {
                         WireMsg::FlushAck { request_id, .. }
+                        | WireMsg::TakeoverFinishResult { request_id, .. }
                         | WireMsg::CommandResult { request_id, .. } => request_id.clone(),
                         _ => unreachable!(),
                     };
@@ -4535,6 +4761,347 @@ impl P2pNode {
 }
 
 impl P2pNode {
+    fn services(&self) -> Option<Arc<dyn P2pHandler>> {
+        self.handler.lock().expect("peer handler").clone()
+    }
+
+    fn takeover_handler(&self, sh: &SessionShared, id: &str) -> Option<Arc<dyn P2pHandler>> {
+        let handler = self.services()?;
+        let vault = handler.takeover_vault(id)?;
+        (!sh.is_closed() && sh.granted.contains(&vault)).then_some(handler)
+    }
+
+    async fn accept_viewers(
+        self,
+        sh: Arc<SessionShared>,
+        connection: Connection,
+        mut grants: SessionGrants,
+    ) -> CloseReason {
+        let mut viewers = JoinSet::new();
+        loop {
+            let Ok((mut send, mut recv)) = connection.accept_bi().await else {
+                return CloseReason::PeerClosed;
+            };
+            while viewers.try_join_next().is_some() {}
+            if viewers.len() >= SESSION_HANDLERS_MAX {
+                continue;
+            }
+            if !grants.current(&self.store, &sh.node_id).await {
+                return CloseReason::GrantsChanged;
+            }
+            let node = self.clone();
+            let sh = sh.clone();
+            viewers.spawn(async move {
+                let header = timeout(
+                    Duration::from_secs(5),
+                    read_view_frame(&mut recv, VIEW_HEADER_LIMIT),
+                )
+                .await;
+                if let Ok(Ok(header)) = header
+                    && let Ok(StreamHeader::TakeoverView { takeover_id }) =
+                        serde_json::from_str(&header)
+                    && let Some(handler) = node.takeover_handler(&sh, &takeover_id)
+                {
+                    handler.view_takeover(takeover_id, (send, recv)).await;
+                } else {
+                    let _ = write_view_frame(
+                        &mut send,
+                        r#"{"type":"close","code":4404,"reason":"This sign-in has ended"}"#,
+                    )
+                    .await;
+                    let _ = send.finish();
+                }
+            });
+        }
+    }
+
+    pub async fn open_takeover_stream(
+        &self,
+        peer_node_id: &str,
+        takeover_id: &str,
+    ) -> Result<ViewStream> {
+        let notice = self
+            .remote_takeover(takeover_id)
+            .filter(|t| t.node_id == peer_node_id)
+            .context("Unknown remote sign-in")?;
+        let conn = {
+            let active = self.active.lock().await;
+            let session = active
+                .get(peer_node_id)
+                .filter(|s| !s.shared.is_closed() && s.shared_vaults.contains(&notice.vault_id))
+                .context("Sign-in device unavailable")?;
+            session.conn.clone()
+        };
+        let (mut send, recv) = conn.open_bi().await?;
+        let header = StreamHeader::TakeoverView {
+            takeover_id: takeover_id.to_owned(),
+        };
+        write_view_frame(&mut send, &serde_json::to_string(&header)?).await?;
+        Ok((send, recv))
+    }
+
+    pub async fn finish_remote_takeover(
+        &self,
+        peer_node_id: &str,
+        takeover_id: &str,
+        token: &str,
+    ) -> Result<FinishReply> {
+        let Some(notice) = self
+            .remote_takeover(takeover_id)
+            .filter(|t| t.node_id == peer_node_id)
+        else {
+            return Ok((404, None, Some("This sign-in has ended".into())));
+        };
+        let request_id = Uuid::new_v4().to_string();
+        let reply = self
+            .request(
+                peer_node_id,
+                &notice.vault_id,
+                WireMsg::TakeoverFinish {
+                    request_id: request_id.clone(),
+                    takeover_id: takeover_id.to_owned(),
+                    token: token.to_owned(),
+                },
+                request_id,
+                Duration::from_secs(60),
+            )
+            .await?;
+        let WireMsg::TakeoverFinishResult {
+            status,
+            result,
+            error,
+            ..
+        } = reply
+        else {
+            bail!("Unexpected sign-in reply");
+        };
+        if (200..300).contains(&status) || status == 404 {
+            self.end_remote_takeover(
+                peer_node_id,
+                &notice.vault_id,
+                takeover_id,
+                &notice.site_key,
+                "finished",
+            );
+        }
+        Ok((status, result, error))
+    }
+
+    fn register_remote_takeover(&self, mut notice: TakeoverNotice) {
+        let now = crate::sync::now_ms() as u64;
+        notice.expires_at = notice.expires_at.min(now.saturating_add(MAX_REMOTE_TAKEOVER_TTL_MS));
+        if !notice.active()
+            || Uuid::parse_str(&notice.takeover_id).is_err()
+            || !crate::sync::valid_http_url(&notice.url)
+            || crate::sync::site_key(&notice.url).as_deref() != Some(notice.site_key.as_str())
+            || self
+                .services()
+                .is_some_and(|h| h.takeover_vault(&notice.takeover_id).is_some())
+            || !notice.token.starts_with("sq_takeover_")
+            || !notice
+                .token
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+        {
+            return;
+        }
+        let mut pending = self.remote_takeovers.lock().expect("remote takeovers");
+        pending.retain(|_, t| t.active());
+        let from_peer = pending
+            .values()
+            .filter(|t| t.node_id == notice.node_id)
+            .count();
+        if from_peer >= MAX_REMOTE_TAKEOVERS_PER_PEER {
+            return;
+        }
+        if let std::collections::hash_map::Entry::Vacant(entry) =
+            pending.entry(notice.takeover_id.clone())
+        {
+            let notice = entry.insert(notice);
+            if let Some(handler) = self.services() {
+                handler.takeover_requested(notice);
+            }
+        }
+    }
+
+    pub fn remote_takeovers(&self) -> Vec<TakeoverNotice> {
+        self.remote_takeovers
+            .lock()
+            .expect("remote takeovers")
+            .values()
+            .filter(|t| t.active())
+            .cloned()
+            .collect()
+    }
+
+    pub fn remote_takeover(&self, id: &str) -> Option<TakeoverNotice> {
+        self.remote_takeovers
+            .lock()
+            .expect("remote takeovers")
+            .get(id)
+            .filter(|t| t.active())
+            .cloned()
+    }
+
+    /// Disconnects preserve site hints, but withdrawing a share invalidates both the
+    /// advertisement and any outstanding viewer credentials for that identity.
+    fn retain_peer_state(&self, shared: impl Fn(&str, &str) -> bool) {
+        self.peer_sites
+            .lock()
+            .expect("peer sites")
+            .retain(|peer, sites| {
+                sites.retain(|vault, _| shared(peer, vault));
+                !sites.is_empty()
+            });
+        self.remote_takeovers
+            .lock()
+            .expect("remote takeovers")
+            .retain(|_, t| {
+                if shared(&t.node_id, &t.vault_id) {
+                    return true;
+                }
+                if let Some(handler) = self.services() {
+                    handler.takeover_ended(&t.vault_id, &t.takeover_id, &t.site_key, "unshared");
+                }
+                false
+            });
+    }
+
+    fn expire_remote_takeovers(&self) {
+        self.remote_takeovers
+            .lock()
+            .expect("remote takeovers")
+            .retain(|_, t| {
+                if t.active() {
+                    return true;
+                }
+                if let Some(handler) = self.services() {
+                    handler.takeover_ended(&t.vault_id, &t.takeover_id, &t.site_key, "expired");
+                }
+                false
+            });
+    }
+
+    fn end_remote_takeover(&self, node: &str, vault: &str, id: &str, site: &str, reason: &str) {
+        let mut pending = self.remote_takeovers.lock().expect("remote takeovers");
+        if pending
+            .get(id)
+            .is_some_and(|t| t.node_id == node && t.vault_id == vault && t.site_key == site)
+        {
+            pending.remove(id);
+            if let Some(handler) = self.services() {
+                handler.takeover_ended(vault, id, site, reason);
+            }
+        }
+    }
+
+    fn broadcast(&self, vault: &str, msg: WireMsg) -> Vec<String> {
+        let mut peers: Vec<_> = self
+            .engine
+            .links_for(vault)
+            .into_iter()
+            .filter(|s| !s.is_closed() && s.control(&msg, self.engine.now()))
+            .map(|s| s.node_id.clone())
+            .collect();
+        peers.sort();
+        peers
+    }
+
+    pub fn broadcast_takeover_requested(&self, t: &TakeoverNotice) -> Vec<String> {
+        self.broadcast(
+            &t.vault_id,
+            WireMsg::TakeoverRequested {
+                takeover_id: t.takeover_id.clone(),
+                vault_id: t.vault_id.clone(),
+                site_key: t.site_key.clone(),
+                device_name: t.device_name.clone(),
+                url: t.url.clone(),
+                reason: t.reason.clone(),
+                expires_at: t.expires_at,
+                token: t.token.clone(),
+            },
+        )
+    }
+
+    pub fn broadcast_takeover_ended(&self, vault: &str, id: &str, site: &str, reason: &str) {
+        self.broadcast(
+            vault,
+            WireMsg::TakeoverEnded {
+                takeover_id: id.into(),
+                vault_id: vault.into(),
+                site_key: site.into(),
+                reason: reason.into(),
+            },
+        );
+    }
+
+    pub fn sync_protected_sites(
+        &self,
+        vault_id: &str,
+        sites: Vec<String>,
+        fetch_sites: Vec<String>,
+    ) {
+        self.broadcast(
+            vault_id,
+            WireMsg::ProtectedSitesSync {
+                vault_id: vault_id.into(),
+                sites,
+                fetch_sites,
+            },
+        );
+    }
+
+    pub fn refresh_protected_sites(&self, vault: &str) {
+        if let Some(handler) = self.services() {
+            let (sites, fetch_sites) = handler.protected_sites(vault);
+            self.sync_protected_sites(vault, sites, fetch_sites);
+        }
+    }
+
+    pub async fn protecting_peers(
+        &self,
+        vault: &str,
+        site: &str,
+        require_fetchable: bool,
+    ) -> Result<Vec<PeerStatus>> {
+        let nodes: HashSet<String> = self
+            .peer_sites
+            .lock()
+            .expect("peer sites")
+            .iter()
+            .filter(|(_, by_vault)| {
+                by_vault.get(vault).is_some_and(|set| {
+                    if require_fetchable {
+                        set.fetchable.contains(site)
+                    } else {
+                        set.all.contains(site)
+                    }
+                })
+            })
+            .map(|(node, _)| node.clone())
+            .collect();
+        if nodes.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut peers: Vec<_> = self
+            .peers()
+            .await?
+            .into_iter()
+            .filter(|p| {
+                nodes.contains(&p.node_id)
+                    && !p.revoked
+                    && !p.paused
+                    && p.vault_ids.iter().any(|v| v == vault)
+            })
+            .collect();
+        peers.sort_by(|a, b| {
+            b.connected
+                .cmp(&a.connected)
+                .then(a.node_id.cmp(&b.node_id))
+        });
+        Ok(peers)
+    }
+
     async fn request(
         &self,
         node_id: &str,
@@ -5172,6 +5739,81 @@ mod tests {
             read_frame(&mut &oversized[..], || {}).await,
             Err(ReadFail::Decode(_))
         ));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn pending_viewer_tokens_are_private_expire_and_belong_to_one_peer() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let node = loopback_peer(dir.path(), "laptop").await?;
+        let t = TakeoverNotice {
+            takeover_id: Uuid::new_v4().to_string(),
+            vault_id: "personal".into(),
+            site_key: "login.test".into(),
+            url: "https://login.test/".into(),
+            reason: None,
+            node_id: "server".into(),
+            device_name: "server".into(),
+            remote: true,
+            token: crate::crypto::random_token("sq_takeover_"),
+            expires_at: crate::sync::now_ms() as u64 + 60000,
+        };
+        let id = &t.takeover_id;
+        node.register_remote_takeover(t.clone());
+        let list = serde_json::to_value(node.remote_takeovers())?;
+        assert_eq!(list[0]["takeoverId"], *id);
+        assert!(list[0].get("token").is_none());
+        assert!(!list.to_string().contains(&t.token));
+        let mut impostor = t.clone();
+        impostor.node_id = "other".into();
+        node.register_remote_takeover(impostor);
+        node.end_remote_takeover("other", "personal", id, "login.test", "finished");
+        node.end_remote_takeover("server", "work", id, "login.test", "finished");
+        assert_eq!(node.remote_takeover(id).unwrap().node_id, "server");
+        node.remote_takeovers
+            .lock()
+            .unwrap()
+            .get_mut(id)
+            .unwrap()
+            .expires_at = 0;
+        assert!(node.remote_takeover(id).is_none());
+        node.expire_remote_takeovers();
+        assert!(node.remote_takeovers.lock().unwrap().is_empty());
+        node.shutdown().await;
+        Ok(())
+    }
+
+    #[test]
+    fn takeover_stream_header_and_optional_fields_are_additive() -> Result<()> {
+        use serde_json::json;
+        let header = StreamHeader::TakeoverView {
+            takeover_id: "abc".into(),
+        };
+        assert_eq!(
+            serde_json::to_value(header)?,
+            json!({"kind":"takeover_view","takeoverId":"abc"})
+        );
+        let reply: WireMsg = serde_json::from_value(json!({
+            "type":"takeover_finish_result","request_id":"abc","ok":false,"status":404,
+        }))?;
+        assert!(matches!(
+            reply,
+            WireMsg::TakeoverFinishResult {
+                result: None,
+                error: None,
+                ..
+            }
+        ));
+        let message: WireMsg = serde_json::from_value(json!({
+            "type":"takeover_requested","takeover_id":"abc","vault_id":"personal",
+            "site_key":"login.test","url":"https://login.test","device_name":"server",
+            "token":"fixture","expires_at":42
+        }))?;
+        assert!(matches!(
+            message,
+            WireMsg::TakeoverRequested { reason: None, .. }
+        ));
+        assert!(serde_json::to_value(message)?.get("reason").is_none());
         Ok(())
     }
 
