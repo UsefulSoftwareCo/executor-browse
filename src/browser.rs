@@ -1980,6 +1980,7 @@ fn find_chromium(
                 #[cfg(windows)]
                 "chrome-win/chrome.exe",
                 "chrome-linux64/chrome",
+                "chrome-linux-arm64/chrome",
                 "chrome-linux/chrome",
                 "chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
                 "chrome-mac-x64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
@@ -4043,7 +4044,12 @@ mod linux_launch_tests {
             package
         );
         std::fs::remove_file(&package)?;
-        assert_eq!(find_chromium(None, installed, Some(cache))?, browser);
+        assert_eq!(find_chromium(None, installed, Some(cache.clone()))?, browser);
+        std::fs::remove_file(&browser)?;
+        let arm64 = cache.join("chromium-1259/chrome-linux-arm64/chrome");
+        std::fs::create_dir_all(arm64.parent().unwrap())?;
+        std::fs::write(&arm64, [])?;
+        assert_eq!(find_chromium(None, installed, Some(cache))?, arm64);
         Ok(())
     }
 

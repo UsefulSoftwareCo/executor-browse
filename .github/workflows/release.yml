@@ -68,6 +68,13 @@ jobs:
         run: |
           temp=$(cd "$TMPDIR" && pwd -P)
           echo "TMPDIR=$temp" >> "$GITHUB_ENV"
+      - name: Install Chromium for browser tests on Linux ARM64
+        if: matrix.runner == 'ubuntu-24.04-arm'
+        run: |
+          npx --yes playwright@latest install --with-deps chromium
+          chrome=$(find "$HOME/.cache/ms-playwright" -path '*/chromium-*/chrome-linux*/chrome' -type f | sort -r | head -n 1)
+          test -x "$chrome"
+          echo "SQ_CHROME=$chrome" >> "$GITHUB_ENV"
       - run: cargo test --locked --release --lib --bin sq --test install --test p2p_e2e
       - run: cargo build --locked --release --bin sq
       - run: python3 tests/pairing.py "$PWD/target/release/sq"
