@@ -25,6 +25,21 @@ dpkg-deb -c "$new" > contents
 grep -Eq '^-rwsr-xr-x root/root .+ \./opt/squishy-browser/chrome-sandbox$' contents
 [[ $(grep -c '^[^ ]*[sS]' contents) == 1 ]]
 dpkg-deb -R "$new" root
+
+# Check the declared minimum against strong imports, including the Rust helper.
+glibc=$(
+  cd root/opt/squishy-browser
+  readelf --wide --dyn-syms chrome chrome-sandbox chrome_crashpad_handler \
+    libEGL.so libGLESv2.so libvk_swiftshader.so libvulkan.so.1 sq |
+    awk '$5 == "GLOBAL" && $7 == "UND" && $8 ~ /@GLIBC_[0-9]/ { sub(/.*@GLIBC_/, "", $8); print $8 }' |
+    sort -Vu | tail -1
+)
+declared=$(dpkg-deb -f "$new" Depends | tr ',' '\n' | awk '$1 == "libc6" { print $1, $2, $3 }')
+[[ $declared == "libc6 (>= $glibc)" ]] || {
+  echo "Expected libc6 (>= $glibc) from the packaged binaries, got '$declared'" >&2
+  exit 1
+}
+
 tar -xzf "$archive" --no-same-owner
 diff -qr malleable-browser root/opt/squishy-browser
 (cd root/opt/squishy-browser && sha256sum --check --quiet SHA256SUMS)
