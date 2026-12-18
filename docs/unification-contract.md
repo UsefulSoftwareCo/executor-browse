@@ -151,12 +151,14 @@ Rebinding a context requires access to its current and new Identities. Each MCP 
 7. `browser_snapshot` — `{ tabId?, vault?, target? }`
 8. `browser_screenshot` — `{ tabId?, vault?, target? }`
 9. `browser_eval` — `{ expression, tabId?, vault?, target? }`
-10. `browser_action` — `{ action: "click"|"type"|"press"|"navigate"|"scroll", selector?, x?, y?, text?, key?, url?, tabId?, vault?, target? }`
+10. `browser_action` — `{ action: "click"|"type"|"press"|"navigate"|"scroll", selector?, x?, y?, text?, enter?, key?, deltaX?, deltaY?, url?, tabId?, vault?, target? }`
 11. `browser_fetch` — `{ url, method?, headers?, body?, vault?, target? }`
 12. `browser_origins` — `{ vault?, query? }`
 13. `browser_conflicts` — `{ vault?, action?: "list"|"restore"|"dismiss", conflictId? }`
 
 Target `"auto"` routing order: attached live `native` Executor Browse → attached `extension` (if `tab-commands` supported) → vault's headless Chromium (`<data_dir>/profiles/<vault_id>`).
+
+On the extension target, `browser_action` uses bundled DOM operations in the main frame and the tabs API for navigation. Clicks and key events are synthetic. A key press delivers keydown and keyup to page handlers. Browser shortcuts and default actions such as implicit form submission may require native or headless input. Navigation acknowledges the requested URL before the page finishes loading.
 
 When a paired device targets the packaged Executor Browse app, tab commands require its native client for the requested Identity. While it reconnects, the caller receives an unavailable error and can retry. Standalone companions keep automatic routing. `browser_fetch` can use the synced cookie jar without opening a tab.
 
