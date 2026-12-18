@@ -55,6 +55,7 @@ node --test tests/site-policy.mjs
 For installer and site changes, use Bash and Python 3.11+ with `cryptography` 40+. Run `bun install --frozen-lockfile` and `bunx playwright install chromium webkit` before the website tests.
 
 ```sh
+python3 -B tests/auto-release.py
 python3 -B tests/release.py
 python3 -B tests/publish.py
 bash tests/bootstrap.sh
@@ -62,12 +63,22 @@ python3 site/test-site.py
 node --test site/test-setup.mjs site/test-daylight.mjs site/test-browser-demo.mjs site/test-brand.mjs
 ```
 
+## Automatic CLI releases
+
+Merging a change to the Rust source, Cargo inputs or installer on `main` starts the [sq workflow](../.github/workflows/release.yml). The workflow builds and tests macOS and Linux on both x64 and ARM64. A manual dispatch only stages artifacts. The release host accepts successful main pushes, checks the artifact against its GitHub digest, all four checksums and the installer from Git, then publishes through the existing Worker. It checks the public downloads on both domains and keeps pinned versions available. GitHub runners have no production credentials.
+
+No patch bump is needed. [version.py](../release/sq/version.py) counts changes to CLI inputs on the first-parent history since the last explicit package version change. The workflow stamps that version into its build copies of both Cargo files. Rebuilding a commit yields the same version. To start a new series, set a higher minor or major version in both Cargo files. If multiple builds overlap, only the latest CLI revision may ship. Rerun a failed push workflow to retry.
+
+The [release host](../release/sq/deploy.py) runs a separately installed copy of the publisher with a bare Git mirror. It never executes the staged files. Its working directory holds `published.json` with the last CLI revision, version and immutable storage prefixes. Keep this file with the release records. An interrupted publication also leaves `pending.json` and `candidate.zip` for verification on the next invocation. Update the host copy when changing publisher logic.
+
+The [timer](../release/sq/executor-browse-release.timer) checks every two minutes. The [service](../release/sq/executor-browse-release.service) expects a bare `source.git` mirror and trusted copies of `deploy.py`, `publish.py`, `stage.py` and `version.py` in `code/` under its working directory. Configure the vault reference in the service environment file and authorize read access to Actions artifacts on the host. From that directory run `GIT_DIR=source.git python3 -B code/deploy.py` for a read-only check. Inspect `journalctl --user -u executor-browse-release.service` for deployment results. Stop the timer before a manual recovery and reconcile its release record with the public version before restarting it.
+
 ## Stage a release locally
 
-For the desktop app, follow the [Executor Browse packaging guide](../release/browser/README.md). For standalone `sq`, the [manual release workflow](../.github/workflows/release.yml) builds four binaries. Put `sq-darwin-arm64`, `sq-darwin-x64`, `sq-linux-arm64` and `sq-linux-x64` in `dist/input/`. Use a fresh output directory.
+For the desktop app, follow the [Executor Browse packaging guide](../release/browser/README.md). For standalone `sq`, the [release workflow](../.github/workflows/release.yml) builds four binaries. Put `sq-darwin-arm64`, `sq-darwin-x64`, `sq-linux-arm64` and `sq-linux-x64` in `dist/input/`. Use a fresh output directory and ensure each binary reports the version computed below.
 
 ```sh
-version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+version=$(python3 release/sq/version.py)
 python3 release/sq/stage.py --input dist/input --output dist/sq-release --version "$version"
 python3 release/sq/publish.py --site dist/sq-release
 python3 tests/release-smoke.py --site dist/sq-release

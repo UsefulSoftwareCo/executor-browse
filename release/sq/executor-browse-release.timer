@@ -1,0 +1,10 @@
+[Unit]
+Description=Check for a tested Executor Browse CLI release
+
+[Timer]
+OnCalendar=*-*-* *:0/2:00
+Persistent=true
+AccuracySec=15s
+
+[Install]
+WantedBy=timers.target

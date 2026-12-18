@@ -67,12 +67,12 @@ export default {
     if (request.method !== "GET" && request.method !== "HEAD") {
       return new Response(null, {status: 405, headers: {Allow: "GET, HEAD"}});
     }
-    const key = prefix + url.pathname.slice("/sq/".length);
+    const [key, type] = paths.get(url.pathname);
     const head = request.method === "HEAD";
     const obj = head ? await env.RELEASES.head(key) : await env.RELEASES.get(key);
     if (!obj) return new Response(null, {status: 404});
     return new Response(head ? null : obj.body, {headers: {
-      "Content-Type": paths.get(url.pathname),
+      "Content-Type": type,
       "Content-Length": String(obj.size),
       "Cache-Control": "no-cache",
       "X-Content-Type-Options": "nosniff",
@@ -83,11 +83,21 @@ export default {
 """
 
 
-def worker_upload(prefix, files):
-    paths = [("/sq/" + name, content_type(name)) for name in files]
+def worker_upload(prefix, files, previous=None):
+    keys = {name: prefix + name for name in files}
+    for version, directory in (previous or {}).items():
+        if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) or not re.fullmatch(
+            r"sq/releases/[0-9a-f]{32}/", directory
+        ):
+            raise ValueError("invalid archived release")
+        for asset in (*ASSETS, "SHA256SUMS"):
+            name = f"{version}/{asset}"
+            if name in keys:
+                raise ValueError(f"duplicate release {version}")
+            keys[name] = directory + name
+    paths = [("/sq/" + name, [key, content_type(name)]) for name, key in keys.items()]
     source = (
         f"const host = {json.dumps(ZONE)};\n"
-        f"const prefix = {json.dumps(prefix)};\n"
         f"const paths = new Map({json.dumps(paths)});\n" + HANDLER
     )
     metadata = {
@@ -107,7 +117,7 @@ def worker_upload(prefix, files):
     return body.encode(), f"multipart/form-data; boundary={boundary}"
 
 
-def publish(files, token):
+def publish(files, token, *, previous=None, prefix=None, before_promote=None):
     def api(method, path, body=None, mime="application/json"):
         headers = {"Authorization": "Bearer " + token, "Content-Type": mime}
         with closing(HTTPSConnection("api.cloudflare.com", timeout=120)) as conn:
@@ -147,12 +157,15 @@ def publish(files, token):
         if existing["id"] == WORKER and TAG not in (existing.get("tags") or []):
             raise ValueError(f"refusing to replace unrelated Worker {WORKER}")
 
-    prefix = f"sq/releases/{secrets.token_hex(16)}/"
+    prefix = prefix or f"sq/releases/{secrets.token_hex(16)}/"
+    worker = worker_upload(prefix, files, previous)
     objects = f"{account}/r2/buckets/{BUCKET}/objects/{prefix}"
     print(f"Uploading to {BUCKET}/{prefix}", flush=True)
     for name, data in files.items():
         api("PUT", objects + name, data, content_type(name))
-    api("PUT", script, *worker_upload(prefix, files))
+    if before_promote:
+        before_promote()
+    api("PUT", script, *worker)
     api("POST", script + "/subdomain", b'{"enabled":false,"previews_enabled":false}')
     if not routed:
         api("POST", routes, json.dumps(ROUTE).encode())

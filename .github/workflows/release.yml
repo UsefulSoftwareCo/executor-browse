@@ -1,13 +1,40 @@
-name: Stage native release
+name: Release sq
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - build.rs
+      - '.cargo/**'
+      - 'src/**'
+      - release/sq/install
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: release
+        run: |
+          version=$(python3 release/sq/version.py)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - run: python3 tests/auto-release.py
+
   build:
+    needs: version
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
     strategy:
       fail-fast: false
       matrix:
@@ -29,12 +56,22 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - run: python3 release/sq/version.py --stamp "$VERSION"
       - name: Check native toolchain
         run: |
           rustc -vV | grep -Fx 'host: ${{ matrix.host }}'
-      - run: cargo test --locked --release --bin sq --test install --test p2p_e2e
+      - name: Use a physical temporary directory for SQLite's no-follow checks
+        if: runner.os == 'macOS'
+        run: |
+          temp=$(cd "$TMPDIR" && pwd -P)
+          echo "TMPDIR=$temp" >> "$GITHUB_ENV"
+      - run: cargo test --locked --release --lib --bin sq --test install --test p2p_e2e
       - run: cargo build --locked --release --bin sq
       - run: python3 tests/pairing.py "$PWD/target/release/sq"
+      - run: test "$(target/release/sq --version)" = "sq $VERSION"
       - run: cp target/release/sq "${{ matrix.asset }}"
       - uses: actions/upload-artifact@v7
         with:
@@ -43,7 +80,7 @@ jobs:
           if-no-files-found: error
 
   stage:
-    needs: build
+    needs: [version, build]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -58,8 +95,9 @@ jobs:
           merge-multiple: true
           path: binaries
       - name: Stage the package version
+        env:
+          version: ${{ needs.version.outputs.version }}
         run: |
-          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
           python3 release/sq/stage.py --input binaries --output dist/sq-release --version "$version"
           cd "dist/sq-release/$version"
           sha256sum --check SHA256SUMS

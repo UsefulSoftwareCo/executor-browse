@@ -1,0 +1,15 @@
+[Unit]
+Description=Publish verified Executor Browse CLI releases
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/.local/share/executor-browse-release
+Environment=GIT_DIR=source.git
+Environment=GIT_TERMINAL_PROMPT=0
+EnvironmentFile=%h/.config/executor-browse-release.env
+ExecCondition=/usr/bin/python3 -B code/deploy.py --ready
+ExecStart=%h/.local/bin/agent-vault run --env "CLOUDFLARE_API_TOKEN=${CLOUDFLARE_API_TOKEN_REF}" -- /usr/bin/python3 -B code/deploy.py --publish
+TimeoutStartSec=15min
+UMask=0077
+PrivateTmp=true
+NoNewPrivileges=true

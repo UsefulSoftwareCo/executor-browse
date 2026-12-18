@@ -1235,6 +1235,18 @@ impl P2pNode {
         sidecar: bool,
         opts: P2pOptions,
     ) -> Result<Self> {
+        let node = Self::bind_without_dialer(secret_key, store, name, sidecar, opts).await?;
+        node.spawn_dialer();
+        Ok(node)
+    }
+
+    async fn bind_without_dialer(
+        secret_key: SecretKey,
+        store: SyncStore,
+        name: String,
+        sidecar: bool,
+        opts: P2pOptions,
+    ) -> Result<Self> {
         let transport = QuicTransportConfig::builder()
             .send_window(QUIC_SEND_WINDOW)
             .build();
@@ -1299,7 +1311,6 @@ impl P2pNode {
             }),
         };
         let _ = cell.set(node.clone());
-        node.spawn_dialer();
         node.spawn_grant_watcher();
         node.spawn_deadline_ticker();
         node.spawn_completer(completion_rx);
@@ -5483,9 +5494,19 @@ mod tests {
     #[tokio::test]
     async fn a_cancelled_session_still_deregisters() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let a = loopback_peer(&dir.path().join("a"), "a").await?;
-        let b = loopback_peer(&dir.path().join("b"), "b").await?;
-        // Pair at the store level so nothing dials on its own before the test does.
+        // The periodic dialer ticks immediately. Either peer could otherwise register
+        // a different session before the task we abort reaches run_session.
+        async fn peer(path: &Path, name: &str) -> Result<P2pNode> {
+            let (key, id) = load_or_create_node_identity(path)?;
+            let opts = P2pOptions {
+                loopback: true,
+                ..Default::default()
+            };
+            P2pNode::bind_without_dialer(key, SyncStore::open(path, id)?, name.into(), false, opts)
+                .await
+        }
+        let a = peer(&dir.path().join("a"), "a").await?;
+        let b = peer(&dir.path().join("b"), "b").await?;
         let (_, secret) = a.store.create_pair_ticket(vec!["personal".into()], 60_000).await?;
         let keys = a
             .store
