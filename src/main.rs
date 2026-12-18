@@ -166,7 +166,7 @@ enum Cmd {
         #[arg(long)]
         q: Option<String>,
     },
-    /// Interactive elements + text snapshot of a tab.
+    /// Snapshot a tab. Use headless element refs with --selector on the same tab until the next snapshot.
     Snapshot {
         #[arg(long)]
         tab: Option<String>,
@@ -184,7 +184,7 @@ enum Cmd {
         #[arg(long)]
         tab: Option<String>,
     },
-    /// Click a selector or x,y coordinates.
+    /// Click a CSS selector, a headless snapshot ref (e.g. @e1), or x,y coordinates.
     Click {
         #[arg(long)]
         tab: Option<String>,
@@ -195,7 +195,7 @@ enum Cmd {
         #[arg(long)]
         y: Option<f64>,
     },
-    /// Type text (optionally into a selector, optionally pressing Enter).
+    /// Type text, optionally targeting a CSS selector or headless snapshot ref and pressing Enter.
     Type {
         text: String,
         #[arg(long)]
