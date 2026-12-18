@@ -9,7 +9,9 @@ release/browser/linux-package.sh --build "$build" \
 release/browser/test-linux-package.sh "$staging/builds/$version/executor-browse-linux.tar.gz"
 ```
 
-Omit `--deb-out` to build only the portable tar for the signed catalog. Its renderer smoke test needs an unprivileged account with working user namespaces. The Debian build additionally needs `dpkg-deb`, Perl and Chromium's Debian amd64 sysroot. It packages the same files under `/opt/squishy-browser`, installs the Executor Browse desktop entry and exposes `/usr/bin/executor-browse`. Earlier launcher paths remain available for scripts. Only the Debian package assigns root ownership and mode 4755 to Chromium's sandbox helper. It enables Chromium's path-specific AppArmor profile on compatible systems.
+Omit `--deb-out` to build only the portable tar for the signed catalog. Its renderer smoke test needs an unprivileged account with working user namespaces. The Debian build additionally needs `dpkg-deb`, GNU `readelf` (binutils), Perl and Chromium's Debian amd64 sysroot. It packages the same files under `/opt/squishy-browser`, installs the Executor Browse desktop entry and exposes `/usr/bin/executor-browse`. Earlier launcher paths remain available for scripts. Only the Debian package assigns root ownership and mode 4755 to Chromium's sandbox helper. It enables Chromium's path-specific AppArmor profile on compatible systems.
+
+The Debian package takes its minimum libc6 version from Chromium and the bundled `sq` companion. The companion builds separately, so its required glibc versions can exceed those in Chromium’s sysroot. Weak imports do not raise the minimum.
 
 ## Test the repository offline
 

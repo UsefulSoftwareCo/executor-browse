@@ -23,9 +23,20 @@ done
 # including dlopen dependencies, excluding optional Qt theme shims.
 installer=$src/chrome/installer/linux
 sysroot=$src/build/linux/debian_bullseye_amd64-sysroot
-for binary in chrome chrome-sandbox chrome_crashpad_handler libEGL.so libGLESv2.so libvk_swiftshader.so libvulkan.so.1; do
+for binary in chrome chrome-sandbox chrome_crashpad_handler libEGL.so libGLESv2.so libvk_swiftshader.so libvulkan.so.1 sq; do
   python3 -B "$installer/debian/calculate_package_deps.py" "$app/$binary" "$sysroot" x64 "$work/$binary.deps"
 done
+
+# sq is built outside Chromium's sysroot. Its newer glibc symbols can be
+# missing from the sysroot's package database. Weak versions are optional.
+glibc=$(
+  readelf --wide --version-info "$app/sq" |
+    awk '$2 == "Name:" && $3 ~ /^GLIBC_[0-9]/ && $5 == "none" { print substr($3, 7) }' |
+    sort -Vu | tail -1
+)
+[[ -n $glibc ]] || { echo "Cannot determine glibc requirement for sq" >&2; exit 1; }
+echo "libc6 (>= $glibc)" >> "$work/sq.deps"
+
 python3 -B "$installer/debian/merge_package_versions.py" "$work/depends" \
   "$installer/debian/additional_deps" "$work"/*.deps
 
