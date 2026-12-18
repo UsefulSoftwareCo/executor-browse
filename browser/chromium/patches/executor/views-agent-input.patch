@@ -163,7 +163,7 @@ diff --git a/ui/views/controls/menu/menu_controller.cc b/ui/views/controls/menu/
    }
  
  #if BUILDFLAG(IS_MAC)
-@@ -2752,7 +2760,11 @@ void MenuController::OpenMenuImpl(MenuItemView* item, bool show) {
+@@ -2753,7 +2761,11 @@ void MenuController::OpenMenuImpl(MenuItemView* item, bool show) {
                                  &resulting_direction, &anchor);
  
    SetChildMenuOpenDirectionAtDepth(menu_depth, resulting_direction);

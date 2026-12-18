@@ -3,7 +3,7 @@
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -2265,8 +2265,6 @@ source_set("browser") {
+@@ -2266,8 +2266,6 @@ source_set("browser") {
      "//chrome/browser/resource_coordinator",
      "//chrome/browser/resource_coordinator:impl",
      "//chrome/browser/resources/accessibility:resources",
@@ -12,7 +12,7 @@ diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
      "//chrome/browser/search_engine_choice",
      "//chrome/browser/search_engine_choice:impl",
      "//chrome/browser/search_provider_logos",
-@@ -3943,8 +3941,6 @@ static_library("test_support") {
+@@ -3944,8 +3942,6 @@ static_library("test_support") {
      "//components/reporting/util:status",
      "//components/reporting/util:status_macros",
      "//components/reporting/util:task_runner_context",
@@ -119,7 +119,7 @@ diff --git a/chrome/browser/content_settings/generated_javascript_optimizer_pref
 diff --git a/chrome/browser/download/BUILD.gn b/chrome/browser/download/BUILD.gn
 --- a/chrome/browser/download/BUILD.gn
 +++ b/chrome/browser/download/BUILD.gn
-@@ -587,9 +587,6 @@ if (!is_android) {
+@@ -588,9 +588,6 @@ if (!is_android) {
        "//components/infobars/content",
        "//components/lookalikes/core:safety_tips",
        "//components/page_load_metrics/browser:test_support",
@@ -892,7 +892,7 @@ diff --git a/chrome/browser/extensions/extension_service.cc b/chrome/browser/ext
        force_installed_tracker_(registry_, profile_),
        force_installed_metrics_(registry_, profile_, &force_installed_tracker_),
        corrupted_extension_reinstaller_(
-@@ -424,11 +420,6 @@ void ExtensionService::LoadExtensionsFromCommandLineFlag(
+@@ -431,11 +427,6 @@ void ExtensionService::LoadExtensionsFromCommandLineFlag(
          << "--load-extension is not allowed in Google Chrome, ignoring.";
      return;
  #else   // BUILDFLAG(GOOGLE_CHROME_BRANDING) && !BUILDFLAG(IS_CHROMEOS)
@@ -904,7 +904,7 @@ diff --git a/chrome/browser/extensions/extension_service.cc b/chrome/browser/ext
      if (ShouldBlockCommandLineExtension(*profile_)) {
        // TODO(crbug.com/401529219): Deprecate this restriction once
        // --load-extension removal on Chrome builds is fully launched.
-@@ -484,17 +475,6 @@ void ExtensionService::LoadSigninProfileTestExtension(const std::string& path) {
+@@ -491,17 +482,6 @@ void ExtensionService::LoadSigninProfileTestExtension(const std::string& path) {
  }
  #endif
  

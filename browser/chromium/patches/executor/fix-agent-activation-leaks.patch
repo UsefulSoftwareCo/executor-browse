@@ -91,7 +91,7 @@ diff --git a/ui/views/controls/menu/menu_controller.cc b/ui/views/controls/menu/
  #include <set>
  #include <utility>
  
-@@ -2435,6 +2436,13 @@ void MenuController::Accept(MenuItemView* item, int event_flags) {
+@@ -2436,6 +2437,13 @@ void MenuController::Accept(MenuItemView* item, int event_flags) {
  
  void MenuController::ReallyAccept() {
    DCHECK(!for_drop_);

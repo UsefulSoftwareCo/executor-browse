@@ -4,7 +4,7 @@
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -2607,7 +2607,6 @@ source_set("browser") {
+@@ -2608,7 +2608,6 @@ source_set("browser") {
        "//chrome/browser/profile_resetter:impl",
        "//chrome/browser/record_replay",
        "//chrome/browser/record_replay:impl",
@@ -12,7 +12,7 @@ diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
        "//chrome/browser/sharing_hub",
        "//chrome/browser/sharing_hub:impl",
        "//chrome/browser/smart_card",
-@@ -2656,7 +2655,6 @@ source_set("browser") {
+@@ -2657,7 +2656,6 @@ source_set("browser") {
        "//chrome/browser/ui/waap:window_metrics_manager",
        "//chrome/browser/ui/web_applications:impl",
        "//chrome/browser/ui/webui/app_service_internals",
@@ -274,7 +274,7 @@ diff --git a/chrome/browser/chrome_browser_interface_binders_webui_parts_desktop
 diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
-@@ -580,7 +580,6 @@
+@@ -581,7 +581,6 @@
  #include "chrome/browser/metrics/usage_scenario/chrome_responsiveness_calculator_delegate.h"
  #include "chrome/browser/new_tab_page/new_tab_page_util.h"
  #include "chrome/browser/picture_in_picture/auto_picture_in_picture_tab_helper.h"
@@ -282,7 +282,7 @@ diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/ch
  #include "chrome/browser/search/instant_service.h"
  #include "chrome/browser/search/instant_service_factory.h"
  #include "chrome/browser/themes/theme_service.h"
-@@ -5687,9 +5686,6 @@ ChromeContentBrowserClient::CreateCommitDeferringConditionsForNavigation(
+@@ -5706,9 +5705,6 @@ ChromeContentBrowserClient::CreateCommitDeferringConditionsForNavigation(
        &conditions);
  #endif
  
@@ -292,7 +292,7 @@ diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/ch
  
    return conditions;
  }
-@@ -8529,20 +8525,6 @@ bool ChromeContentBrowserClient::SetupEmbedderSandboxParameters(
+@@ -8560,20 +8556,6 @@ bool ChromeContentBrowserClient::SetupEmbedderSandboxParameters(
                                     soda_language_pack_path.value()));
      return true;
    }
@@ -1391,7 +1391,7 @@ diff --git a/chrome/browser/ui/webui/side_panel/read_anything/BUILD.gn b/chrome/
 diff --git a/chrome/browser/ui/webui/side_panel/read_anything/read_anything_untrusted_page_handler.cc b/chrome/browser/ui/webui/side_panel/read_anything/read_anything_untrusted_page_handler.cc
 --- a/chrome/browser/ui/webui/side_panel/read_anything/read_anything_untrusted_page_handler.cc
 +++ b/chrome/browser/ui/webui/side_panel/read_anything/read_anything_untrusted_page_handler.cc
-@@ -19,8 +19,6 @@
+@@ -20,8 +20,6 @@
  #include "chrome/browser/dom_distiller/dom_distiller_service_factory.h"
  #include "chrome/browser/language/language_model_manager_factory.h"
  #include "chrome/browser/profiles/profile.h"
@@ -1400,7 +1400,7 @@ diff --git a/chrome/browser/ui/webui/side_panel/read_anything/read_anything_untr
  #include "chrome/browser/speech/extension_api/tts_engine_extension_api.h"
  #include "chrome/browser/translate/chrome_translate_client.h"
  #include "chrome/browser/ui/read_anything/read_anything_controller.h"
-@@ -478,14 +476,6 @@ ReadAnythingUntrustedPageHandler::ReadAnythingUntrustedPageHandler(
+@@ -491,14 +489,6 @@ ReadAnythingUntrustedPageHandler::ReadAnythingUntrustedPageHandler(
    prefs_lang = language::ExtractBaseLanguage(prefs_lang);
    SetDefaultLanguageCode(prefs_lang);
  
@@ -1662,7 +1662,7 @@ diff --git a/components/pdf/renderer/pdf_view_web_plugin_client.h b/components/p
  
  namespace blink {
  class WebLocalFrame;
-@@ -110,8 +109,6 @@ class PdfViewWebPluginClient : public chrome_pdf::PdfViewWebPlugin::Client {
+@@ -116,8 +115,6 @@ class PdfViewWebPluginClient : public chrome_pdf::PdfViewWebPlugin::Client {
  
    raw_ptr<blink::WebPluginContainer> plugin_container_;
  
