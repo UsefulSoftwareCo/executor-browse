@@ -54,6 +54,7 @@ use iroh::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::{
+    io::{AsyncRead, AsyncReadExt},
     sync::{Mutex, Notify, mpsc, oneshot, watch},
     task::JoinSet,
     time::timeout,
@@ -903,28 +904,53 @@ enum ReadFail {
     Decode(String),
 }
 
-async fn read_frame(recv: &mut RecvStream) -> Result<Option<(WireMsg, usize)>, ReadFail> {
+// A large frame can occupy the stream for longer than the silence limit, blocking
+// pings behind it. Only successful reads are evidence that the peer is still active.
+async fn read_frame_part(
+    recv: &mut (impl AsyncRead + Unpin),
+    mut buf: &mut [u8],
+    progress: &mut impl FnMut(),
+) -> Result<usize, ReadFail> {
+    let size = buf.len();
+    while !buf.is_empty() {
+        let n = recv
+            .read(buf)
+            .await
+            .map_err(|e| ReadFail::Io(format!("Wire read error: {e}")))?;
+        if n == 0 {
+            break;
+        }
+        progress();
+        buf = &mut buf[n..];
+    }
+    Ok(size - buf.len())
+}
+
+async fn read_frame(
+    recv: &mut (impl AsyncRead + Unpin),
+    mut progress: impl FnMut(),
+) -> Result<Option<(WireMsg, usize)>, ReadFail> {
     let mut len_buf = [0u8; 4];
-    match recv.read_exact(&mut len_buf).await {
-        Ok(()) => {}
-        Err(iroh::endpoint::ReadExactError::FinishedEarly(0)) => return Ok(None),
-        Err(e) => return Err(ReadFail::Io(format!("Wire read header error: {e}"))),
+    match read_frame_part(recv, &mut len_buf, &mut progress).await? {
+        0 => return Ok(None),
+        4 => {}
+        _ => return Err(ReadFail::Io("Truncated frame header".into())),
     }
     let len = u32::from_be_bytes(len_buf) as usize;
     if len > MAX_FRAME_BYTES {
         return Err(ReadFail::Decode("Inbound frame exceeds limit".into()));
     }
     let mut buf = vec![0u8; len];
-    recv.read_exact(&mut buf)
-        .await
-        .map_err(|e| ReadFail::Io(format!("Wire read body error: {e}")))?;
+    if read_frame_part(recv, &mut buf, &mut progress).await? != len {
+        return Err(ReadFail::Io("Truncated frame body".into()));
+    }
     serde_json::from_slice(&buf)
         .map(|msg| Some((msg, len + 4)))
         .map_err(|e| ReadFail::Decode(e.to_string()))
 }
 
 async fn read_wire(recv: &mut RecvStream) -> Result<Option<WireMsg>> {
-    match read_frame(recv).await {
+    match read_frame(recv, || {}).await {
         Ok(msg) => Ok(msg.map(|(m, _)| m)),
         Err(ReadFail::Io(e) | ReadFail::Decode(e)) => Err(anyhow!(e)),
     }
@@ -2287,7 +2313,11 @@ impl P2pNode {
         let mut handlers: JoinSet<()> = JoinSet::new();
         loop {
             while handlers.try_join_next().is_some() {}
-            let (msg, len) = match read_frame(&mut recv).await {
+            let (msg, len) = match read_frame(&mut recv, || {
+                sh.last_rx_ms.store(self.engine.now(), Ordering::Relaxed)
+            })
+            .await
+            {
                 Ok(Some(m)) => m,
                 Ok(None) => return CloseReason::PeerClosed,
                 Err(ReadFail::Io(_)) => return CloseReason::ReadError,
@@ -2297,7 +2327,6 @@ impl P2pNode {
                 }
             };
             let now = self.engine.now();
-            sh.last_rx_ms.store(now, Ordering::Relaxed);
             sh.rx_bytes.fetch_add(len as u64, Ordering::Relaxed);
             if last_touch == 0 || now.saturating_sub(last_touch) >= TOUCH_INTERVAL_MS {
                 last_touch = now.max(1);
@@ -5079,6 +5108,70 @@ mod tests {
                 Source::Local,
             )
             .await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn slow_frame_refreshes_activity_only_when_bytes_arrive() -> Result<()> {
+        use tokio::io::AsyncWriteExt;
+
+        let op = SyncOp {
+            vault_id: "personal".into(),
+            origin_node: "peer".into(),
+            origin_seq: 1,
+            hlc: 1,
+            kind: OP_SITE_BUNDLE.into(),
+            item_key: "example.org".into(),
+            payload: serde_json::json!({ "localStorage": { "large": "x".repeat(5 * 1024 * 1024) } }),
+            tombstone: false,
+        };
+        let frame = encode_frame(&WireMsg::SyncOpsV2 {
+            ops: vec![WireOp::Full { op }],
+        })?;
+        let chunk = 158 * 1024;
+        let (mut tx, mut rx) = tokio::io::duplex(chunk);
+        let now = AtomicU64::new(0);
+        let last_rx = AtomicU64::new(0);
+        let read = read_frame(&mut rx, || {
+            last_rx.store(now.load(Ordering::Relaxed), Ordering::Relaxed);
+        });
+        tokio::pin!(read);
+        // Simulate 158 KiB/s without sleeping. Hold the last byte to check a real stall.
+        let (last, body) = frame.split_last().unwrap();
+        for part in body.chunks(chunk) {
+            let at = now.fetch_add(1000, Ordering::Relaxed) + 1000;
+            tx.write_all(part).await?;
+            assert!(futures_util::poll!(&mut read).is_pending());
+            assert_eq!(last_rx.load(Ordering::Relaxed), at);
+        }
+        assert!(now.load(Ordering::Relaxed) > SILENCE_LIMIT_MS);
+        let stalled = now.load(Ordering::Relaxed) + SILENCE_LIMIT_MS + 1;
+        now.store(stalled, Ordering::Relaxed);
+        assert!(futures_util::poll!(&mut read).is_pending());
+        assert!(stalled - last_rx.load(Ordering::Relaxed) > SILENCE_LIMIT_MS);
+        tx.write_all(&[*last]).await?;
+        assert!(matches!(read.await, Ok(Some((WireMsg::SyncOpsV2 { .. }, n))) if n == frame.len()));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn frame_reader_distinguishes_clean_eof_truncation_and_invalid_lengths() -> Result<()> {
+        let frame = encode_frame(&WireMsg::Ping)?;
+        assert!(matches!(
+            read_frame(&mut &frame[..0], || panic!()).await,
+            Ok(None)
+        ));
+        for end in [1, 3, 4, frame.len() - 1] {
+            assert!(matches!(
+                read_frame(&mut &frame[..end], || {}).await,
+                Err(ReadFail::Io(_))
+            ));
+        }
+        let oversized = (MAX_FRAME_BYTES as u32 + 1).to_be_bytes();
+        assert!(matches!(
+            read_frame(&mut &oversized[..], || {}).await,
+            Err(ReadFail::Decode(_))
+        ));
         Ok(())
     }
 
