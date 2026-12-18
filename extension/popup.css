@@ -723,10 +723,39 @@ main:has(#copyFallback:not([hidden])) .guide .agentHint {
   color: #ffce87;
 }
 #captureWarning {
+  display: block;
   color: light-dark(#874600, #ffce87);
   background: light-dark(#fff6e5, #423222);
   border-radius: 10px;
   padding-block: 10px;
+}
+#warningList {
+  max-height: 146px;
+  overflow-y: auto;
+}
+#warningList > div {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-top: 6px;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+#warningList > div + div {
+  margin-top: 6px;
+  border-top: 1px solid var(--line);
+}
+.warningActions {
+  display: grid;
+  gap: 4px;
+}
+.warningActions button {
+  background: var(--chip);
+  padding: 5px 9px;
+  border-radius: 7px;
+}
+.warningActions button:hover {
+  background: var(--line);
 }
 #captureWarning .desc,
 #peerList .progress,
