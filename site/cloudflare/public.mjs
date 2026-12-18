@@ -420,7 +420,7 @@ export function serve(request, env, generation, knot) {
       }
       response.headers.set(
         "Content-Security-Policy",
-        "default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'sha256-yd1vqzwyDg1DPhlAwbJZ0yDMiRMD4FcPXHhlztD1FGw=' 'sha256-DAoOxH6Xk0NCTg/DxpQ7oGKCeYpVmc0mkyFmbJFpMVE='; frame-ancestors 'none'",
+        "default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'sha256-yd1vqzwyDg1DPhlAwbJZ0yDMiRMD4FcPXHhlztD1FGw=' 'sha256-8iEF/WoXuD3Gftx83XtWbzCr1/TKJoVDwjJzROscz5Q='; frame-ancestors 'none'",
       );
 
       return response;

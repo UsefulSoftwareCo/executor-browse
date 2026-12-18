@@ -31,11 +31,19 @@
         height: 20px;
       }
       .helper {
+        display: grid;
         font-size: 14px;
         line-height: 1.5;
         margin: 12px auto 0;
         color: #38536d;
         text-wrap: balance;
+      }
+      .helper span, .helper::after {
+        grid-area: 1 / 1;
+      }
+      .helper::after {
+        content: attr(data-copied);
+        visibility: hidden;
       }
       #sign-in-sync {
         max-width: 580px;
@@ -691,7 +699,7 @@
         <button class="cta" id="agent-start" data-copy="agent-prompt" aria-label="Copy setup prompt for your agent">
           Set up with your agent
         </button>
-        <p class="helper" id="agent-hint" role="status">Paste the prompt into your agent’s chat.</p>
+        <p class="helper" id="agent-hint" role="status" data-copied="Prompt copied. Paste it into your agent’s chat."><span>Paste the prompt into your agent’s chat.</span></p>
         <p id="agent-prompt" hidden>Walk me through setting up Executor Browse, one step at a time. Read https://executor.sh/browse/SKILL.md first. Ask which browsers and devices I use, what I want to do and where my agent runs. Before suggesting the extension, check that each browser supports Chrome extensions and can connect to the local companion. I can keep using my browser with the extension, use Executor Browse and add an always-on sync server for my agent. I may want any combination, including all three. Even if I’m on a desktop, ask if I want the server so my agent can browse while my computer sleeps. Check what’s installed and tell me which machine to use for each step. Before pairing, explain what the other device will keep and who can use it. Get my OK before installing, importing data, granting access or starting sync. Keep pairing codes and tokens out of chat. Never share secrets. Verify the setup with a safe first task.</p>
       </section>
       <!-- DEMO -->
