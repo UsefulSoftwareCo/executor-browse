@@ -13,7 +13,8 @@
     const text = document.getElementById(button.dataset.copy);
     const label = button.getAttribute("aria-label");
     const hint = button.id === "agent-start" && document.getElementById("agent-hint");
-    const original = hint && hint.textContent;
+    const message = hint && hint.querySelector("span");
+    const original = message && message.textContent;
     button.insertAdjacentHTML("beforeend", `<svg aria-hidden="true" viewBox="0 0 24 24">
       <g><rect x="8" y="8" width="13" height="13" rx="3"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2"/></g>
       <path d="m5 12 4 4L19 6"/></svg>`);
@@ -31,7 +32,7 @@
         button.classList.add("copied");
         if (hint) {
           text.hidden = true;
-          hint.textContent = "Prompt copied. Paste it into your agent’s chat.";
+          message.textContent = hint.dataset.copied;
         }
       } catch {
         button.classList.remove("copied");
@@ -40,7 +41,7 @@
         text.hidden = false;
         window.getSelection()?.selectAllChildren(text);
         status = "Text selected. Copy it manually.";
-        if (hint) hint.textContent = status;
+        if (hint) message.textContent = status;
       }
       button.removeAttribute("aria-busy");
       button.title = status;
@@ -49,7 +50,7 @@
         button.classList.remove("copied");
         button.title = label;
         button.setAttribute("aria-label", label);
-        if (hint) hint.textContent = original;
+        if (hint) message.textContent = original;
       }, 2500);
     });
   }

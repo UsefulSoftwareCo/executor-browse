@@ -119,6 +119,16 @@ test("visitors can inspect what a paired server keeps before setup", async t => 
   assert.match(await page.evaluate(() => window.copied), /Before pairing, explain/);
 });
 
+test("a wrapping copy confirmation keeps the preview in place", async t => {
+  const page = await setup(t, "MacIntel");
+  await page.addStyleTag({ content: "#agent-hint { font-family: monospace; width: 41ch; }" });
+  const preview = page.locator(".window");
+  const before = await preview.boundingBox();
+  await page.click("#agent-start");
+  assert.equal(await page.textContent("#agent-hint"), "Prompt copied. Paste it into your agent’s chat.");
+  assert.deepEqual(await preview.boundingBox(), before);
+});
+
 test("clipboard denial reveals and selects the requested text on a narrow screen", async t => {
   const page = await setup(t, "Win32", 320);
   assert.equal(await page.locator(".latest a:visible").count(), 2);
