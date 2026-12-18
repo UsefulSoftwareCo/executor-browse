@@ -253,13 +253,17 @@ const HYDRATE_SCRIPT_TEMPLATE: &str = r#"
 })
 "#;
 
+// Keep refs distinct across tabs and snapshots, including two snapshots of the same DOM.
+static NEXT_REF: AtomicU64 = AtomicU64::new(1);
+const SNAPSHOT_LIMIT: u64 = 120;
 const SNAPSHOT_SCRIPT: &str = r#"
-(() => {
+((first, limit) => {
+  const refs = new Map();
   const interactiveSelector = 'a[href], button, input, textarea, select, [role="button"], [role="link"], [role="textbox"], [contenteditable="true"]';
   const els = [];
   const seen = new Set();
   for (const el of document.querySelectorAll(interactiveSelector)) {
-    if (els.length >= 120) break;
+    if (els.length >= limit) break;
     const rect = el.getBoundingClientRect();
     if (rect.width < 2 || rect.height < 2) continue;
     const style = getComputedStyle(el);
@@ -277,8 +281,10 @@ const SNAPSHOT_SCRIPT: &str = r#"
     const key = el.tagName + ':' + label + ':' + Math.round(rect.x) + ':' + Math.round(rect.y);
     if (seen.has(key)) continue;
     seen.add(key);
+    const ref = '@e' + (first + els.length);
+    refs.set(ref, el);
     els.push({
-      ref: '@e' + (els.length + 1),
+      ref,
       tag: el.tagName.toLowerCase(),
       role: el.getAttribute('role') || undefined,
       type: el.getAttribute('type') || undefined,
@@ -289,6 +295,7 @@ const SNAPSHOT_SCRIPT: &str = r#"
       y: Math.round(rect.y + rect.height / 2),
     });
   }
+  globalThis.snapshotRefs = refs;
   const text = (document.body ? document.body.innerText : '').replace(/\n{3,}/g, '\n\n').trim().slice(0, 8000);
   return {
     url: location.href,
@@ -296,7 +303,7 @@ const SNAPSHOT_SCRIPT: &str = r#"
     text,
     elements: els,
   };
-})()
+})
 "#;
 
 #[derive(Clone, Debug)]
@@ -1808,18 +1815,9 @@ impl VaultBrowser {
     }
 
     pub async fn snapshot(&self, tab_id: &str) -> Result<Value> {
-        let (cdp, sid) = self.session_for_target(tab_id).await?;
-        let res = cdp
-            .send(
-                Some(&sid),
-                "Runtime.evaluate",
-                json!({
-                    "expression": SNAPSHOT_SCRIPT,
-                    "returnByValue": true,
-                }),
-            )
-            .await?;
-        let mut val = res.pointer("/result/value").cloned().unwrap_or(json!({}));
+        let first = NEXT_REF.fetch_add(SNAPSHOT_LIMIT, Ordering::Relaxed);
+        let expression = format!("{SNAPSHOT_SCRIPT}({first}, {SNAPSHOT_LIMIT})");
+        let mut val = self.evaluate(tab_id, &expression, true).await?;
         if let Some(obj) = val.as_object_mut() {
             obj.insert("tabId".to_string(), Value::String(tab_id.to_string()));
         }
@@ -1827,18 +1825,38 @@ impl VaultBrowser {
     }
 
     pub async fn eval(&self, tab_id: &str, expression: &str) -> Result<Value> {
+        self.evaluate(tab_id, expression, false).await
+    }
+
+    async fn evaluate(&self, tab_id: &str, expression: &str, isolated: bool) -> Result<Value> {
         let (cdp, sid) = self.session_for_target(tab_id).await?;
-        let res = cdp
-            .send(
-                Some(&sid),
-                "Runtime.evaluate",
-                json!({
-                    "expression": expression,
-                    "awaitPromise": true,
-                    "returnByValue": true,
-                }),
-            )
-            .await?;
+        let mut params = json!({
+            "expression": expression,
+            "awaitPromise": true,
+            "returnByValue": true,
+        });
+        if isolated {
+            // Chromium reuses this named world for the lifetime of the document.
+            // Page scripts cannot read or replace the snapshot's element handles.
+            let tree = cdp.send(Some(&sid), "Page.getFrameTree", json!({})).await?;
+            let frame = tree
+                .pointer("/frameTree/frame/id")
+                .context("Missing main frame")?;
+            let world = cdp
+                .send(
+                    Some(&sid),
+                    "Page.createIsolatedWorld",
+                    json!({
+                        "frameId": frame, "worldName": "executor-browse-snapshot"
+                    }),
+                )
+                .await?;
+            params["contextId"] = world
+                .get("executionContextId")
+                .context("Missing snapshot context")?
+                .clone();
+        }
+        let res = cdp.send(Some(&sid), "Runtime.evaluate", params).await?;
         if let Some(exc) = res.get("exceptionDetails") {
             let msg = exc
                 .pointer("/exception/description")
@@ -1850,31 +1868,51 @@ impl VaultBrowser {
         Ok(res.pointer("/result/value").cloned().unwrap_or(Value::Null))
     }
 
+    async fn with_control(&self, tab_id: &str, selector: &str, body: &str) -> Result<Value> {
+        let is_ref = selector.starts_with("@e");
+        let key = serde_json::to_string(selector)?;
+        let lookup = if is_ref {
+            format!("globalThis.snapshotRefs?.get({key})")
+        } else {
+            format!("document.querySelector({key})")
+        };
+        let js = format!(
+            "(() => {{ const el = {lookup}; if (!el?.isConnected || el.ownerDocument !== document) return null; {body} }})()"
+        );
+        let value = self.evaluate(tab_id, &js, is_ref).await?;
+        if value.is_null() {
+            let msg = if is_ref {
+                "Unknown or stale element ref. Take a new snapshot of this tab."
+            } else {
+                "Selector not found"
+            };
+            bail!(crate::sync::bad_request(msg));
+        }
+        Ok(value)
+    }
+
     pub async fn click(&self, tab_id: &str, req: ClickRequest) -> Result<TabScreenshot> {
         let (cdp, sid) = self.session_for_target(tab_id).await?;
-        let selector = req
-            .selector
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .map(serde_json::to_string)
-            .transpose()?;
-        let (x, y) = if let Some(selector) = &selector {
-            let js = format!(
-                r#"(() => {{
-                const el = document.querySelector({selector});
-                if (!el) throw new Error('Selector not found');
-                el.scrollIntoView({{block:'center', inline:'center', behavior:'instant'}});
-                for (const rect of el.getClientRects()) {{
+        let selector = req.selector.as_deref().filter(|s| !s.trim().is_empty());
+        let (x, y) = if let Some(selector) = selector {
+            let point = self
+                .with_control(
+                    tab_id,
+                    selector,
+                    r#"
+                el.scrollIntoView({block:'center', inline:'center', behavior:'instant'});
+                for (const rect of el.getClientRects()) {
                     const left = Math.max(0, rect.left), right = Math.min(innerWidth, rect.right);
                     const top = Math.max(0, rect.top), bottom = Math.min(innerHeight, rect.bottom);
                     if (right <= left || bottom <= top) continue;
                     const x = (left + right) / 2, y = (top + bottom) / 2;
                     if (el.contains(document.elementFromPoint(x, y))) return [x, y];
-                }}
+                }
                 throw new Error('Element is hidden or covered');
-            }})()"#
-            );
-            serde_json::from_value::<(f64, f64)>(self.eval(tab_id, &js).await?)?
+            "#,
+                )
+                .await?;
+            serde_json::from_value::<(f64, f64)>(point)?
         } else if let (Some(x), Some(y)) = (req.x, req.y) {
             (x, y)
         } else {
@@ -1887,10 +1925,8 @@ impl VaultBrowser {
         )
         .await?;
         if let Some(selector) = selector {
-            let hit = format!(
-                "document.querySelector({selector})?.contains(document.elementFromPoint({x}, {y}))"
-            );
-            if self.eval(tab_id, &hit).await? != true {
+            let hit = format!("return el.contains(document.elementFromPoint({x}, {y}));");
+            if self.with_control(tab_id, selector, &hit).await? != true {
                 bail!("Element is hidden or covered after hovering");
             }
         }
@@ -1909,11 +1945,18 @@ impl VaultBrowser {
     pub async fn type_text(&self, tab_id: &str, req: TypeRequest) -> Result<TabScreenshot> {
         let (cdp, sid) = self.session_for_target(tab_id).await?;
         if let Some(selector) = req.selector.as_deref().filter(|s| !s.trim().is_empty()) {
-            let sel_json = serde_json::to_string(selector)?;
-            let js = format!(
-                "(() => {{ const el = document.querySelector({sel_json}); if (!el) throw new Error('Selector not found'); el.focus(); return true; }})()"
-            );
-            self.eval(tab_id, &js).await?;
+            let focused = self
+                .with_control(
+                    tab_id,
+                    selector,
+                    "el.focus(); return document.activeElement === el && el.isConnected;",
+                )
+                .await?;
+            if focused != true {
+                bail!(crate::sync::bad_request(
+                    "Selected element did not receive focus"
+                ));
+            }
         }
         if !req.text.is_empty() {
             cdp.send(Some(&sid), "Input.insertText", json!({ "text": req.text }))

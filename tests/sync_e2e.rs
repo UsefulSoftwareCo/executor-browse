@@ -3691,3 +3691,84 @@ async fn headless_snapshot_names_controls_from_their_html_labels() -> Result<()>
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn headless_snapshot_refs_follow_the_same_control_or_expire() -> Result<()> {
+    let data = tempfile::tempdir()?;
+    let app = start_app().await?;
+    let daemon = Daemon::start(data.path()).await?;
+    let api = &daemon.api;
+    let opened = api.open(&app.app_url(), None).await?;
+    let tab = opened["tabId"].as_str().context("tabId")?;
+    let form = r#"document.body.innerHTML = `
+        <input id="attendee" onchange="window.saved=this.value">
+        <button onclick="window.result=window.saved">Save</button>
+    `; true"#;
+    api.eval(tab, form).await?;
+    let snapshot = "/v1/tools/browser_snapshot";
+    let action = "/v1/tools/browser_action";
+    let target = json!({"target":"headless","tabId":tab});
+    let controls = api.post(snapshot, &target).await?;
+    let input = controls["elements"][0]["ref"].as_str().context("input")?;
+    let save = controls["elements"][1]["ref"].as_str().context("button")?;
+    api.eval(
+        tab,
+        "document.body.prepend(document.createElement('input')); true",
+    )
+    .await?;
+    let mut edit =
+        json!({"target":"headless","tabId":tab,"action":"type","selector":input,"text":"Lark"});
+    api.post(action, &edit).await?;
+    let click = json!({"target":"headless","tabId":tab,"action":"click","selector":save});
+    api.post(action, &click).await?;
+    assert_eq!(api.eval(tab, "window.result").await?, "Lark");
+    assert_eq!(
+        api.eval(tab, "document.querySelector('input').value")
+            .await?,
+        ""
+    );
+
+    let other = api.open(&app.app_url(), None).await?;
+    let other_tab = other["tabId"].as_str().context("second tab")?;
+    assert_ne!(tab, other_tab);
+    api.eval(other_tab, form).await?;
+    edit["tabId"] = json!(other_tab);
+    api.post(snapshot, &json!({"target":"headless","tabId":other_tab}))
+        .await?;
+    let stale = |err: anyhow::Error| {
+        let msg = err.to_string();
+        assert!(msg.contains("400") && msg.contains("new snapshot"), "{msg}");
+    };
+    stale(api.post(action, &edit).await.unwrap_err());
+    assert_eq!(api.eval(other_tab, "attendee.value").await?, "");
+    edit["tabId"] = json!(tab);
+    api.eval(tab, "attendee.replaceWith(attendee.cloneNode()); true")
+        .await?;
+    stale(api.post(action, &edit).await.unwrap_err());
+    api.post(snapshot, &target).await?;
+    stale(api.post(action, &click).await.unwrap_err());
+
+    api.eval(
+        tab,
+        r#"document.body.innerHTML = `
+        <input onfocus="document.querySelector('textarea').focus()"><textarea></textarea>
+    `; true"#,
+    )
+    .await?;
+    let fresh = api.post(snapshot, &target).await?;
+    edit["selector"] = fresh["elements"][0]["ref"].clone();
+    let redirected = api.post(action, &edit).await.unwrap_err().to_string();
+    assert!(redirected.contains("did not receive focus"), "{redirected}");
+    assert_eq!(
+        api.eval(tab, "document.querySelector('textarea').value")
+            .await?,
+        ""
+    );
+    assert_eq!(
+        api.eval(tab, "typeof globalThis.snapshotRefs").await?,
+        "undefined"
+    );
+    api.open(&app.app_url(), Some(tab)).await?;
+    stale(api.post(action, &edit).await.unwrap_err());
+    daemon.stop_cleanly().await
+}

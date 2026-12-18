@@ -86,6 +86,8 @@ sq --target headless snapshot --tab ID
 sq --target headless close-tab ID
 ```
 
+On a headless form, use the `ref` returned for a control in the latest snapshot of that tab. For example, if the field has ref `@e1`, run `sq --target headless type "Sample" --tab ID --selector @e1`. Use the button’s ref with `sq --target headless click --tab ID --selector REF`. Take a fresh snapshot after navigation or if the page replaces a control.
+
 To connect an agent over **Model Context Protocol (MCP)**, use **Agent Access** in Executor Browse or [create a scoped token with the companion](docs/companion.md#connect-an-agent). For the standalone companion, name the stdio server `executor-browse`, run `sq mcp` and supply the token as `SQ_TOKEN` through your client’s secret manager. Reconnect and check for `browser_open_tab`.
 
 ## What gets shared

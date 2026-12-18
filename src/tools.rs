@@ -107,7 +107,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "browser_snapshot",
-            "description": "Interactive elements and visible text of a tab.",
+            "description": "Interactive elements and visible text of a tab. Headless refs work as selectors on that tab until its next snapshot or navigation.",
             "inputSchema": schema(&[("tabId", TAB_PROP), ("identity", IDENTITY_PROP), ("vault", VAULT_PROP), ("target", TARGET_PROP)], &[]),
         },
         {
@@ -128,7 +128,7 @@ pub fn tool_definitions() -> Value {
             "description": "Interact with a tab: click (selector or x,y), type (text, optional selector), press (key), navigate (url) or scroll (x,y,deltaX,deltaY).",
             "inputSchema": schema(&[
                 ("action", r#"{ "type": "string", "enum": ["click", "type", "press", "navigate", "scroll"] }"#),
-                ("selector", r#"{ "type": "string" }"#),
+                ("selector", r#"{ "type": "string", "description": "CSS selector or a ref from the latest headless snapshot of this tab, such as @e1" }"#),
                 ("x", r#"{ "type": "number" }"#),
                 ("y", r#"{ "type": "number" }"#),
                 ("deltaX", r#"{ "type": "number" }"#),
