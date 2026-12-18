@@ -477,6 +477,12 @@ test("live tab commands honor negotiated permissions and exclude incognito and b
   );
   assert.equal(ws.sent.at(-1).ok, false);
   assert.equal(other.tabs.length, 0);
+  other.tabs.push({ id: 8, active: true, url });
+  await ws.receive(remote("CommandRequest", {
+    requestId: "no-action", method: "browser_action", params: { action: "navigate", url },
+  }));
+  assert.equal(ws.sent.at(-1).error, "Tab commands are disabled.");
+  assert.equal(other.calls.some(([name]) => name === "tabs.update"), false);
 });
 
 test("the extension never requests network rule permissions", () => {
