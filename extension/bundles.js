@@ -365,7 +365,10 @@ function cancelCapture(s, site) {
 function resetCapture(s, site) {
   cancelCapture(s, site);
   const warning = s.captureWarnings.get(site);
-  if (warning) s.captureWarnings.set(site, { issue: warning.issue });
+  if (warning) {
+    const { issue, warningId, dismissed, browserSession, tabId } = warning;
+    s.captureWarnings.set(site, { issue, warningId, dismissed, browserSession, tabId });
+  }
 }
 
 function scheduleCapture(s, site, cycle, delay) {
@@ -403,7 +406,11 @@ async function warnCapture(s, site, cycle, issue) {
   const minimum = attempts === 1 ? 250 : 1000;
   const delay = cooldown ? 900000 : minimum + Math.floor(Math.random() * (minimum + 1));
   const retryAt = Date.now() + delay;
+  const previous = s.captureWarnings.get(site);
+  const repeat = attempts > 1 && previous?.issue.origin === issue.origin && previous.issue.code === issue.code;
   s.captureWarnings.set(site, {
+    warningId: repeat ? previous.warningId : crypto.randomUUID(),
+    dismissed: repeat && previous.dismissed,
     issue, attempts, retryAt, cooldown, browserSession: s.browserSession, tabId: cycle.tabs.get(issue.origin),
   });
   if (cooldown) {

@@ -127,12 +127,9 @@
               ><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-right" /></svg
             ></span>
           </button>
-          <div class="row" id="captureWarning" role="status" hidden>
-            <span class="grow">
-              <strong id="warningCount"></strong>
-              <span class="desc" id="warningReason"></span>
-            </span>
-            <button class="prompt" id="retryCapture" type="button" hidden>Retry</button>
+          <div class="row" id="captureWarning" hidden>
+            <strong id="warningCount" role="status"></strong>
+            <div id="warningList"></div>
           </div>
           <p class="help" id="siteSharing" hidden>
             Turning sync back on can share visits and bookmarks saved while this site was excluded.
@@ -400,6 +397,15 @@
       <p id="feedback" role="status" hidden></p>
       <textarea id="copyFallback" hidden readonly aria-label="Text to copy"></textarea>
     </main>
+    <template id="warningTemplate">
+      <div>
+        <div class="grow"><strong></strong><span class="desc"></span></div>
+        <div class="warningActions">
+          <button type="button" class="retryCapture">Retry</button>
+          <button type="button" class="dismissCapture">Dismiss</button>
+        </div>
+      </div>
+    </template>
     <template id="conflictTemplate">
       <div class="row">
         <span class="grow"><span class="nm"></span><span class="desc"></span></span>

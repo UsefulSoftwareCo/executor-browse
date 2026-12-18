@@ -416,6 +416,35 @@ function renderConflicts(items) {
   if (!items.length) root();
 }
 
+function renderWarnings(warnings, activeOrigin) {
+  $("captureWarning").hidden = !warnings.length;
+  $("warningCount").textContent = warnings.length === 1 ? "1 site needs attention" : warnings.length + " sites need attention";
+  const list = $("warningList");
+  const rows = new Map(Array.from(list.children, (row) => [row.dataset.id, row]));
+  for (const { warningId, origin, reason } of warnings) {
+    const active = origin === activeOrigin;
+    let row = rows.get(warningId);
+    if (!row) {
+      row = $("warningTemplate").content.firstElementChild.cloneNode(true);
+      row.dataset.id = warningId;
+      row.querySelector("strong").textContent = origin;
+      const dismiss = row.querySelector(".dismissCapture");
+      dismiss.setAttribute("aria-label", "Dismiss " + origin);
+      dismiss.onclick = () => action({ type: "dismissCaptureWarning", origin, warningId });
+      row.querySelector(".retryCapture").onclick = () => action({ type: "retryCapture", origin });
+      list.append(row);
+    }
+    if (active && row !== list.firstElementChild) list.prepend(row);
+    rows.delete(warningId);
+    row.querySelector(".desc").textContent = active ? reason + " Saved storage is unchanged." : reason;
+    row.querySelector(".dismissCapture").disabled = working || state.paused;
+    const retry = row.querySelector(".retryCapture");
+    retry.hidden = !active;
+    retry.disabled = working || state.paused || !state.summary;
+  }
+  rows.forEach((row) => row.remove());
+}
+
 function render() {
   if (!view || (!state.consented && view !== "setup")) return show(state.consented ? "home" : "setup", false);
   if (view === "setup") {
@@ -491,15 +520,7 @@ function render() {
       .setAttribute("href", paused ? "#i-play" : "#i-pause");
     $(id).disabled = working || typeof paused !== "boolean";
   }
-  const warnings = state.captureWarnings || [];
-  const warning = site && !exclusion && warnings.find((w) => w.origin === site.origin);
-  $("captureWarning").hidden = !warnings.length;
-  $("warningCount").textContent = warnings.length === 1 ? "1 site needs attention" : warnings.length + " sites need attention";
-  $("warningReason").textContent = warning
-    ? warning.reason + " Saved storage is unchanged."
-    : "Open an affected site to retry.";
-  $("retryCapture").hidden = !warning;
-  $("retryCapture").disabled = working || paused || !summary;
+  renderWarnings(state.captureWarnings || [], site && !exclusion && site.origin);
   $("site").hidden = !site;
   $("siteSharing").hidden = !exclusion;
   if (exclusion) $("site").setAttribute("aria-describedby", "siteSharing");
@@ -681,7 +702,6 @@ $("pause").onclick = $("settingsPause").onclick = () =>
     root();
     if (!site) readSite().then(render);
   });
-$("retryCapture").onclick = () => action({ type: "retryCapture", origin: site.origin });
 $("sync").onclick = () => action({ type: "sync" }, () => root());
 $("later").onclick = () => {
   dismissed = true;

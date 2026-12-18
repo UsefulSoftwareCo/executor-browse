@@ -88,9 +88,9 @@ function status() {
     conflicts: [...conflicts.values()],
     recoveryOrigin,
     captureWarnings: [...(current?.captureWarnings || [])]
-      .filter(([, warning]) => allowed(warning.issue.origin))
-      .map(([siteKey, { issue, attempts, retryAt, cooldown }]) => ({
-        siteKey, ...captureIssue(issue.origin, issue.code, issue), attempts, retryAt, cooldown,
+      .filter(([, warning]) => !warning.dismissed && allowed(warning.issue.origin))
+      .map(([siteKey, { issue, warningId, attempts, retryAt, cooldown }]) => ({
+        siteKey, warningId, ...captureIssue(issue.origin, issue.code, issue), attempts, retryAt, cooldown,
       })),
     pendingReloadOrigins: current ? [...current.pending.keys()] : [],
     failedRestores: Object.fromEntries(
@@ -327,6 +327,7 @@ async function start(prepared, restoredAccess = false) {
     return;
   }
   guard(s);
+  for (const warning of s.captureWarnings.values()) warning.warningId ??= crypto.randomUUID();
   // An excluded site keeps no capture state, even if it was excluded while paused.
   const excluded = [...s.captureWarnings].filter(([, { issue }]) => !allowed(issue.origin));
   if (excluded.length) {
@@ -365,11 +366,24 @@ async function start(prepared, restoredAccess = false) {
       origin = undefined;
     }
     const left = (from) => !url || origin !== from;
+    let changed = false;
+    for (const [site, warning] of s.captureWarnings) {
+      if (warning.browserSession !== s.browserSession || warning.tabId !== tabId || !left(warning.issue.origin)) continue;
+      // Chrome can report an interrupted injection before reporting the tab's departure.
+      if (warning.issue.code === "INJECTION_INTERRUPTED") {
+        warning.issue = captureIssue(warning.issue.origin, "DOCUMENT_GONE");
+        warning.dismissed = true;
+        changed = true;
+      }
+      delete warning.tabId;
+      resetCapture(s, site);
+    }
     for (const [site, cycle] of s.captures) {
       if ([...cycle.tabs].some(([from, id]) => id === tabId && left(from))) resetCapture(s, site);
     }
-    for (const [site, warning] of s.captureWarnings) {
-      if (warning.tabId === tabId && left(warning.issue.origin)) resetCapture(s, site);
+    if (changed) {
+      paint();
+      saveState(s).catch((e) => report(s, e));
     }
   }
   listen(s, chrome.tabs.onRemoved, (tabId) => invalidateTab(tabId));
@@ -879,6 +893,17 @@ async function popup(msg) {
   guard(s);
   const post = (path, body) => api(path, config, body);
   switch (msg.type) {
+    case "dismissCaptureWarning": {
+      const site = allowed(msg.origin) && siteKeyForHost(new URL(msg.origin).hostname);
+      const warning = s.captureWarnings.get(site);
+      if (warning && warning.issue.origin === msg.origin && warning.warningId === msg.warningId) {
+        // A failed read still protects saved storage from cookie-only snapshots.
+        warning.dismissed = true;
+        await saveState(s);
+        await paint();
+      }
+      return status();
+    }
     case "sync":
       await sync(s);
       await refreshDevices(s).catch(() => {});

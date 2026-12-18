@@ -296,6 +296,71 @@ test("closing, navigating, pausing or excluding cancels scheduled and in-flight 
   }
 });
 
+test("a callback tab closing just after an interrupted read retires its warning across restarts", async () => {
+  const { f, socket } = await fixture();
+  const callback = "http://127.0.0.1:49152";
+  f.tabs[0].url = callback + "/callback?code=" + secret;
+  f.chrome.scripting.executeScript = async () => { throw Error("Frame removed " + secret); };
+  const result = await sync(f);
+  assert.equal(result.captureWarnings[0].origin, callback);
+  assert.equal(result.captureWarnings[0].code, "INJECTION_INTERRUPTED");
+  safe(result);
+  const saved = Promise.withResolvers();
+  const set = f.chrome.storage.local.set;
+  f.chrome.storage.local.set = async (items) => {
+    await set(items);
+    if (items["sync:personal"]) saved.resolve();
+  };
+  f.tabs.pop();
+  f.emit("tabs.onRemoved", tab.id);
+  await saved.promise;
+  assert.deepEqual((await status(f)).captureWarnings, []);
+  assert.equal(f.badge, "+");
+  const restarted = await worker(f.stored, {}, f.session);
+  assert.deepEqual((await status(restarted)).captureWarnings, []);
+  assert.deepEqual((await status(restarted)).excludedSites, []);
+  f.cookies.push({ ...cookie, domain: "127.0.0.1" });
+  await sync(f);
+  assert.equal(pushes(socket).at(-1).preserveOrigins, true);
+});
+
+test("dismissal targets one warning and leaves capture retries and storage protection intact", async () => {
+  const { f, socket } = await fixture();
+  const other = "https://other.test";
+  f.tabs.push({ id: 9, url: other });
+  f.chrome.scripting.executeScript = async ({ args: [source] }) =>
+    failure(source === other ? "LOCAL_STORAGE_DENIED" : "IDB_BLOCKED", source);
+  const [first, second] = (await sync(f)).captureWarnings;
+  const dismiss = (warning, target = warning.origin) =>
+    f.message({ type: "dismissCaptureWarning", origin: target, warningId: warning.warningId });
+  await dismiss(first, "https://other.example.org");
+  await dismiss(first, other);
+  await dismiss({ origin });
+  assert.deepEqual((await status(f)).captureWarnings, [first, second]);
+  const result = await dismiss(first);
+  assert.deepEqual(result.captureWarnings, [second]);
+  assert.deepEqual(result.excludedSites, []);
+  assert.deepEqual(pushes(socket), []);
+  await f.tick(500);
+  assert.deepEqual((await status(f)).captureWarnings, [second]);
+  f.chrome.scripting.executeScript = async () => failure("OPFS_BUSY");
+  await f.tick(2000);
+  const [next] = (await status(f)).captureWarnings;
+  assert.equal(next.code, "OPFS_BUSY");
+  assert.equal(next.attempts, 3);
+  await dismiss(first);
+  assert.deepEqual((await status(f)).captureWarnings, [next, second]);
+  f.tabs.shift();
+  f.emit("tabs.onRemoved", tab.id);
+  await dismiss(next);
+  const restart = await worker(f.stored, {}, f.session);
+  assert.deepEqual((await status(restart)).captureWarnings, [second]);
+  f.cookies.push(cookie);
+  await sync(f);
+  assert.equal(pushes(socket).at(-1).preserveOrigins, true);
+  safe(f.stored);
+});
+
 test("partial multi-origin failures preserve all files, isolate healthy sites and survive cookie-only acknowledgments", async () => {
   const { f, socket } = await fixture();
   const other = "https://second.example.org";

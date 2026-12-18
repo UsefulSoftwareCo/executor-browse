@@ -91,6 +91,10 @@ try {
               window.retryOrigin = msg.origin;
               model.captureWarnings = [];
               return structuredClone(model);
+            case "dismissCaptureWarning":
+              window.dismissedWarning = msg;
+              model.captureWarnings = model.captureWarnings.filter((w) => w.warningId !== msg.warningId);
+              return structuredClone(model);
             case "applyPendingOrigin":
               model.pendingReloadOrigins = [];
               return { ok: true, reloaded: true };
@@ -201,20 +205,37 @@ try {
   await shot("home");
   await update(() => {
     model.captureWarnings = [
-      { origin: "https://other.test", reason: "Other site only" },
-      { origin: "https://example.org", reason: "Another connection blocked the database." },
+      { warningId: "callback", origin: "http://127.0.0.1:49152", reason: "Chrome interrupted the page read." },
+      { warningId: "db", origin: "https://example.org", reason: "Another connection blocked the database." },
     ];
   });
   await title("Sync is on");
   assert.equal(await page.innerText("#warningCount"), "2 sites need attention");
-  assert.equal(await page.innerText("#warningReason"), "Another connection blocked the database. Saved storage is unchanged.");
+  assert.match(await page.innerText("#captureWarning"), /http:\/\/127\.0\.0\.1:49152/);
+  assert.match(await page.innerText("#captureWarning"), /https:\/\/example\.org/);
+  assert.equal(await page.getByRole("button", { name: "Retry" }).count(), 1);
+  assert.equal(await page.innerText("#warningList > :first-child .desc"), "Another connection blocked the database. Saved storage is unchanged.");
   assert.equal(await page.isVisible("#copyIssue"), false);
   await shot("warning");
-  await update(() => model.captureWarnings.shift());
+  await page.getByRole("button", { name: "Dismiss http://127.0.0.1:49152" }).click();
+  assert.deepEqual(await page.evaluate(() => window.dismissedWarning), {
+    type: "dismissCaptureWarning", origin: "http://127.0.0.1:49152", warningId: "callback",
+  });
   assert.equal(await page.innerText("#warningCount"), "1 site needs attention");
-  await click("#retryCapture");
+  await click(".retryCapture");
   await page.waitForSelector("#captureWarning", { state: "hidden" });
   assert.equal(await page.evaluate(() => window.retryOrigin), "https://example.org");
+  await title("Up to date");
+  await update(() => {
+    model.captureWarnings = [{
+      warningId: "other", origin: "https://" + "x".repeat(62) + ".test:8080", reason: "Other site only",
+    }];
+  });
+  assert.equal(await page.isVisible(".retryCapture"), false);
+  assert.match(await page.innerText("#captureWarning"), /Other site only/);
+  await shot("warning-other");
+  await page.getByRole("button", { name: /^Dismiss https:\/\/x/ }).click();
+  await page.waitForSelector("#captureWarning", { state: "hidden" });
   await title("Up to date");
   await update(() => {
     model.summary.syncProgress = {
