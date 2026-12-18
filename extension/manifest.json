@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Executor Browse",
-  "version": "0.10.5",
+  "version": "0.10.6",
   "homepage_url": "https://executor.sh/browse",
   "description": "Sync history, bookmarks, signed-in sessions and site data with paired devices using the local sq companion.",
   "icons": {
