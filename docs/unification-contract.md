@@ -152,11 +152,11 @@ Rebinding a context requires access to its current and new Identities. Each MCP 
 8. `browser_screenshot` — `{ tabId?, vault?, target? }`
 9. `browser_eval` — `{ expression, tabId?, vault?, target? }`
 10. `browser_action` — `{ action: "click"|"type"|"press"|"navigate"|"scroll", selector?, x?, y?, text?, enter?, key?, deltaX?, deltaY?, url?, tabId?, vault?, target? }`
-11. `browser_fetch` — `{ url, method?, headers?, body?, vault?, target? }`
+11. `browser_fetch` — `{ url, method?, headers?, body?, vault?, target?, via? }` (`via`: `"auto" | "browser" | "daemon"`, default `"auto"`). `"daemon"` uses the daemon's synced cookie jar (returns HTTP 409 for device-bound/DBSC sites); `"browser"` runs the fetch inside the identity's headless Chromium so device-bound sessions refresh in place; `"auto"` routes device-bound sites through `"browser"` and all other sites through `"daemon"`.
 12. `browser_origins` — `{ vault?, query? }`
 13. `browser_conflicts` — `{ vault?, action?: "list"|"restore"|"dismiss", conflictId? }`
 
-Target `"auto"` routing order: attached live `native` Executor Browse → attached `extension` (if `tab-commands` supported) → vault's headless Chromium (`<data_dir>/profiles/<vault_id>`).
+Target `"auto"` routing order: attached live `native` Executor Browse → attached `extension` (if `tab-commands` supported) → vault's headless Chromium (`<data_dir>/profiles/<vault_id>`). Passing `target: null` is rejected with HTTP 400. Passing `strict: true` forbids fallback and requires an explicit target (and `peerTarget` when targeting a paired device, rejecting invalid `peerTarget` values).
 
 On the extension target, `browser_action` uses bundled DOM operations in the main frame and the tabs API for navigation. Clicks and key events are synthetic. A key press delivers keydown and keyup to page handlers. Browser shortcuts and default actions such as implicit form submission may require native or headless input. Navigation acknowledges the requested URL before the page finishes loading.
 
@@ -164,10 +164,16 @@ When a paired device targets the packaged Executor Browse app, tab commands requ
 
 Paired commands return `target: "peer"` and `deviceId`. The `peerTarget` field identifies the route chosen by that device (`native`, `extension` or `headless`). Closing Chrome or pausing the extension can leave a standalone companion connected with only its headless browser available. Tab IDs belong to the browser that issued them. List tabs again when the route changes, or reconnect the original browser to use its tabs.
 
+### Device-Bound Sessions (DBSC) & Takeover
+- **Local protection store:** Device-bound sites are persisted per device in `<data_dir>/squishy-local-sites.json` (`0600` permissions, atomic writes, fail-closed on corruption). Protected sites never sync cookies out or accept remote cookie overwrites.
+- **CLI commands:** `sq dbsc` / `sq dbsc sites` / `sq dbsc protect <site>` / `sq dbsc unprotect <site>` manage device-local DBSC state and report platform capability tier. `sq login <url>` starts an interactive remote takeover session on the host's Chromium profile using a fragment-scoped token (`#token`), first-frame WebSocket auth, `X-Takeover-Token` finish auth, and a whole-identity HTTP 423 lock while the human sign-in is active. Sites whose cookies are created or updated in that profile during takeover (including SSO/IdP domains) are automatically protected on finish.
+
 ## 6. Chrome Extension Requirements (Full Sync + Store Readiness)
 
-- **Zero traffic before consent:** Fresh install starts `consented: false`, `paused: true`. Zero HTTP/WS calls, zero cookie/bookmark/history reads until user explicitly opts in, binds a `vault_id` (Identity), and links local `sq`.
+- **Zero traffic before consent:** Fresh install starts `consented: false`, `paused: true`. Zero HTTP/WS calls, zero cookie/bookmark/history reads until user explicitly opts in, binds a `vault_id` (Identity), and links local `sq`. `webRequest` is observe-only: its `onHeadersReceived` listener is registered at top level so MV3 wakes on the first event, but all signals are ignored and nothing is read or stored before consent.
 - **Atomic non-destructive restore:** Snapshot existing local `localStorage`/IDB/OPFS before replacing; on any error/quota/lock/cancellation, restore the original snapshot, report failure in popup, never emit false success.
+- **Zero-click automatic safe restore:** Incoming site bundles apply automatically with zero clicks once no open tab of the site has active typing, focused editable elements, uncommitted form edits, or recent user interaction. Busy tabs defer cleanly and apply automatically on the next safe navigation, tab switch, or periodic check without overwriting in-progress edits.
+- **Device-bound (DBSC) session protection:** Observe-only `webRequest.onHeadersReceived` header detection (`Secure-Session-Registration`, `Secure-Session-Challenge`) records device-bound sites in a single profile-scoped encrypted record (`bound:profile`) created lazily on first protected site after consent. Protected sites' cookies never leave the device across unlink/relink or identity changes.
 - **Real pause:** Closes WS immediately, cancels all pending/staged hydrations, disarms all DNR rules, blocks both directions across browser restarts.
 - **Bidirectional bookmarks & history** with echo guards.
 - **Store metadata:** Manifest description `<= 132` chars, bundled 128×128 icon, no hardcoded developer hostnames.
