@@ -3,6 +3,7 @@
 // found in the LICENSE file.
 
 #include "chrome/browser/executor/squishy_sync/page_eval.h"
+#include "chrome/browser/executor/squishy_sync/protocol.h"
 
 #include <algorithm>
 #include <optional>
@@ -132,7 +133,8 @@ constexpr std::string_view kSnapshotScript = R"JS((() => {
 })())JS";
 
 bool IsAgentPage(const GURL& url, bool is_webui) {
-  return !is_webui && url.is_valid() && url.SchemeIsHTTPOrHTTPS();
+  return !is_webui && url.is_valid() && url.SchemeIsHTTPOrHTTPS() &&
+         !v1::IsTakeoverUrl(url);
 }
 
 bool IsAgentFrame(content::RenderFrameHost* frame) {

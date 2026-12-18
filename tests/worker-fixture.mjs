@@ -51,7 +51,19 @@ export async function worker(stored = {}, routes = {}, session = {}, onWake) {
     return result;
   };
   let badge, popup;
+  // Record each header filter so tests can check what the worker observes.
+  const headerEvent = event("webRequest.onHeadersReceived");
+  const headerFilters = [];
   const chrome = {
+    webRequest: {
+      onHeadersReceived: {
+        ...headerEvent,
+        addListener(fn, filter, extra) {
+          headerFilters.push(structuredClone({ filter, extra }));
+          headerEvent.addListener(fn);
+        },
+      },
+    },
     runtime: {
       getURL: (path) => "chrome-extension://fixture/" + path,
       sendNativeMessage: async (host, request) => {
@@ -279,6 +291,7 @@ export async function worker(stored = {}, routes = {}, session = {}, onWake) {
     nextSocket: () => nextSocket.promise,
     advance: (ms) => { elapsed += ms; },
     timers,
+    headerFilters,
     message,
     emit,
     tick,

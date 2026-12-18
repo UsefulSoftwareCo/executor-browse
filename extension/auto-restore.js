@@ -1,0 +1,208 @@
+"use strict";
+
+// A remote update to a site's storage takes effect when its tab reloads. Apply
+// it without a click once every open tab of the site shows no sign of the
+// user's work, and otherwise wait for the next page load, tab switch or worker
+// start. A failed attempt backs off and waits for a fresh page load, so a
+// broken update never reloads a tab over and over.
+const AUTO_RESTORE_DELAY = 300;
+const AUTO_RETRY_BASE = 30 * 1000;
+const AUTO_RETRY_MAX = 30 * 60 * 1000;
+const AUTO_RESTORE_ATTEMPTS = 4;
+const AUTO_RECENT_EDIT = 15 * 1000;
+
+// The page probe found unsaved work, or the tab changed before the restore
+// began. Nothing changed, so this is never reported as a failure.
+class AutoRestoreBusy extends Error {}
+
+// Runs in the page's isolated world and must stay self-contained. It reads
+// form state only, never values, and reports nothing but a coarse reason.
+function isTabSafeForAutoRestore(expected, recentMs) {
+  const busy = (reason) => ({ safe: false, reason });
+  try {
+    if (location.origin !== expected) return busy("navigated");
+    const skipped = new Set(["button", "submit", "reset", "image", "hidden"]);
+    const editable = (el) => {
+      if (!el || el.nodeType !== 1) return false;
+      if (el.isContentEditable) return true;
+      const tag = String(el.localName || el.tagName || "").toLowerCase();
+      if (tag === "textarea" || tag === "select") return true;
+      return tag === "input" && !skipped.has(String(el.type || "text").toLowerCase());
+    };
+    // Stay in this document's isolated world, so later probes see edits made
+    // after the first one, including edits whose value now looks unchanged.
+    const key = Symbol.for("executor-browse.auto-restore");
+    let watch = globalThis[key];
+    if (!watch) {
+      watch = globalThis[key] = { dirty: false, lastEdit: 0 };
+      const mark = (event) => {
+        if (!editable(event.composedPath?.()[0] || event.target)) return;
+        watch.lastEdit = Date.now();
+        if (event.type !== "focusin") watch.dirty = true;
+      };
+      for (const type of ["keydown", "input", "change", "paste", "cut", "drop", "compositionstart", "focusin"])
+        document.addEventListener(type, mark, { capture: true, passive: true });
+      // A submitted or reset form no longer holds unsaved input.
+      const clean = () => { watch.dirty = false; };
+      document.addEventListener("submit", clean, { capture: true, passive: true });
+      document.addEventListener("reset", clean, { capture: true, passive: true });
+    }
+    let active = document.activeElement;
+    while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+    if (editable(active)) return busy("focused");
+    // Focus inside an embedded frame can be an editor this probe cannot read.
+    const activeTag = String(active?.localName || "").toLowerCase();
+    if ((activeTag === "iframe" || activeTag === "frame") && document.hasFocus?.()) return busy("focused");
+    if (watch.dirty) return busy("edited");
+    const checkFormFields = (root) => {
+      for (const el of root.querySelectorAll("input, textarea, select")) {
+        const tag = String(el.localName || el.tagName || "").toLowerCase();
+        const type = String(el.type || "text").toLowerCase();
+        let changed = false;
+        if (tag === "select") {
+          const options = Array.from(el.options || []);
+          if (el.multiple) changed = options.some((o) => Boolean(o.selected) !== Boolean(o.defaultSelected));
+          else {
+            let initial = -1;
+            options.forEach((o, i) => { if (o.defaultSelected) initial = i; });
+            if (initial < 0 && !(el.size > 1)) initial = options.findIndex((o) => !o.disabled);
+            changed = el.selectedIndex !== initial;
+          }
+        } else if (tag === "textarea") changed = el.value !== el.defaultValue;
+        else if (skipped.has(type)) continue;
+        else if (type === "checkbox" || type === "radio") changed = el.checked !== el.defaultChecked;
+        else if (type === "file") changed = el.files?.length > 0;
+        else changed = el.value !== el.defaultValue;
+        if (changed) return true;
+      }
+      for (const host of root.querySelectorAll("*")) {
+        if (host.shadowRoot && checkFormFields(host.shadowRoot)) return true;
+      }
+      return false;
+    };
+    if (checkFormFields(document)) return busy("edited");
+    if (document.visibilityState === "visible") {
+      if (watch.lastEdit && Date.now() - watch.lastEdit < recentMs) return busy("recent");
+      if (navigator.userActivation?.isActive) return busy("recent");
+    }
+    return { safe: true };
+  } catch {
+    return busy("unknown");
+  }
+}
+
+// Anything but an explicit answer from the expected document counts as busy.
+async function tabIsSafe(s, target, origin) {
+  let results;
+  try {
+    results = await chrome.scripting.executeScript({
+      target, func: isTabSafeForAutoRestore, args: [origin, AUTO_RECENT_EDIT],
+    });
+  } catch {
+    results = null;
+  }
+  guard(s);
+  if (!Array.isArray(results) || results.length !== 1) return false;
+  const [{ result, documentId }] = results;
+  if (target.documentIds && documentId !== target.documentIds[0]) return false;
+  return result?.safe === true;
+}
+
+function originOf(url) {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return undefined;
+  }
+}
+
+function autoRestoreAllowed(s, origin, pending) {
+  if (s !== current || !enabled() || !s.accepted || !pending || s.pending.get(origin) !== pending) return false;
+  if (pending.recovery || pending.deferAutoRestore || !allowed(origin)) return false;
+  if (s.restores.size || [...s.pending.values()].some((p) => p.recovery)) return false;
+  if (s.sentBundles.has(pending.siteKey) || s.failedSites.has(pending.siteKey)) return false;
+  // Restores that would fail before changing anything are left for the user.
+  if (pending.data.opfsComplete !== true) return false;
+  if (pending.data.opfs?.some((file) => file.rootHash) && !s.accepted.has("opfs-ranges")) return false;
+  if (pending.error || pending.autoFailures) {
+    if (!pending.autoRetryReady || (pending.autoFailures || 0) >= AUTO_RESTORE_ATTEMPTS) return false;
+    if (Date.now() < (pending.autoRetryAfter || 0)) return false;
+  }
+  return true;
+}
+
+function noteRestoreFailure(pending) {
+  pending.autoFailures = (pending.autoFailures || 0) + 1;
+  pending.autoRetryAfter = Date.now() + Math.min(AUTO_RETRY_MAX, AUTO_RETRY_BASE * 2 ** (pending.autoFailures - 1));
+  pending.autoRetryReady = false;
+}
+
+// One attempt at a time, so two sites never race for the single restore slot.
+function queueAutoRestore(s, origin) {
+  if (s !== current || !s.pending.has(origin)) return;
+  schedule(s, "auto:" + origin, AUTO_RESTORE_DELAY, () => {
+    const run = (s.autoRestoring || Promise.resolve()).then(() => autoRestore(s, origin));
+    s.autoRestoring = run.catch(() => {});
+    return run;
+  });
+}
+
+async function autoRestore(s, origin) {
+  const pending = s.pending.get(origin);
+  if (!autoRestoreAllowed(s, origin, pending)) return;
+  const tabs = (await visibleTabs(s)).filter((tab) => {
+    const url = originOf(tab.url);
+    return url && siteKeyForHost(new URL(url).hostname) === pending.siteKey;
+  });
+  // Prefer the tab in view. Its reload is the one the user would make.
+  const target = tabs
+    .filter((tab) => originOf(tab.url) === origin && !tab.discarded && (tab.status ?? "complete") === "complete")
+    .sort((a, b) => Number(Boolean(b.active)) - Number(Boolean(a.active)))[0];
+  if (!target) return;
+  // The restore replaces cookies for the whole site, so every live tab of the
+  // site must be idle. A discarded tab has no page to interrupt.
+  for (const tab of tabs) {
+    if (tab.discarded) continue;
+    if (!autoRestoreAllowed(s, origin, pending)) return;
+    if (!(await tabIsSafe(s, { tabId: tab.id }, originOf(tab.url)))) return;
+  }
+  if (!autoRestoreAllowed(s, origin, pending)) return;
+  // applyPending records a failure and its backoff on the pending update.
+  await applyPending(s, origin, { tabId: target.id }).catch(() => {});
+}
+
+function watchAutoRestore(s) {
+  // A completed load is a new document, which is the next safe chance after a
+  // deferral or a failed attempt.
+  listen(s, chrome.tabs.onUpdated, (tabId, change, tab) => {
+    if (change.status !== "complete" || tab?.incognito || !allowed(tab?.url)) return;
+    const origin = originOf(tab.url);
+    const pending = s.pending.get(origin);
+    if (!pending || pending.recovery) return;
+    pending.deferAutoRestore = false;
+    // Only a load after the backoff earns a failed update another attempt.
+    if (Date.now() >= (pending.autoRetryAfter || 0)) pending.autoRetryReady = true;
+    queueAutoRestore(s, origin);
+  });
+  listen(s, chrome.tabs.onActivated, ({ tabId }) => {
+    if (s !== current || !s.pending.size) return;
+    chrome.tabs.get(tabId).then((tab) => {
+      if (s !== current || tab?.incognito || !allowed(tab?.url)) return;
+      const origin = originOf(tab.url);
+      if (s.pending.has(origin)) queueAutoRestore(s, origin);
+    }, () => {});
+  });
+}
+
+// Recheck updates that waited for a tab to become idle.
+function retryWaitingRestores(s) {
+  for (const [origin, pending] of s.pending)
+    if (!pending.error && !pending.autoFailures) queueAutoRestore(s, origin);
+}
+
+// The user chose Later. Keep the update until the site next loads.
+function deferPending(s, origin) {
+  const pending = s?.pending.get(origin);
+  if (pending && !pending.recovery) pending.deferAutoRestore = true;
+  return { ok: true };
+}

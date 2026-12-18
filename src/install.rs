@@ -545,6 +545,42 @@ pub async fn uninstall() -> Result<()> {
     Ok(())
 }
 
+/// One line on device-bound session (DBSC) support from the service's status, which reflects the
+/// service's environment rather than this shell's. Older services report nothing.
+fn dbsc_summary(status: &serde_json::Value) -> Option<String> {
+    let dbsc = status.get("dbsc").filter(|d| d.is_object())?;
+    let platform = dbsc["platform"].as_str().unwrap_or("this platform");
+    let sites: Vec<&str> = status["browsers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|b| b["dbsc"]["protectedSites"].as_array())
+        .flatten()
+        .filter_map(|site| site["siteKey"].as_str())
+        .collect();
+    let support = match dbsc["tier"].as_str() {
+        Some("hardware") => format!("bound to this device's hardware key on {platform}"),
+        Some("software-testing") => format!(
+            "software test keys on {platform} (SQUISHY_DBSC_SOFTWARE_KEYS). Do not rely on them for real accounts"
+        ),
+        _ => format!(
+            "unsupported on {platform}. Sites that require them cannot keep a session in the headless browser"
+        ),
+    };
+    let local = match sites.as_slice() {
+        [] => String::new(),
+        [one] => format!(" {one} stays on this device."),
+        many => format!(" {} stay on this device.", many.join(", ")),
+    };
+    let note = dbsc["note"]
+        .as_str()
+        .map(|s| format!(" {s}"))
+        .unwrap_or_default();
+    Some(format!(
+        "Device-bound sessions (DBSC): {support}.{note}{local}"
+    ))
+}
+
 pub async fn doctor(port: u16, token: Option<String>) -> Result<()> {
     let layout = Layout::new()?;
     println!(
@@ -633,6 +669,15 @@ pub async fn doctor(port: u16, token: Option<String>) -> Result<()> {
             println!("{} is {state}.", peer["name"].as_str().unwrap_or("Peer"));
         }
     }
+    if let Some(line) = dbsc_summary(&status) {
+        println!("{line}");
+    }
+    for browser in status["browsers"].as_array().into_iter().flatten() {
+        if let Some(error) = browser["dbsc"]["protectedSitesError"].as_str() {
+            println!("Headless cookie sync is paused. {error}");
+            issues = true;
+        }
+    }
     let running = status["browsers"]
         .as_array()
         .is_some_and(|list| list.iter().any(|b| b["running"] == true));
@@ -659,6 +704,46 @@ pub async fn doctor(port: u16, token: Option<String>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn doctor_reports_the_services_dbsc_support_and_local_sites() {
+        let status = |tier: &str, sites: serde_json::Value| {
+            serde_json::json!({
+                "dbsc": { "platform": "linux", "supported": tier != "unsupported", "tier": tier },
+                "browsers": [{ "dbsc": { "protectedSites": sites } }, { "running": false }],
+            })
+        };
+        let none = dbsc_summary(&status("unsupported", serde_json::json!([]))).unwrap();
+        assert!(none.contains("unsupported on linux"), "{none}");
+        assert!(!none.contains("stays"), "{none}");
+        let testing = dbsc_summary(&status(
+            "software-testing",
+            serde_json::json!([{ "siteKey": "vault.test" }]),
+        ))
+        .unwrap();
+        assert!(testing.contains("SQUISHY_DBSC_SOFTWARE_KEYS"), "{testing}");
+        assert!(
+            testing.ends_with("vault.test stays on this device."),
+            "{testing}"
+        );
+        let many = dbsc_summary(&status(
+            "hardware",
+            serde_json::json!([{ "siteKey": "a.test" }, { "siteKey": "b.test" }]),
+        ))
+        .unwrap();
+        assert!(
+            many.contains("hardware key") && many.contains("a.test, b.test stay"),
+            "{many}"
+        );
+        let mac = serde_json::json!({ "dbsc": { "platform": "macos", "tier": "unsupported", "note": "Set SQUISHY_REAL_KEYCHAIN=1" } });
+        assert!(
+            dbsc_summary(&mac)
+                .unwrap()
+                .contains("SQUISHY_REAL_KEYCHAIN=1")
+        );
+        // Services from before DBSC support report nothing.
+        assert_eq!(dbsc_summary(&serde_json::json!({ "browsers": [] })), None);
+    }
 
     #[test]
     fn extension_origins_validate_and_dedupe_ids() {

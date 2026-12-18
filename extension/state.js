@@ -115,8 +115,89 @@ async function readState(token, vaultId, instanceId) {
   return { state, saved, backups };
 }
 
+// DBSC binds a session to this Chrome profile's cookie jar, not to the linked
+// Identity. Keep the protected sites in one profile-wide record so unlinking,
+// relinking or a replaced Identity never syncs a bound cookie. Signals count
+// only after consent, and the record's key is created with the first protected
+// site, so neither an unlinked profile nor an ordinary start writes anything.
+const BOUND_KEY = "bound:profile";
+let boundSites = [];
+let boundRecord;
+
+async function boundKey(record, create) {
+  if (record.key) return true;
+  let { profileSecret } = await chrome.storage.local.get("profileSecret");
+  if (!profileSecret) {
+    // Fail closed if an encrypted bound-sites record exists without its profile secret.
+    if (!create) {
+      const existing = (await chrome.storage.local.get(BOUND_KEY))[BOUND_KEY];
+      if (existing !== undefined) throw new PublicError("Unable to unlock protected sites.");
+      return false;
+    }
+    profileSecret = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))));
+    await chrome.storage.local.set({ profileSecret });
+  }
+  record.key = await stateKey(profileSecret, CONTEXT);
+  return true;
+}
+
+function openBoundSites() {
+  if (boundRecord) return boundRecord.loading;
+  const record = (boundRecord = {});
+  record.loading = (async () => {
+    const saved = (await boundKey(record, false)) ? (await loadPrivate(record, BOUND_KEY)) || [] : [];
+    // Keep signals received while the record was loading.
+    const known = new Map(saved.map((item) => [item.siteKey, item]));
+    const count = known.size;
+    for (const item of boundSites) if (!known.has(item.siteKey)) known.set(item.siteKey, item);
+    boundSites = [...known.values()];
+    policy = sitePolicy(policy.hosts, boundSites);
+    return known.size !== count;
+  })().then(
+    (added) => {
+      if (added) saveBoundSites().catch(reportBoundSites);
+    },
+    (e) => {
+      // Retry on the next open. Sync stays stopped until the record is readable.
+      if (boundRecord === record) boundRecord = undefined;
+      throw e;
+    },
+  );
+  record.loading.catch(() => {});
+  return record.loading;
+}
+
+// One writer, so a removal and a new signal never overwrite each other.
+function saveBoundSites() {
+  openBoundSites();
+  const record = boundRecord;
+  record.dirty = true;
+  record.saving ??= (async () => {
+    try {
+      await record.loading;
+      await boundKey(record, true);
+      while (record.dirty && record === boundRecord) {
+        record.dirty = false;
+        const encrypted = await encryptPrivate(record, BOUND_KEY, boundSites);
+        if (record !== boundRecord) return;
+        await chrome.storage.local.set({ [BOUND_KEY]: encrypted });
+      }
+      record.saveFailed = false;
+    } catch (e) {
+      record.dirty = true;
+      record.saveFailed = true;
+      throw e;
+    } finally {
+      record.saving = null;
+    }
+  })();
+  return record.saving;
+}
+
 async function loadState(s, prepared) {
   const { state, backups } = prepared ?? (await readState(config.daemonToken, config.vaultId, config.instanceId));
+  guard(s);
+  await openBoundSites();
   guard(s);
   Object.assign(s, state);
   if (!vaults.length && s.identityName) vaults = [{ vaultId: config.vaultId, name: s.identityName }];

@@ -362,6 +362,32 @@ function cancelCapture(s, site) {
   s.timers.delete(key);
 }
 
+function retireSite(s, site) {
+  cancelCapture(s, site);
+  const key = "site:" + site;
+  clearTimeout(s.timers.get(key));
+  s.timers.delete(key);
+  s.captureWarnings.delete(site);
+  s.failedSites.delete(site);
+  s.sentBundles.delete(site);
+  s.deferredBundles.delete(site);
+  for (const [origin, pending] of s.pending) {
+    if (pending.siteKey !== site) continue;
+    // Preserve any saved recovery backup slot so another site cannot overwrite it.
+    if (pending.recovery && (!pending.recoveryKey || pending.recoveryKey === s.recoveryKey))
+      s.recoveryKey += ":" + crypto.randomUUID();
+    if (pending.error === error) error = "";
+    s.pending.delete(origin);
+  }
+  for (const restore of s.restores.values()) {
+    if (restore.pending.siteKey !== site) continue;
+    restore.cancelled = true;
+    // Reserve the encrypted original for recovery if protection is removed.
+    if (restore.started && restore.recoveryKey === s.recoveryKey) s.recoveryKey += ":" + crypto.randomUUID();
+    chrome.tabs.sendMessage(restore.tabId, { type: "cancelRestore", restoreId: restore.id }).catch(() => {});
+  }
+}
+
 function resetCapture(s, site) {
   cancelCapture(s, site);
   const warning = s.captureWarnings.get(site);
@@ -425,7 +451,7 @@ async function warnCapture(s, site, cycle, issue) {
 // A failed capture holds remote updates only while this browser can still
 // verify the site soon: one of its documents is open and is not cooling down
 // after a lasting failure. Otherwise holding would block logins indefinitely.
-// Remote storage still waits for an explicit restore, and later pushes keep
+// Remote storage still waits for a restore into an idle tab, and later pushes keep
 // the saved storage until a capture succeeds.
 function awaitingCapture(s, site, tabs, issue) {
   if (!issue || !tabs.has(issue.origin)) return false;
@@ -449,6 +475,10 @@ async function submitBundle(s, site, { cookies, tabs }, force, reconciling, hand
   function outcome(storage = "blocked", published = false) {
     return { published, storage, captureIssue: issue };
   }
+  if (boundRecord?.saveFailed) {
+    await saveBoundSites();
+    guard(s);
+  }
   if ([...s.pending.values()].some((item) => item.siteKey === site)) return outcome();
   const socket = s.socket;
   const base = s.versions.get(site);
@@ -456,6 +486,7 @@ async function submitBundle(s, site, { cookies, tabs }, force, reconciling, hand
   // rotation must not publish on the older local stamp in that interval.
   if (!tabs.size && base?.awaitingWinner && !s.failedSites.has(site)) return outcome();
   if (base?.receiving && !(await changedCookies(s, base, cookies))) return outcome();
+  if (policy.blocksHost(site)) return outcome();
   const partial = cookies.length < (base?.markers?.length || 0) &&
     base.markers.some((m) => hiddenCookie(s, m));
   let preserveOrigins = base?.origins?.some((origin) => !tabs.has(origin)) ||
@@ -558,7 +589,10 @@ async function submitBundle(s, site, { cookies, tabs }, force, reconciling, hand
   const markers = [...await cookieMarkers(s, cookies), ...dropped];
   if (socket !== s.socket) throw new PublicError("Connection changed during capture. Sync again.");
   if (!preserveOrigins && cycle && s.captures.get(site) !== cycle) return obsolete();
-  if (handoff?.expired) return outcome();
+  // Cookie-only pushes have no capture cycle. A DBSC signal may also have
+  // protected a third-party partition while we were hashing this snapshot.
+  if (handoff?.expired || policy.blocksHost(site) || cookies.some(policy.blocksSharedData) ||
+      dropped.some(policy.blocksSharedData)) return outcome();
   const requestId = crypto.randomUUID();
   scoped(s, {
     tag: "SiteBundlePush",
@@ -652,17 +686,84 @@ async function siteCookies(s, site) {
   );
 }
 
+function sameCookieValueAndAttrs(a, b) {
+  return Boolean(
+    a &&
+    b &&
+    a.value === b.value &&
+    Boolean(a.secure) === Boolean(b.secure) &&
+    Boolean(a.httpOnly) === Boolean(b.httpOnly) &&
+    Boolean(a.hostOnly) === Boolean(b.hostOnly) &&
+    (a.sameSite || "unspecified") === (b.sameSite || "unspecified") &&
+    Boolean(a.session) === Boolean(b.session),
+  );
+}
+
+function matchExpectedCookies(existing, expectedRaw) {
+  const expected = typeof expectedRaw === "string" ? JSON.parse(expectedRaw) : expectedRaw;
+  if (!Array.isArray(expected) || existing.length !== expected.length) return null;
+  const byKey = new Map();
+  for (const c of expected) {
+    const key = cookieKey(c);
+    if (byKey.has(key)) return null;
+    byKey.set(key, c);
+  }
+  const matched = new Map();
+  for (const c of existing) {
+    const key = cookieKey(c);
+    const prior = byKey.get(key);
+    if (!prior) return null;
+    byKey.delete(key);
+    if (!sameCookieValueAndAttrs(c, prior)) return null;
+    if (!c.session) {
+      const hasActual = c.expirationDate !== undefined;
+      const hasPrior = prior.expirationDate !== undefined;
+      if (hasActual !== hasPrior) return null;
+      if (hasActual) {
+        if (!Number.isFinite(c.expirationDate) || !Number.isFinite(prior.expirationDate)) return null;
+        // Allow same-value sliding expiry extensions during navigation, but reject shortened expiry.
+        if (c.expirationDate < prior.expirationDate - 1) return null;
+      }
+    }
+    matched.set(key, prior);
+  }
+  return byKey.size === 0 ? matched : null;
+}
+
 async function replaceCookies(s, site, cookies, expected) {
   const all = (await readAllCookies(s)).filter((c) => siteKeyForHost(c.domain) === site);
+  if (policy.blocksHost(site)) return;
   const existing = all.filter((c) => !policy.blocksSharedData(c));
-  if (JSON.stringify(existing) !== expected)
+  const expectedByKey = matchExpectedCookies(existing, expected);
+  if (!expectedByKey)
     throw new PublicError("Cookies changed during restore. Sync again before restoring.");
   const nowSec = Date.now() / 1000;
+  const old = new Map(existing.map((c) => [cookieKey(c), c]));
   const next = new Map();
   for (const c of cookies) {
     if (policy.blocksSharedData(c)) continue;
-    if (!c.session && typeof c.expirationDate === "number" && c.expirationDate <= nowSec) continue;
-    next.set(cookieKey(c), c);
+    const key = cookieKey(c);
+    const local = old.get(key);
+    const staged = expectedByKey.get(key);
+    const locallyExtended =
+      local &&
+      staged &&
+      !local.session &&
+      !c.session &&
+      sameCookieValueAndAttrs(local, c) &&
+      Number.isFinite(local.expirationDate) &&
+      Number.isFinite(staged.expirationDate) &&
+      local.expirationDate > staged.expirationDate &&
+      local.expirationDate > nowSec;
+    if (!c.session && typeof c.expirationDate === "number" && c.expirationDate <= nowSec) {
+      if (locallyExtended) next.set(key, { ...c, expirationDate: local.expirationDate });
+      continue;
+    }
+    if (locallyExtended && (!Number.isFinite(c.expirationDate) || local.expirationDate > c.expirationDate)) {
+      next.set(key, { ...c, expirationDate: local.expirationDate });
+    } else {
+      next.set(key, c);
+    }
   }
   const rollback = [];
   const candidates = [...all, ...next.values()];
@@ -675,6 +776,7 @@ async function replaceCookies(s, site, cookies, expected) {
     });
   }
   async function write(c, deleted) {
+    if (policy.blocksSharedData(c)) return;
     const details = cookieDetails(c, deleted);
     const key = cookieKey(c);
     s.echo.set(key, { value: c.value, deleted });
@@ -689,7 +791,6 @@ async function replaceCookies(s, site, cookies, expected) {
     } else if (!(await chrome.cookies.set(details))) throw new PublicError("Chrome rejected a cookie.");
   }
   try {
-    const old = new Map(existing.map((c) => [cookieKey(c), c]));
     const expired = new Set();
     for (const [key, c] of old) {
       if (next.has(key)) continue;
@@ -732,6 +833,10 @@ async function stageBundle(s, msg) {
   if (!origins.length && !cookies.length && (msg.origins.length || msg.cookies.length || msg.opfsManifests?.length))
     return;
   const bundle = { ...msg, cookies, origins, opfsManifests };
+  if ([...s.restores.values()].some((r) => r.pending.siteKey === siteKey && !r.complete)) {
+    holdBundle(s, bundle);
+    return;
+  }
   for (const pending of s.pending.values()) {
     if (pending.siteKey !== siteKey) continue;
     if (pending.recovery) {
@@ -766,6 +871,7 @@ async function stageBundle(s, msg) {
   await requireSiteAccess(s, siteKey);
   const local = await siteCookies(s, siteKey);
   const tabs = groupSites([], await visibleTabs(s)).get(siteKey)?.tabs || new Map();
+  if (policy.blocksHost(siteKey)) return;
   if (!previous && awaitingCapture(s, siteKey, tabs, s.captureWarnings.get(siteKey)?.issue)) {
     holdBundle(s, bundle);
     return;
@@ -781,6 +887,7 @@ async function stageBundle(s, msg) {
     }
     if (edited || tabs.size || previous.origins?.length || s.captureWarnings.has(siteKey)) {
       const captured = await pushBundle(s, siteKey, { cookies: local, tabs }, false, true);
+      if (policy.blocksHost(siteKey)) return;
       if (awaitingCapture(s, siteKey, tabs, captured.captureIssue)) {
         await markAwaitingWinner(s, siteKey);
         holdBundle(s, bundle);
@@ -790,6 +897,7 @@ async function stageBundle(s, msg) {
         throw new PublicError("Open the affected site to sync local changes before restoring.");
     }
   }
+  if (policy.blocksHost(siteKey)) return;
   if (s.sentBundles.has(siteKey) || s.failedSites.has(siteKey)) {
     holdBundle(s, bundle);
     return;
@@ -810,6 +918,7 @@ async function stageBundle(s, msg) {
       await saveState(s);
     }
     await replaceCookies(s, siteKey, cookies, JSON.stringify(local));
+    if (policy.blocksHost(siteKey)) return;
     const actual = await siteCookies(s, siteKey);
     const hash = await digest([actual, [], []]);
     s.versions.set(siteKey, {
@@ -825,18 +934,24 @@ async function stageBundle(s, msg) {
         ? data.opfsComplete
         : data.opfsComplete === undefined && !data.opfs?.length && opfs.length > 0 && opfs.length === data.opfsFileCount;
       s.pending.set(data.origin, { siteKey, msg: bundle, expectedCookies, data: { ...data, opfs, opfsComplete } });
+      queueAutoRestore(s, data.origin);
     }
   }
   paint();
 }
 
-async function applyPending(s, origin) {
+// From the popup, restore into the active tab. An automatic restore names an
+// idle tab of the origin and rechecks it just before changing site data.
+async function applyPending(s, origin, auto) {
   const pending = s.pending.get(origin);
   if (!pending) throw new PublicError("No pending restore.");
   if (s.restores.size || (!pending.recovery && [...s.pending.values()].some((p) => p.recovery)))
     throw new PublicError("Finish the previous restore first.");
-  const tab = (await visibleTabs(s)).find((t) => t.active && new URL(t.url).origin === origin);
-  if (!tab) throw new PublicError("Open the site to restore.");
+  if (auto && pending.recovery) throw new AutoRestoreBusy();
+  const tab = (await visibleTabs(s)).find((t) =>
+    (auto ? t.id === auto.tabId : t.active) && new URL(t.url).origin === origin);
+  if (auto && !tab) throw new AutoRestoreBusy();
+  if (!tab || !allowed(origin)) throw new PublicError("Open the site to restore.");
   const recoveryKey = pending.recoveryKey ?? s.recoveryKey;
   const restore = { tabId: tab.id, id: crypto.randomUUID(), pending, recoveryKey, chunks: [] };
   guard(s);
@@ -873,31 +988,65 @@ async function applyPending(s, origin) {
     if (!pending.recovery) await savePrivate(s, recoveryKey, original);
     guard(s);
     if (s.pending.get(origin) !== pending) throw new PublicError("Site update changed.");
+    if (auto) {
+      if (pending.deferAutoRestore) throw new AutoRestoreBusy();
+      // If local storage changed since the last synced version while this update waited,
+      // do not silently overwrite it with an automatic restore.
+      const prev = s.versions.get(pending.siteKey);
+      if (prev?.storageHash && pending.msg?.origins?.length === 1) {
+        const localStorageHash = await storageDigest([original], original.opfs);
+        if (localStorageHash !== prev.storageHash) throw new AutoRestoreBusy();
+      }
+      if (!(await tabIsSafe(s, target, origin))) throw new AutoRestoreBusy();
+      // Recheck sibling tabs of the site so typing started during backup aborts before mutation.
+      const siteTabs = (await visibleTabs(s)).filter((t) => {
+        const u = originOf(t.url);
+        return u && t.id !== tab.id && !t.discarded && siteKeyForHost(new URL(u).hostname) === pending.siteKey;
+      });
+      for (const otherTab of siteTabs) {
+        if (!(await tabIsSafe(s, { tabId: otherTab.id }, originOf(otherTab.url)))) throw new AutoRestoreBusy();
+      }
+      if (pending.deferAutoRestore) throw new AutoRestoreBusy();
+    }
+    guard(s);
+    if (s.pending.get(origin) !== pending) throw new PublicError("Site update changed.");
     const [result] = await chrome.scripting.executeScript({ target, files: ["hydrate.js"] }).catch(() => {
       throw new PublicError("Site restore interrupted. The document closed or its context detached.");
     });
     guard(s);
-    if (!restore.complete || !result?.result?.ok) throw new PublicError(restore.error || "Site restore interrupted.");
+    if (restore.cancelled || !restore.complete || !result?.result?.ok) throw new PublicError(restore.error || "Site restore interrupted.");
     // The backup is restored. Offer the latest waiting update as a separate
     // choice before reloading the tab, while its document is still available.
-    if (pending.recovery) await siteTask(s, pending.siteKey, () => stageDeferred(s, pending.siteKey));
+    if (pending.recovery || s.deferredBundles.has(pending.siteKey))
+      await siteTask(s, pending.siteKey, () => stageDeferred(s, pending.siteKey));
     guard(s);
     await chrome.tabs.reload(tab.id);
     return { ok: true, reloaded: true };
   } catch (e) {
-    if (!pending.recovery && !restore.started && restore.original && s === current)
+    if (!pending.recovery && !restore.started && restore.original)
       await chrome.storage.local.remove(recoveryKey);
+    if (restore.cancelled) throw new PublicError("Restore cancelled.");
+    // Nothing changed yet, so an automatic attempt stays quiet. It backs off
+    // unless the user started working in the tab.
+    if (auto && !restore.started) {
+      if (!(e instanceof AutoRestoreBusy) && s.pending.get(origin) === pending) noteRestoreFailure(pending);
+      throw e;
+    }
     if (!pending.recovery && restore.original && !restore.complete && !restore.rolledBack && restore.started) {
       holdBundle(s, s.pending.get(origin)?.msg || pending.msg);
       s.pending.set(origin, { siteKey: pending.siteKey, data: restore.original, recovery: true, recoveryKey });
     }
     // Local data is unchanged. Keep the update so the user can retry or dismiss it.
-    if (s.pending.get(origin) === pending && !pending.recovery) pending.error = publicReason(e);
+    // Retry automatically only after the site loads again, with a growing delay.
+    if (s.pending.get(origin) === pending && !pending.recovery) {
+      pending.error = publicReason(e);
+      noteRestoreFailure(pending);
+    }
     report(s, e);
     throw e;
   } finally {
     s.restores.delete(origin);
-    if ((pending.recovery || (!restore.started && s === current)) && restore.chunks.length)
+    if ((pending.recovery || !restore.started) && restore.chunks.length)
       await chrome.storage.local.remove(restore.chunks);
   }
 }
@@ -973,6 +1122,7 @@ async function hydrationMessage(s, msg, sender) {
   if (bundle && ![...s.pending.values()].some((p) => p.msg === bundle && p !== restore.pending)) {
     await replaceCookies(s, bundle.siteKey, bundle.cookies, restore.pending.expectedCookies);
     guard(s);
+    if (restore.cancelled) throw new PublicError("Restore cancelled.");
     s.versions.set(bundle.siteKey, {
       epoch: bundle.epoch,
       nodeId: bundle.nodeId,
@@ -984,11 +1134,12 @@ async function hydrationMessage(s, msg, sender) {
     await saveState(s);
   }
   guard(s);
+  if (restore.cancelled) throw new PublicError("Restore cancelled.");
   const chunks = restore.pending.recovery ? backupKeys(s, restore.pending.data.opfs) : restore.chunks;
   await chrome.storage.local.remove([restore.recoveryKey, ...chunks]);
   guard(s);
   restore.complete = true;
-  s.pending.delete(origin);
+  if (s.pending.get(origin) === restore.pending) s.pending.delete(origin);
   error = "";
   paint();
   return { ok: true };

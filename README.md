@@ -56,7 +56,7 @@ A headless browser runs on the agent’s computer. Once logins sync, the agent c
 
 - **Check progress.** On the server, run `sq --identity work --target headless tabs` if your Identity ID is `work`. Use a tab ID with `sq --identity work --target headless snapshot --tab ID` to read the current page text and controls. Keep the output private.
 - **Stop the task.** Cancel it in your agent client. On the server, use `sq tokens` and `sq tokens revoke CLIENT_ID` to withdraw its grant. Pausing sync on your laptop leaves the agent’s access intact.
-- **Handle two-step verification.** Sign in privately on a trusted device. Never send the agent a one-time code. If the site requires verification in the headless browser and you can’t complete it privately, finish the task yourself.
+- **Handle two-step verification and device-bound sessions.** Sign in privately on a trusted device, click **Open live sign-in** in Executor Browse when an agent requests sign-in (`browser_request_login`), or run `sq login [--target PEER] <url>` to sign in directly into a host’s Chromium profile with a private live view tunneled over iroh. Never send the agent a one-time code. Sites using Device Bound Session Credentials (DBSC) stay local to the device where you signed in (`sq dbsc` shows local status and protected sites).
 
 ## Pair two devices
 

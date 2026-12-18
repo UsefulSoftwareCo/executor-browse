@@ -13,6 +13,7 @@
   "permissions": [
     "nativeMessaging",
     "cookies",
+    "webRequest",
     "favicon",
     "bookmarks",
     "history",

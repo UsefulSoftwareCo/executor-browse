@@ -53,6 +53,16 @@ try {
         sendMessage: async (msg) => {
           window.messages.push(msg.type);
           switch (msg.type) {
+            case "openTakeover":
+              window.takeoverRequests = [...(window.takeoverRequests || []), msg];
+              await window.takeoverGate;
+              if (window.takeoverExpired) return { ok: false, error: "This sign-in request has ended or expired." };
+              model.pendingTakeovers = [];
+              return { ok: true, takeoverId: msg.takeoverId };
+            case "protectSite":
+              window.protectRequest = msg;
+              model.boundSites = [{ siteKey: msg.siteKey, source: "manual", localBinding: "likely", seenAt: 1 }];
+              return structuredClone(model);
             case "status":
               return structuredClone(model);
             case "checkCompanion":
@@ -139,7 +149,7 @@ try {
     assert.ok(bounds.height < 600 && bounds.height > 90, name + " height " + bounds.height);
     assert.equal(await page.evaluate(() => document.body.scrollWidth), 346);
     if (output) await page.locator("main").screenshot({ path: output + "/" + name + ".png" });
-    if (["consent", "home", "excluded", "paused", "issue", "paired", "devices", "pair", "code", "long-code", "settings", "conflicts", "conflict-copies", "exceptions"].includes(name)) {
+    if (["consent", "home", "excluded", "paused", "issue", "paired", "devices", "pair", "code", "long-code", "settings", "conflicts", "conflict-copies", "exceptions", "takeover"].includes(name)) {
       for (const [colorScheme, width] of [
         ["dark", 376],
         ["light", 360],
@@ -754,6 +764,24 @@ try {
   await copies.getByRole("button", { name: "Dismiss" }).click();
   assert.equal(await page.evaluate(() => window.conflictId), "local");
   assert.equal(await page.evaluate(() => window.conflictAction), "dismiss");
+  // A strict rotating login can conflict forever. One click keeps it on this device.
+  await update(() => {
+    model.boundSites = [];
+    model.conflicts = [{ siteKey: "rotating.example", conflictId: "loop", loserNodeId: "desk", loserEpoch: 3 }];
+  });
+  await click("#reviewConflicts");
+  const separate = page.locator("#conflictList .row").getByRole("button", { name: "Keep logins separate" });
+  assert.equal(await separate.isVisible(), true);
+  await separate.click();
+  assert.deepEqual(await page.evaluate(() => window.protectRequest), { type: "protectSite", siteKey: "rotating.example" });
+  assert.equal(await page.innerText("#feedback"), "Logins for rotating.example now stay on this device.");
+  await page.waitForFunction(() => document.querySelector("#conflictList .separate").hidden);
+  assert.equal(await page.locator("#conflictList .row").count(), 1, "the conflict itself stays until resolved");
+  await update(() => {
+    model.conflicts = [];
+    model.boundSites = [];
+  });
+  assert.equal(await page.isVisible("#home"), true);
   await update(() => {
     const name = "Shared laptop " + "x".repeat(48);
     model.summary.p2p.peers = ["aaaaaaaa1", "bbbbbbbb2"].map((nodeId) => ({ name, nodeId }));
@@ -768,6 +796,60 @@ try {
   assert.equal(sources[2], "Device cccccccc · Version 9");
   await shot("same-name-devices");
   await click("#back");
+  // Another device waits on a sign-in only this browser can finish.
+  assert.equal(await page.isVisible("#takeovers"), false, "no card without a request");
+  await update(() => {
+    model.conflicts = [];
+    model.pendingTakeovers = [
+      {
+        takeoverId: "t1", vaultId: "personal", siteKey: "<b>bank.example</b>", url: "https://bank.example/login",
+        reason: "<img src=x onerror=\"window.pwned = 1\">Session expired", deviceName: "<i>Desk</i>",
+        nodeId: "desk", remote: true, expiresAt: Date.now() + 60000,
+      },
+      {
+        takeoverId: "t2", vaultId: "personal", siteKey: "mail.example", url: "https://mail.example/",
+        reason: "", deviceName: "", nodeId: "desk", remote: true, expiresAt: Date.now() + 90000,
+      },
+    ];
+  });
+  await page.waitForSelector("#takeovers .takeover");
+  const cards = page.locator("#takeovers .takeover");
+  assert.equal(await cards.count(), 2);
+  assert.deepEqual(await cards.locator(".takeoverTitle").allInnerTexts(), ["Sign in needed on <i>Desk</i>", "Sign in needed"]);
+  assert.deepEqual(await cards.locator(".takeoverSite").allInnerTexts(), ["<b>bank.example</b>", "mail.example"]);
+  assert.equal(await cards.first().locator(".takeoverReason").innerText(), "<img src=x onerror=\"window.pwned = 1\">Session expired");
+  assert.equal(await cards.nth(1).locator(".takeoverReason").isVisible(), false);
+  assert.equal(await page.locator("#takeovers :is(b, i, img)").count(), 0, "remote text never becomes markup");
+  assert.equal(await page.evaluate(() => window.pwned), undefined);
+  const cardBox = await page.locator("#takeovers").boundingBox();
+  assert.ok(cardBox.y + cardBox.height <= (await page.locator("#hero").boundingBox()).y, "the request leads the popup");
+  await shot("takeover");
+  // An expired request explains itself on its card and stays usable.
+  await page.evaluate(() => {
+    window.takeoverExpired = true;
+    window.takeoverGate = new Promise((resolve) => (window.releaseTakeover = resolve));
+  });
+  const openLive = cards.first().getByRole("button", { name: "Open live sign-in" });
+  await openLive.click();
+  assert.equal(await cards.first().locator("[data-action=open-takeover]").isDisabled(), true, "no double open");
+  assert.equal(await cards.nth(1).locator("[data-action=open-takeover]").isDisabled(), true);
+  assert.match(await cards.first().locator("[data-action=open-takeover]").innerText(), /Opening/);
+  await page.evaluate(() => window.releaseTakeover());
+  await page.waitForSelector("#takeovers .takeoverError:not([hidden])");
+  assert.equal(await cards.first().locator(".takeoverError").innerText(), "This sign-in request has ended or expired.");
+  assert.equal(await openLive.isDisabled(), false);
+  await page.evaluate(() => {
+    window.takeoverExpired = false;
+    window.takeoverGate = undefined;
+  });
+  await openLive.click();
+  assert.deepEqual(await page.evaluate(() => window.takeoverRequests), [
+    { type: "openTakeover", takeoverId: "t1" },
+    { type: "openTakeover", takeoverId: "t1" },
+  ]);
+  await page.waitForFunction(() => document.querySelector("#takeovers").hidden);
+  assert.equal(await page.locator("#takeovers .takeover").count(), 0);
+  assert.equal(await page.isVisible("#feedback"), false);
   await click("#home [data-go=settings]");
   await click("#disconnect");
   assert.doesNotMatch(await page.textContent("#setup"), /signed-in sessions and private messages|What gets synced/);

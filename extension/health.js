@@ -49,5 +49,16 @@ function toolbarHealth(state) {
       color = "#7054BA";
     }
   }
+  // Another device waiting on a sign-in here outranks everything but a stopped
+  // or failing sync, which would keep the live view from opening anyway.
+  const asks = state.pendingTakeovers || [];
+  if (asks.length && !["off", "paused", "error"].includes(kind)) {
+    const [first] = asks;
+    text = asks.length > 9 ? "9+" : asks.length === 1 ? "!" : String(asks.length);
+    color = "#2563EB";
+    detail = "Sign-in requested" + (first.siteKey ? " for " + first.siteKey : "") +
+      (first.deviceName ? " on " + first.deviceName : "") +
+      (asks.length > 1 ? " · " + (asks.length - 1) + " more" : "");
+  }
   return { text, color, title: "Executor Browse · " + detail };
 }

@@ -23,6 +23,9 @@ let state = {};
 let site;
 let selectedId;
 let working = false;
+// The sign-in request being opened, and errors for requests that failed to open.
+let openingTakeover = null;
+const takeoverErrors = new Map();
 let dismissed = false;
 let sequence = 0;
 let polling;
@@ -327,28 +330,41 @@ function renderAdvanced() {
   $("copySelf").disabled = !summary?.p2p?.nodeId;
 }
 
-function renderExceptions(excluded) {
+function renderExceptions(excluded, boundSites) {
   const container = $("exclusions");
-  if (container.dataset.list === JSON.stringify(excluded)) return;
-  container.dataset.list = JSON.stringify(excluded);
+  const bound = boundSites.map(({ siteKey }) => siteKey).sort();
+  const list = JSON.stringify([excluded, bound]);
+  if (container.dataset.list === list) return;
+  container.dataset.list = list;
   container.replaceChildren();
+  $("boundSection").hidden = !bound.length;
+  $("boundSites").replaceChildren();
   $("allowSharing").hidden = !excluded.length;
-  if (!excluded.length) {
+  if (!excluded.length && !bound.length) {
     const p = document.createElement("p");
     p.className = "help";
     p.textContent = "No sites excluded.";
     container.append(p);
   }
-  for (const host of excluded) {
+  function allowButton(host, notice, onClick) {
     const button = document.createElement("button");
     button.className = "row";
     const label = document.createElement("span");
     label.className = "grow clip";
     label.textContent = host;
     button.append(label, "Allow sync");
-    button.setAttribute("aria-describedby", "allowSharing");
-    button.onclick = () => changeSite(host, false);
-    container.append(button);
+    button.setAttribute("aria-describedby", notice);
+    button.onclick = onClick;
+    return button;
+  }
+  for (const host of excluded)
+    container.append(allowButton(host, "allowSharing", () => changeSite(host, false)));
+  for (const siteKey of bound) {
+    $("boundSites").append(allowButton(siteKey, "boundHelp", () => {
+      if (confirm("Allow sync for " + siteKey + " and its subdomains? This can replace your local sign-in. " +
+          "Executor Browse will protect the site again if it detects another device-bound sign-in."))
+        action({ type: "allowBoundSite", siteKey });
+    }));
   }
 }
 
@@ -399,9 +415,12 @@ function renderConflicts(items) {
       for (const button of row.querySelectorAll("button")) {
         button.setAttribute("aria-describedby", label.id);
         button.onclick = () =>
-          action({ type: "conflict", action: button.dataset.action, conflictId }, () => {
-            state.conflicts = state.conflicts.filter((c) => c.conflictId !== conflictId);
-          });
+          button.dataset.action === "separate"
+            ? action({ type: "protectSite", siteKey }, () =>
+                feedback("Logins for " + siteKey + " now stay on this device."))
+            : action({ type: "conflict", action: button.dataset.action, conflictId }, () => {
+                state.conflicts = state.conflicts.filter((c) => c.conflictId !== conflictId);
+              });
       }
       container.append(row);
     }
@@ -411,6 +430,7 @@ function renderConflicts(items) {
     row.querySelector(".desc").textContent =
       conflictSource(loserNodeId) + (loserEpoch ? " · Version " + loserEpoch : "");
     for (const button of row.querySelectorAll("button")) button.disabled = working || state.paused;
+    row.querySelector(".separate").hidden = !!state.boundSites?.some((entry) => entry.siteKey === siteKey);
   }
   rows.forEach((row) => row.remove());
   if (!items.length) root();
@@ -445,6 +465,71 @@ function renderWarnings(warnings, activeOrigin) {
   rows.forEach((row) => row.remove());
 }
 
+function takeoverCard({ takeoverId, siteKey, reason, deviceName }, compact) {
+  const id = String(takeoverId);
+  const card = $("takeoverTemplate").content.firstElementChild.cloneNode(true);
+  card.dataset.id = id;
+  card.classList.toggle("compact", compact);
+  // Every field comes from another device. Only ever set it as text.
+  const title = card.querySelector(".takeoverTitle");
+  title.id = "takeover-" + id;
+  title.textContent = title.title = deviceName ? "Sign in needed on " + deviceName : "Sign in needed";
+  const site = card.querySelector(".takeoverSite");
+  site.textContent = site.title = siteKey || "";
+  site.hidden = !siteKey;
+  const note = card.querySelector(".takeoverReason");
+  note.textContent = note.title = reason || "";
+  note.hidden = !reason;
+  const open = card.querySelector("[data-action=open-takeover]");
+  open.setAttribute("aria-describedby", title.id);
+  open.onclick = () => openTakeover(id);
+  return card;
+}
+
+function renderTakeovers(items) {
+  const container = $("takeovers");
+  const list = JSON.stringify(items.map((item) => [item.takeoverId, item.siteKey, item.reason, item.deviceName]));
+  if (container.dataset.list !== list) {
+    container.dataset.list = list;
+    container.replaceChildren(...items.map((item, index) => takeoverCard(item, index > 0)));
+  }
+  for (const card of container.children) {
+    const id = card.dataset.id;
+    const open = card.querySelector("[data-action=open-takeover]");
+    open.disabled = working || !!openingTakeover || !!state.paused;
+    open.firstChild.textContent = openingTakeover === id ? "Opening… " : "Open live sign-in ";
+    const problem = card.querySelector(".takeoverError");
+    problem.textContent = takeoverErrors.get(id) || "";
+    problem.hidden = !takeoverErrors.has(id);
+  }
+  // A request that ended while opening has no card left to explain why.
+  const live = new Set(items.map((item) => String(item.takeoverId)));
+  for (const [id, message] of takeoverErrors) {
+    if (live.has(id) || openingTakeover === id) continue;
+    takeoverErrors.delete(id);
+    feedback(message, true);
+  }
+  container.hidden = !items.length;
+}
+
+async function openTakeover(id) {
+  if (working || openingTakeover) return;
+  openingTakeover = id;
+  takeoverErrors.delete(id);
+  feedback();
+  render();
+  try {
+    const response = await send({ type: "openTakeover", takeoverId: id });
+    if (!response || response.ok !== true) throw new Error(response?.error || "Executor Browse didn’t respond.");
+  } catch (error) {
+    takeoverErrors.set(id, error.message);
+  } finally {
+    openingTakeover = null;
+    render();
+    refresh();
+  }
+}
+
 function render() {
   if (!view || (!state.consented && view !== "setup")) return show(state.consented ? "home" : "setup", false);
   if (view === "setup") {
@@ -459,18 +544,21 @@ function render() {
     return;
   }
   $("identity").textContent = state.vaults?.find((v) => v.vaultId === state.vaultId)?.name || state.vaultId;
+  const takeovers = state.pendingTakeovers || [];
+  renderTakeovers(takeovers);
   $("reviewConflicts").hidden = !state.conflicts?.length;
   $("conflictCount").textContent = state.conflicts?.length || "";
   if (view === "conflicts") return renderConflicts(state.conflicts || []);
-  const { summary, paused, busy, lastSyncAt, excludedSites = [] } = state;
+  const { summary, paused, busy, lastSyncAt, excludedSites = [], boundSites = [] } = state;
   const all = peers();
   const online = all.filter((p) => p.connected).length;
   const self = summary?.p2p;
-  const exclusion =
-    site && excludedSites.find((host) => site.hostname === host || site.hostname.endsWith("." + host));
+  const matches = (host) => site.hostname === host || site.hostname.endsWith("." + host);
+  const exclusion = site && excludedSites.find(matches);
+  const bound = site && !exclusion && boundSites.some(({ siteKey }) => matches(siteKey));
   const pending = Boolean(
     site &&
-    !exclusion &&
+    !exclusion && !bound &&
     !paused &&
     (summary || state.recoveryOrigin === site.origin) &&
     state.pendingReloadOrigins?.includes(site.origin),
@@ -486,12 +574,13 @@ function render() {
       ? "A restore was interrupted. Save your edits before recovering the local data from before the restore."
       : failure
         ? failure + " This device’s data is unchanged. Try again, or dismiss the update to keep this device’s data."
-        : "Save edits in all tabs for this site. Reloading will apply changes from your other device.";
+        : "Changes from your other device apply on their own once no tab of this site has unsaved edits. Save your edits, or reload now.";
     $("apply").textContent = recovery ? "Recover data" : failure ? "Try again" : "Reload tab";
     $("later").hidden = !!failure;
     $("skip").hidden = !failure;
   }
-  if (view === "home" && pending && !dismissed) return root("reload");
+  // Another device waiting on a sign-in outranks a reload prompt.
+  if (view === "home" && pending && !dismissed && !takeovers.length) return root("reload");
   if (view === "reload" && !pending) return root();
 
   const [label, when, mood, target] = headline(online, all.length, pending);
@@ -520,26 +609,27 @@ function render() {
       .setAttribute("href", paused ? "#i-play" : "#i-pause");
     $(id).disabled = working || typeof paused !== "boolean";
   }
-  renderWarnings(state.captureWarnings || [], site && !exclusion && site.origin);
+  renderWarnings(state.captureWarnings || [], site && !exclusion && !bound && site.origin);
   $("site").hidden = !site;
   $("siteSharing").hidden = !exclusion;
   if (exclusion) $("site").setAttribute("aria-describedby", "siteSharing");
   else $("site").removeAttribute("aria-describedby");
   if (site) {
     $("site").disabled = working || !state.excludedSites;
-    $("site").querySelector(".switch").hidden = pending;
-    $("site").querySelector(".arrow").hidden = !pending;
-    $("site").setAttribute("role", pending ? "button" : "switch");
-    if (pending) $("site").removeAttribute("aria-checked");
+    const review = pending || bound;
+    $("site").querySelector(".switch").hidden = review;
+    $("site").querySelector(".arrow").hidden = !review;
+    $("site").setAttribute("role", review ? "button" : "switch");
+    if (review) $("site").removeAttribute("aria-checked");
     else $("site").setAttribute("aria-checked", String(!exclusion));
     $("siteHint").textContent = pending
       ? "Review update"
-      : exclusion
-        ? "Excluded · " + exclusion
-        : "Sync this site";
+      : bound
+        ? "Kept on this device · sign-in is bound to this computer"
+        : exclusion ? "Excluded · " + exclusion : "Sync this site";
     $("site").onclick = () => {
       if (pending) return root("reload");
-      if (exclusion && exclusion !== site.hostname) return show("exceptions");
+      if (bound || (exclusion && exclusion !== site.hostname)) return show("exceptions");
       changeSite(site.hostname, !exclusion);
     };
   }
@@ -553,7 +643,7 @@ function render() {
   $("connected").textContent = self ? online + " connected" : "Unavailable";
   $("sync").disabled = working || busy || paused || !summary;
   $("syncTime").textContent = busy ? "Syncing…" : lastSyncAt ? ago(lastSyncAt) : "";
-  $("exclusionCount").textContent = excludedSites.length || "";
+  $("exclusionCount").textContent = excludedSites.length + boundSites.length || "";
   for (const id of ["add", "generate", "enterCode", "connect", "revoke"])
     $(id).disabled = working || paused || !self;
   if (view === "pair") {
@@ -569,7 +659,7 @@ function render() {
   $("generate").textContent = working && view === "pair" ? "Getting code…" : "Get a pairing code";
   renderConnection(all, self);
   if (view === "advanced") renderAdvanced();
-  if (view === "exceptions") renderExceptions(excludedSites);
+  if (view === "exceptions") renderExceptions(excludedSites, boundSites);
 }
 
 function refresh() {
@@ -705,6 +795,8 @@ $("pause").onclick = $("settingsPause").onclick = () =>
 $("sync").onclick = () => action({ type: "sync" }, () => root());
 $("later").onclick = () => {
   dismissed = true;
+  // Without this the update still waits for an idle tab. Nothing to report.
+  send({ type: "deferPending", origin: site.origin }).catch(() => {});
   root();
 };
 $("apply").onclick = () =>

@@ -191,6 +191,8 @@ class SquishySyncService : public KeyedService,
   // (contextId, serialized origin).
   using OriginKey = std::pair<std::string, std::string>;
 
+  struct ApplyOutcome;
+
   struct SiteState {
     explicit SiteState(SquishySyncService* service);
     ~SiteState();
@@ -220,7 +222,11 @@ class SquishySyncService : public KeyedService,
     std::set<std::string> idb_in_flight;
     // An update is being written to the stores.
     bool applying = false;
-    // An update that arrived during a push or apply.
+    // A failed apply stays queued. Don't push partial state during backoff
+    // or after exhausting retries, until the daemon replays or supersedes it.
+    int apply_retries = 0;
+    base::OneShotTimer apply_retry_timer;
+    // The newest update that arrived during a push or apply, or a retry.
     std::optional<v1::SiteBundle> queued_update;
     // FlushRequests answered once the next push is sent.
     std::vector<std::string> flush_requests;
@@ -330,16 +336,22 @@ class SquishySyncService : public KeyedService,
   void PushSite(SiteId id);
   // Reads the partition's cookies, localStorage and IndexedDB manifests of
   // the site into a bundle (no version).
-  void ReadSite(const SiteId& id,
-                base::OnceCallback<void(v1::SiteBundle)> done);
+  using SiteReadCallback =
+      base::OnceCallback<void(std::optional<v1::SiteBundle>)>;
+  void ReadSite(const SiteId& id, SiteReadCallback done);
   void OnSiteCookies(SiteId id,
-                     base::OnceCallback<void(v1::SiteBundle)> done,
+                     SiteReadCallback done,
                      const net::CookieList& cookies);
-  void OnSiteRead(SiteId id, uint64_t generation, v1::SiteBundle bundle);
+  void OnSiteRead(SiteId id,
+                  uint64_t generation,
+                  std::optional<v1::SiteBundle> read);
   void AnswerFlushes(SiteState& site, const SiteId& id, bool flushed);
   void ApplyBundle(const SiteId& id, v1::SiteBundle bundle);
-  void OnBundleApplied(SiteId id, int64_t epoch, std::string node_id);
-  void OnApplyReadBack(SiteId id, v1::SiteBundle bundle);
+  void OnBundleApplied(SiteId id, std::shared_ptr<ApplyOutcome> outcome);
+  void OnApplyReadBack(SiteId id,
+                       std::shared_ptr<ApplyOutcome> outcome,
+                       std::optional<v1::SiteBundle> read);
+  void FailApply(const SiteId& id, ApplyOutcome& outcome);
   void FinishApply(const SiteId& id);
 
   // Origins of open tabs.

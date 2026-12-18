@@ -312,6 +312,10 @@ impl FileEntry {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct SiteContent {
     cookies: BTreeMap<String, String>,
+    session_cookies: BTreeSet<String>,
+    /// Same cookie name in distinct top-level storage partitions.
+    embedded: BTreeMap<String, String>,
+    indexed_db: Vec<serde_json::Value>,
     local_storage: BTreeMap<String, String>,
     files: BTreeMap<String, FileEntry>,
 }
@@ -337,14 +341,28 @@ impl SiteContent {
             cookies: self
                 .cookies
                 .iter()
-                .map(|(name, value)| cookie(site, name, value))
+                .map(|(name, value)| {
+                    let mut c = cookie(site, name, value);
+                    c.session = self.session_cookies.contains(name);
+                    c
+                })
+                .chain(self.embedded.iter().map(|(partition, value)| {
+                    let mut c = cookie(site, "embedded", value);
+                    c.secure = true;
+                    c.partition_key = Some(squishy::sync::PartitionKey {
+                        top_level_site: Some(partition.clone()),
+                        has_cross_site_ancestor: Some(true),
+                    });
+                    c
+                }))
                 .collect(),
-            origins: if self.local_storage.is_empty() {
+            origins: if self.local_storage.is_empty() && self.indexed_db.is_empty() {
                 vec![]
             } else {
                 vec![OriginState {
                     origin: origin.clone(),
                     local_storage: json!(self.local_storage),
+                    indexed_db: json!(self.indexed_db),
                     ..Default::default()
                 }]
             },
@@ -519,6 +537,7 @@ enum Msg {
     },
     Ack {
         cursors: Cursors,
+        applied_cursors: Cursors,
     },
     // Negotiated dialect.
     Ops {
@@ -767,6 +786,11 @@ struct LinkStats {
     /// When the last page of each vault was written to the wire.
     last_block_tx_ms: BTreeMap<String, u64>,
     blocks_tx: u64,
+    /// The last committed sequence acknowledged back to this link's original sender.
+    applied_ack: BTreeMap<String, i64>,
+    retransmits: u64,
+    delayed_blocks: u64,
+    dropped_blocks: u64,
     sessions: u64,
     negotiated: Vec<LinkCaps>,
 }
@@ -1889,10 +1913,13 @@ impl SimCluster {
             arrival += 2 * model.rtt_ms;
         }
         let mut deliver = true;
+        let mut delayed = false;
         if lane == Lane::Data {
             let reset = self.rng.pct(model.stream_reset_pct);
             if self.rng.pct(model.reorder_pct) {
-                arrival += self.rng.below(4 * model.rtt_ms + 1);
+                let extra = self.rng.below(4 * model.rtt_ms + 1);
+                delayed = extra > 0;
+                arrival += extra;
             }
             let session = self.session(from, to).expect("session checked above");
             if reset {
@@ -1912,6 +1939,9 @@ impl SimCluster {
             session.ordered_arrival_ms = arrival;
         }
         let stats = self.stats(from, to);
+        stats.retransmits += u64::from(lost);
+        stats.delayed_blocks += u64::from(delayed && deliver);
+        stats.dropped_blocks += u64::from(!deliver);
         stats.lane_bytes[lane as usize] += len;
         if depths[1] > 0 && depths[2] > 0 {
             match lane {
@@ -2655,10 +2685,18 @@ impl SimCluster {
                 }
                 self.send_ack(p, r).await;
             }
-            Msg::Ack { cursors } => {
+            Msg::Ack {
+                cursors,
+                applied_cursors,
+            } => {
                 for vault in cursors.keys() {
                     if shared.contains(vault) {
                         self.rt(p).transfers.counters_mut(vault).acks_received += 1;
+                        if let Some(&seq) = applied_cursors.get(vault).and_then(|c| c.get(NODES[p]))
+                        {
+                            assert!(seq <= cursors[vault][NODES[p]]);
+                            self.stats(p, r).applied_ack.insert(vault.clone(), seq);
+                        }
                     }
                 }
             }
@@ -2960,7 +2998,17 @@ impl SimCluster {
             .my_cursors(vaults.clone())
             .await
             .unwrap_or_default();
-        if self.send_control(p, r, &Msg::Ack { cursors }) {
+        // Receipt includes incomplete transfer jobs. Only a committed cursor is an
+        // acknowledgment of durable content, just as in the production peer protocol.
+        let applied_cursors = self.store(p).applied_cursors(vaults.clone()).await.unwrap();
+        if self.send_control(
+            p,
+            r,
+            &Msg::Ack {
+                cursors,
+                applied_cursors,
+            },
+        ) {
             for vault in vaults {
                 self.rt(p).transfers.counters_mut(&vault).acks_sent += 1;
             }
@@ -4628,8 +4676,35 @@ impl SimCluster {
         files: &BTreeMap<String, (String, u64)>,
         problems: &mut Vec<String>,
     ) {
+        let sessions: BTreeSet<_> = cookies
+            .iter()
+            .filter(|c| c.session)
+            .map(|c| c.name.clone())
+            .collect();
+        let embedded: BTreeMap<_, _> = cookies
+            .iter()
+            .filter_map(|c| {
+                let key = c.partition_key.as_ref()?;
+                (c.name == "embedded" && key.has_cross_site_ancestor == Some(true))
+                    .then(|| (key.top_level_site.clone().unwrap(), c.value.clone()))
+            })
+            .collect();
+        if sessions != want.session_cookies
+            || embedded != want.embedded
+            || cookies.len() != want.cookies.len() + want.embedded.len()
+        {
+            problems.push(format!("{what}: session or partitioned cookies changed"));
+        }
+        let records: Vec<_> = origins
+            .iter()
+            .flat_map(|o| o.indexed_db.as_array().into_iter().flatten().cloned())
+            .collect();
+        if records != want.indexed_db {
+            problems.push(format!("{what}: IndexedDB changed"));
+        }
         let got_cookies: BTreeMap<String, String> = cookies
             .iter()
+            .filter(|c| c.partition_key.is_none())
             .map(|c| (c.name.clone(), c.value.clone()))
             .collect();
         if got_cookies != want.cookies {
@@ -7993,4 +8068,1666 @@ fn sim_same_schedule_replays_identically() {
         assert_eq!(a, b, "the two runs differ at line {line}");
     }
     assert_eq!(first.len(), second.len());
+}
+
+// ---------------------------------------------------------------------------------------------
+// Website, browser profiles and peer sync are three independent state machines. Only a cookie
+// crosses the website/browser boundary. Only a client bundle crosses the browser/store boundary.
+// ---------------------------------------------------------------------------------------------
+
+mod website {
+    use super::*;
+    use sha2::{Digest, Sha256};
+    use squishy::{browser::BrowserManager, bundles::SiteBundleView, items::HistoryItem};
+
+    const STRICT: &str = "rotate.test";
+    const GRACE: &str = "grace.test";
+    const APP: &str = "drafts.test";
+    const BOUND: &str = "bound.test";
+    const LOGIN: &str = "signin.test";
+    const FILES: &str = "files.test";
+    const DAY: u64 = 86_400;
+    const TTL: u64 = 6;
+    const BOOKMARK: &str = "offline-bookmark";
+    const VISIT: &str = "https://app.drafts.test/offline";
+    type Profile = (usize, &'static str, &'static str);
+
+    #[derive(Clone, Copy, Debug)]
+    enum AuthPolicy {
+        StrictRotation,
+        GraceRotation { grace_ticks: u64 },
+        MultiSession,
+        DeviceBound { ttl_ticks: u64 },
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    struct Token {
+        id: usize,
+        generation: u64,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Denied {
+        FamilyRevoked,
+        ReplacedByLogin,
+        SignedOut,
+        Stale,
+        ProofRequired,
+        WrongAccount,
+    }
+
+    // A handle to a device's key store. Neither cloneable nor serializable with a cookie.
+    struct DeviceKey(usize);
+
+    struct ServerSession {
+        account: usize,
+        site: &'static str,
+        generation: u64,
+        issued: u64,
+        bound_to: Option<usize>,
+        ended: Option<Denied>,
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum WebEvent {
+        Login,
+        Renewal,
+        Refused(Denied),
+        Saved(String),
+        Logout,
+    }
+
+    struct WebsiteActor {
+        now: u64,
+        // The website has its own account directory, independent of store keys and grants.
+        accounts: BTreeMap<(usize, &'static str), usize>,
+        policies: BTreeMap<&'static str, AuthPolicy>,
+        sessions: Vec<ServerSession>,
+        // A server save is deliberately separate from a draft in localStorage.
+        saved: BTreeMap<(usize, &'static str), String>,
+        log: Vec<(u64, usize, usize, Token, WebEvent)>,
+    }
+
+    impl WebsiteActor {
+        fn new() -> Self {
+            use AuthPolicy::*;
+            Self {
+                now: 0,
+                accounts: [
+                    ((MAC, WORK), GROUP_WORK),
+                    ((IPHONE, WORK), GROUP_WORK),
+                    ((MINI, WORK), GROUP_WORK),
+                    ((MAC, PERSONAL), GROUP_PERSONAL),
+                    ((IPHONE, PERSONAL), GROUP_PERSONAL),
+                    ((MINI, PERSONAL), GROUP_MINI_PERSONAL),
+                ]
+                .into(),
+                policies: [
+                    (STRICT, StrictRotation),
+                    (GRACE, GraceRotation { grace_ticks: 3 }),
+                    (APP, MultiSession),
+                    (LOGIN, MultiSession),
+                    (BOUND, DeviceBound { ttl_ticks: TTL }),
+                ]
+                .into(),
+                sessions: vec![],
+                saved: BTreeMap::new(),
+                log: vec![],
+            }
+        }
+
+        fn advance(&mut self, ticks: u64) {
+            self.now = self.now.checked_add(ticks).unwrap();
+        }
+
+        fn login(&mut self, (p, vault, site): Profile, key: &DeviceKey) -> Token {
+            let account = self.accounts[&(p, vault)];
+            if matches!(self.policies[site], AuthPolicy::StrictRotation) {
+                for s in &mut self.sessions {
+                    if s.account == account && s.site == site && s.ended.is_none() {
+                        s.ended = Some(Denied::ReplacedByLogin);
+                    }
+                }
+            }
+            let token = Token {
+                id: self.sessions.len(),
+                generation: 0,
+            };
+            self.sessions.push(ServerSession {
+                account,
+                site,
+                generation: 0,
+                issued: self.now,
+                bound_to: matches!(self.policies[site], AuthPolicy::DeviceBound { .. })
+                    .then_some(key.0),
+                ended: None,
+            });
+            self.log
+                .push((self.now, p, account, token, WebEvent::Login));
+            token
+        }
+
+        fn authorize(
+            &self,
+            (p, vault, site): Profile,
+            token: Token,
+            key: &DeviceKey,
+        ) -> Result<usize, Denied> {
+            let s = &self.sessions[token.id];
+            if s.account != self.accounts[&(p, vault)] || s.site != site {
+                return Err(Denied::WrongAccount);
+            }
+            if let Some(why) = s.ended {
+                return Err(why);
+            }
+            assert!(token.generation <= s.generation, "unissued generation");
+            let age = self.now - s.issued;
+            match self.policies[site] {
+                AuthPolicy::StrictRotation if token.generation < s.generation => {
+                    Err(Denied::FamilyRevoked)
+                }
+                AuthPolicy::GraceRotation { grace_ticks }
+                    if token.generation < s.generation
+                        && (age > grace_ticks || token.generation + 1 != s.generation) =>
+                {
+                    Err(Denied::Stale)
+                }
+                AuthPolicy::DeviceBound { ttl_ticks }
+                    if (age >= ttl_ticks || token.generation < s.generation)
+                        && s.bound_to != Some(key.0) =>
+                {
+                    Err(Denied::ProofRequired)
+                }
+                _ => Ok(s.account),
+            }
+        }
+
+        fn renew(
+            &mut self,
+            profile: Profile,
+            token: Token,
+            key: &DeviceKey,
+        ) -> Result<Token, Denied> {
+            let (p, _, site) = profile;
+            let result = self.authorize(profile, token, key);
+            let s = &mut self.sessions[token.id];
+            // Even a still-valid copied cookie cannot mint a new bound credential.
+            let result = result.and_then(|_| {
+                if s.bound_to.is_some_and(|id| id != key.0) {
+                    return Err(Denied::ProofRequired);
+                }
+                // A grace retry returns the winning generation without extending its window.
+                if !matches!(self.policies[site], AuthPolicy::GraceRotation { .. })
+                    || token.generation == s.generation
+                {
+                    s.generation += 1;
+                    s.issued = self.now;
+                }
+                Ok(Token {
+                    id: token.id,
+                    generation: s.generation,
+                })
+            });
+            if let Err(Denied::FamilyRevoked) = result {
+                s.ended = Some(Denied::FamilyRevoked);
+            }
+            self.log.push((
+                self.now,
+                p,
+                s.account,
+                result.unwrap_or(token),
+                result.map_or_else(WebEvent::Refused, |_| WebEvent::Renewal),
+            ));
+            result
+        }
+
+        fn save(&mut self, profile: Profile, token: Token, key: &DeviceKey, text: String) {
+            let account = self.authorize(profile, token, key).unwrap();
+            self.saved.insert((account, profile.2), text.clone());
+            self.log
+                .push((self.now, profile.0, account, token, WebEvent::Saved(text)));
+        }
+
+        fn logout(&mut self, profile: Profile, token: Token, key: &DeviceKey) {
+            let account = self.authorize(profile, token, key).unwrap();
+            self.sessions[token.id].ended = Some(Denied::SignedOut);
+            self.log
+                .push((self.now, profile.0, account, token, WebEvent::Logout));
+        }
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    struct Page {
+        applied: Stamp,
+        token: Option<Token>,
+        draft_cookie: Option<String>,
+        storage: BTreeMap<String, String>,
+    }
+
+    impl Default for Page {
+        fn default() -> Self {
+            Self {
+                applied: Stamp::root(),
+                token: None,
+                draft_cookie: None,
+                storage: BTreeMap::new(),
+            }
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Restore {
+        Complete,
+        Protected,
+        Rejected,
+    }
+
+    impl Page {
+        fn apply(
+            &mut self,
+            profile: Profile,
+            view: &SiteBundleView,
+            protected_by_device: bool,
+            reject_storage: bool,
+        ) -> Restore {
+            let (p, vault, site) = profile;
+            let storage = view
+                .origins
+                .iter()
+                .find(|o| o.origin == origin_of(site))
+                .map(|o| {
+                    serde_json::from_value::<BTreeMap<String, String>>(o.local_storage.clone())
+                        .unwrap()
+                })
+                .unwrap_or_default();
+            if view.vault_id != vault
+                || view.site_key != site
+                || protected_by_device
+                || storage.get("account") != Some(&group_of(p, vault).to_string())
+            {
+                return Restore::Protected;
+            }
+            let incoming: Option<Token> = view
+                .cookies
+                .iter()
+                .find(|c| c.name == "sid" && c.partition_key.is_none())
+                .map(|c| serde_json::from_str(&c.value).unwrap());
+            let mut staged = self.clone();
+            // Unprotected sites apply the bundle's cookies just like the real extension and native browser.
+            staged.token = incoming;
+            staged.draft_cookie = view
+                .cookies
+                .iter()
+                .find(|c| c.name == "revision")
+                .map(|c| c.value.clone());
+            if reject_storage {
+                return Restore::Rejected;
+            }
+            staged.storage = storage;
+            staged.applied = Stamp {
+                epoch: view.epoch,
+                node_id: view.node_id.clone(),
+            };
+            *self = staged;
+            Restore::Complete
+        }
+    }
+
+    struct Lab {
+        sim: SimCluster,
+        _profile_dirs: Vec<tempfile::TempDir>,
+        browsers: Vec<BrowserManager>,
+        web: WebsiteActor,
+        keys: [DeviceKey; 3],
+        pages: BTreeMap<Profile, Page>,
+        // Independent oracle for device-bound logins protected by BrowserManager's local-sites store.
+        protected: BTreeMap<Profile, usize>,
+        // Every draft seen on each peer must remain in its head or an intact conflict.
+        seen: BTreeMap<(usize, &'static str), BTreeSet<String>>,
+        deleted: BTreeSet<(usize, &'static str)>,
+        signed_out: BTreeSet<usize>,
+        stale_items: Option<(BookmarkItem, HistoryItem)>,
+        stale_ops: Vec<SyncOp>,
+        next_edit: usize,
+        active_tab: Option<usize>,
+        hits: Vec<&'static str>,
+    }
+
+    impl Lab {
+        async fn new(seed: u64) -> Self {
+            let sim = SimCluster::started(config(seed)).await;
+            let mut profile_dirs = Vec::with_capacity(NODES.len());
+            let mut browsers = Vec::with_capacity(NODES.len());
+            for p in 0..NODES.len() {
+                let dir = tempfile::tempdir().unwrap();
+                let mgr = BrowserManager::new(dir.path(), sim.store(p), false);
+                profile_dirs.push(dir);
+                browsers.push(mgr);
+            }
+            Self {
+                sim,
+                _profile_dirs: profile_dirs,
+                browsers,
+                web: WebsiteActor::new(),
+                keys: std::array::from_fn(DeviceKey),
+                pages: BTreeMap::new(),
+                protected: BTreeMap::new(),
+                seen: BTreeMap::new(),
+                deleted: BTreeSet::new(),
+                signed_out: BTreeSet::new(),
+                stale_items: None,
+                stale_ops: vec![],
+                next_edit: 0,
+                active_tab: None,
+                hits: vec![],
+            }
+        }
+
+        fn login(&mut self, profile: Profile) -> Token {
+            let (p, vault, site) = profile;
+            let token = self.web.login(profile, &self.keys[p]);
+            let page = self.pages.entry(profile).or_default();
+            page.token = Some(token);
+            page.storage
+                .insert("account".into(), group_of(p, vault).to_string());
+            if site == BOUND {
+                self.browsers[p]
+                    .vault(vault)
+                    .protect_site(
+                        site,
+                        "dbsc",
+                        "registrationObserved",
+                        Some(format!("sid-{}", token.id)),
+                    )
+                    .expect("persist device-local DBSC protection");
+                self.protected.insert(profile, token.id);
+            }
+            token
+        }
+
+        fn token(&self, profile: Profile) -> Token {
+            self.pages[&profile].token.expect("unexpected sign-out")
+        }
+
+        // The browser writes its own applied base, never a newer head it has not restored.
+        async fn publish(&mut self, profile: Profile) -> Stamp {
+            let (p, vault, site) = profile;
+            assert!(!self.browsers[p].vault(vault).is_site_protected(site));
+            let page = &self.pages[&profile];
+            let mut content = SiteContent {
+                local_storage: page.storage.clone(),
+                ..Default::default()
+            };
+            if let Some(t) = page.token {
+                content
+                    .cookies
+                    .insert("sid".into(), serde_json::to_string(&t).unwrap());
+                content.session_cookies.insert("sid".into());
+            }
+            if let Some(revision) = &page.draft_cookie {
+                content.cookies.insert("revision".into(), revision.clone());
+            }
+            if site == APP {
+                for host in ["https://portal.test", "https://embed.test"] {
+                    content
+                        .embedded
+                        .insert(host.into(), format!("{}:{host}", group_of(p, vault)));
+                }
+            }
+            let base = page.applied.clone();
+            let edit = self
+                .sim
+                .push_version(p, vault, site, base.clone(), content)
+                .await;
+            match edit {
+                Edited::Version { stamp, applied } => {
+                    if applied {
+                        self.pages.get_mut(&profile).unwrap().applied = stamp.clone();
+                    }
+                    stamp
+                }
+                Edited::Unchanged => base,
+                other => panic!("browser publication failed: {other:?}"),
+            }
+        }
+
+        async fn renew(&mut self, profile: Profile) -> Result<Token, Denied> {
+            let t = self
+                .web
+                .renew(profile, self.token(profile), &self.keys[profile.0])?;
+            self.pages.get_mut(&profile).unwrap().token = Some(t);
+            if profile.2 != BOUND {
+                self.publish(profile).await;
+            }
+            Ok(t)
+        }
+
+        async fn draft(&mut self, p: usize, vault: &'static str) -> Stamp {
+            let profile = (p, vault, APP);
+            self.sim.set_foreground(p, Some(foreground(vault, APP)));
+            self.next_edit += 1;
+            let label = format!("draft-{}-{p}-{}", group_of(p, vault), self.next_edit);
+            self.web.save(
+                profile,
+                self.token(profile),
+                &self.keys[p],
+                format!("server-{}", self.next_edit),
+            );
+            let page = self.pages.get_mut(&profile).unwrap();
+            page.draft_cookie = Some(label.clone());
+            page.storage.insert("draft".into(), label.clone());
+            page.storage.insert(label.clone(), label.clone());
+            self.seen.entry((p, vault)).or_default().insert(label);
+            self.publish(profile).await
+        }
+
+        async fn view(&self, (p, vault, site): Profile) -> SiteBundleView {
+            self.sim
+                .store(p)
+                .bundle_view(vault.into(), site.into())
+                .await
+                .unwrap()
+                .unwrap()
+        }
+
+        fn restore(&mut self, profile: Profile, view: SiteBundleView, reject: bool) {
+            let (p, vault, site) = profile;
+            let is_protected = self.browsers[p].vault(vault).is_site_protected(site);
+            let page = self.pages.entry(profile).or_default();
+            let before = page.clone();
+            let result = page.apply(profile, &view, is_protected, reject);
+            if is_protected || reject {
+                assert_eq!(
+                    result,
+                    if is_protected {
+                        Restore::Protected
+                    } else {
+                        Restore::Rejected
+                    }
+                );
+                assert_eq!(
+                    page, &before,
+                    "partial apply exposed cookies, data or a new version"
+                );
+                if reject {
+                    self.hits.push("browser write rejected");
+                }
+            } else {
+                assert_eq!(result, Restore::Complete);
+                assert_eq!(
+                    page.applied,
+                    Stamp {
+                        epoch: view.epoch,
+                        node_id: view.node_id
+                    }
+                );
+                assert_eq!(json!(page.storage), view.origins[0].local_storage);
+            }
+        }
+
+        async fn seed(&mut self, already_signed_in: usize, rotation: bool) {
+            // One fresh destination and one with a real, separate login in the same run.
+            for p in [MAC, already_signed_in] {
+                for site in [APP, BOUND] {
+                    self.login((p, WORK, site));
+                }
+            }
+            for (p, vault) in [(MAC, PERSONAL), (MINI, PERSONAL), (MAC, WORK)] {
+                if vault == PERSONAL {
+                    self.login((p, vault, APP));
+                }
+                self.draft(p, vault).await;
+            }
+            let sites: &[_] = if rotation {
+                &[LOGIN, STRICT, GRACE]
+            } else {
+                &[LOGIN]
+            };
+            for &site in sites {
+                self.login((MAC, WORK, site));
+                self.publish((MAC, WORK, site)).await;
+            }
+            self.sim.bookmark(MAC, WORK, BOOKMARK, Some("work")).await;
+            let store = self.sim.store(MAC);
+            store
+                .apply_history_delta(
+                    WORK.into(),
+                    DEVICE.into(),
+                    vec![HistoryItem {
+                        url: VISIT.into(),
+                        title: "work".into(),
+                        visit_count: 1,
+                        ..Default::default()
+                    }],
+                    vec![],
+                )
+                .await
+                .unwrap();
+            self.sim.settle(MAC).await;
+            let mut items = Vec::new();
+            for kind in [ItemKind::Bookmarks, ItemKind::History] {
+                let page = store
+                    .items_since(WORK.into(), kind, 0, None, 10)
+                    .await
+                    .unwrap();
+                items.push(page.items.into_iter().next().unwrap());
+            }
+            self.stale_items = Some((
+                serde_json::from_value(items.remove(0)).unwrap(),
+                serde_json::from_value(items.remove(0)).unwrap(),
+            ));
+            self.stale_ops = store
+                .ops_since(vec![WORK.into()], Cursors::new(), 20)
+                .await
+                .unwrap()
+                .into_iter()
+                .filter(|op| matches!(op.item_key.as_str(), LOGIN | BOOKMARK | VISIT))
+                .collect();
+            assert_eq!(self.stale_ops.len(), 3);
+            assert!(self.sim.run_until_idle(60_000).await);
+            self.check(None).await;
+            for p in [IPHONE, MINI] {
+                let independent = p == already_signed_in;
+                // Ordinary unprotected sites converge to the synced session across devices.
+                assert_eq!(self.token((p, WORK, APP)), self.token((MAC, WORK, APP)));
+                // Device-bound sites protected via BrowserManager stay independent per device.
+                assert_eq!(self.pages.contains_key(&(p, WORK, BOUND)), independent);
+                if independent {
+                    assert_ne!(
+                        self.token((p, WORK, BOUND)).id,
+                        self.token((MAC, WORK, BOUND)).id
+                    );
+                }
+                assert_eq!(self.token((p, WORK, LOGIN)), self.token((MAC, WORK, LOGIN)));
+                assert_eq!(
+                    self.pages[&(p, WORK, APP)].storage,
+                    self.pages[&(MAC, WORK, APP)].storage
+                );
+            }
+        }
+
+        async fn check_items(&mut self, p: usize) {
+            if self.stale_items.is_none() {
+                return;
+            }
+            for (kind, id, field) in [
+                (ItemKind::Bookmarks, BOOKMARK, "id"),
+                (ItemKind::History, VISIT, "url"),
+            ] {
+                let page = self
+                    .sim
+                    .store(p)
+                    .items_since(WORK.into(), kind, 0, None, 10)
+                    .await
+                    .unwrap();
+                let deleted = page.deletes.iter().any(|d| d.id == id);
+                let live = page
+                    .items
+                    .iter()
+                    .any(|i| i[field] == id && i["title"] == "work");
+                assert_ne!(
+                    live, deleted,
+                    "{id} lost or both live and deleted on {}",
+                    NODES[p]
+                );
+                if deleted {
+                    self.deleted.insert((p, id));
+                }
+                assert_eq!(
+                    self.deleted.contains(&(p, id)),
+                    deleted,
+                    "{id} resurrected on {}",
+                    NODES[p]
+                );
+            }
+        }
+
+        // Run after each scheduled change, including while other peers are partitioned.
+        // A disconnected copy can lag a deletion, but a peer that observed it can never regress.
+        async fn check(&mut self, reject: Option<usize>) {
+            assert!(self.sim.violations.is_empty(), "{:?}", self.sim.violations);
+            for p in 0..NODES.len() {
+                if !self.sim.online(p) {
+                    continue;
+                }
+                self.check_items(p).await;
+                for vault in VAULTS {
+                    let group = group_of(p, vault);
+                    let mut drafts = BTreeSet::new();
+                    let mut inspect =
+                        |site: &str,
+                         stamp: &Stamp,
+                         cookies: &[SyncedCookie],
+                         origins: &[OriginState]| {
+                            if site == BOUND {
+                                // A legacy writer can publish an unrelated bundle, never a bound token.
+                                assert!(cookies.iter().all(|c| c.name != "sid"));
+                                return;
+                            }
+                            if site == FILES {
+                                return;
+                            }
+                            let want = self
+                                .sim
+                                .truth
+                                .content(group, site, stamp)
+                                .expect("foreign version");
+                            let mut errors = Vec::new();
+                            SimCluster::compare_bundle(
+                                site,
+                                &want,
+                                cookies,
+                                origins,
+                                &BTreeMap::new(),
+                                &mut errors,
+                            );
+                            assert!(errors.is_empty(), "{errors:?}");
+                            assert_eq!(origins.len(), 1);
+                            assert_eq!(origins[0].origin, origin_of(site));
+                            let storage = origins[0].local_storage.as_object().unwrap();
+                            assert_eq!(storage["account"], group.to_string());
+                            for c in cookies {
+                                if c.name == "sid" {
+                                    let t: Token = serde_json::from_str(&c.value).unwrap();
+                                    let s = &self.web.sessions[t.id];
+                                    assert_eq!((s.account, s.site), (group, site));
+                                } else if c.name == "revision" {
+                                    assert_eq!(storage["draft"], c.value);
+                                } else {
+                                    let host = c
+                                        .partition_key
+                                        .as_ref()
+                                        .unwrap()
+                                        .top_level_site
+                                        .as_ref()
+                                        .unwrap();
+                                    assert_eq!(c.value, format!("{group}:{host}"));
+                                }
+                            }
+                            if site == APP {
+                                for (name, val) in storage {
+                                    if name.starts_with("draft-") {
+                                        assert!(name.starts_with(&format!("draft-{group}-")));
+                                        assert_eq!(val, name);
+                                        drafts.insert(name.clone());
+                                    }
+                                }
+                            }
+                        };
+                    let heads = self.sim.store(p).site_heads(vault.into()).await.unwrap();
+                    let mut pending = vec![];
+                    for h in heads {
+                        let site = [APP, STRICT, GRACE, LOGIN, BOUND, FILES]
+                            .into_iter()
+                            .find(|s| *s == h.site_key)
+                            .unwrap();
+                        let profile = (p, vault, site);
+                        let stamp = Stamp {
+                            epoch: h.epoch,
+                            node_id: h.node_id,
+                        };
+                        assert_eq!(self.sim.head(p, vault, site), Some(stamp.clone()));
+                        if site == FILES {
+                            continue;
+                        }
+                        let view = self.view(profile).await;
+                        inspect(site, &stamp, &view.cookies, &view.origins);
+                        if site == LOGIN {
+                            if !view.cookies.iter().any(|c| c.name == "sid") {
+                                self.signed_out.insert(p);
+                            }
+                            assert_eq!(
+                                self.signed_out.contains(&p),
+                                view.cookies.is_empty(),
+                                "logout resurrected"
+                            );
+                        }
+                        if self
+                            .pages
+                            .get(&profile)
+                            .is_none_or(|page| page.applied != stamp)
+                        {
+                            pending.push((profile, view));
+                        }
+                    }
+                    for stash in self.sim.stashes(p, vault).await.unwrap() {
+                        inspect(
+                            &stash.site,
+                            &stash.stamp,
+                            &stash.bundle.cookies,
+                            &stash.bundle.origins,
+                        );
+                    }
+                    let seen = self.seen.entry((p, vault)).or_default();
+                    assert!(
+                        seen.is_subset(&drafts),
+                        "lost {:?} on {p}/{vault}",
+                        seen.difference(&drafts)
+                    );
+                    *seen = drafts;
+                    for (profile, view) in pending {
+                        self.restore(profile, view, reject == Some(p) && profile.2 == APP);
+                    }
+                }
+            }
+            for (&profile, page) in &self.pages {
+                let (p, vault, site) = profile;
+                if site == APP {
+                    assert!(page.token.is_some(), "lost an imported login");
+                    assert_eq!(
+                        page.draft_cookie.as_ref(),
+                        page.storage.get("draft"),
+                        "torn restore"
+                    );
+                }
+                if let Some(&family) = self.protected.get(&profile) {
+                    let t = page.token.expect("sync logged out a protected site");
+                    assert_eq!(t.id, family, "sync replaced an independent login");
+                    assert_eq!(
+                        self.web.authorize(profile, t, &self.keys[p]),
+                        Ok(group_of(p, vault))
+                    );
+                }
+                if let Some(t) = page.token {
+                    let s = &self.web.sessions[t.id];
+                    assert_eq!((s.site, s.account), (site, group_of(p, vault)));
+                    if site == APP {
+                        assert_eq!(self.web.authorize(profile, t, &self.keys[p]), Ok(s.account));
+                    } else if site == LOGIN && !self.signed_out.is_empty() {
+                        assert_eq!(
+                            self.web.authorize(profile, t, &self.keys[p]),
+                            Err(Denied::SignedOut)
+                        );
+                    }
+                }
+                if site == LOGIN && self.signed_out.contains(&p) {
+                    assert!(page.token.is_none(), "browser restored an ended session");
+                }
+            }
+        }
+
+        async fn restart(&mut self, p: usize) {
+            let profile = (p, WORK, LOGIN);
+            let before = self.view(profile).await;
+            let log_len = self.web.log.len();
+            self.pages.get_mut(&profile).unwrap().token = None;
+            self.sim.kill(p, false, KillPoint::ForegroundWindowExpiry);
+            self.sim.restart(p).await;
+            // No session restoration. The browser reports a missing session cookie with
+            // its last known scope, as distinct from an explicit removal by the website.
+            let mut bundle = ClientBundle {
+                preserve_origins: true,
+                ..Default::default()
+            };
+            for c in &before.cookies {
+                assert!(c.session);
+                let scope = format!(
+                    "{}\n{}\n{}\n\n{}",
+                    c.domain_bare(),
+                    c.path,
+                    c.name,
+                    c.host_only
+                );
+                bundle
+                    .preserve_session_cookies
+                    .push(hex::encode(Sha256::digest(
+                        serde_json::to_vec(&scope).unwrap(),
+                    )));
+            }
+            let stamp = Stamp {
+                epoch: before.epoch,
+                node_id: before.node_id,
+            };
+            let seq = self.sim.own_seq(p, WORK).await;
+            let outcome = self
+                .sim
+                .store(p)
+                .push_client_bundle(
+                    WORK.into(),
+                    LOGIN.into(),
+                    stamp.clone(),
+                    bundle,
+                    DEVICE.into(),
+                    Source::Local,
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                Stamp {
+                    epoch: outcome.epoch,
+                    node_id: outcome.node_id
+                },
+                stamp
+            );
+            assert_eq!(
+                self.sim.own_seq(p, WORK).await,
+                seq,
+                "restart authored a logout"
+            );
+            let view = self.view(profile).await;
+            assert_eq!(view.cookies, before.cookies);
+            self.restore(profile, view, false);
+            assert_eq!(
+                self.pages[&profile].token.is_some(),
+                !before.cookies.is_empty()
+            );
+            assert_eq!(self.web.log.len(), log_len);
+            self.hits.push("restart without session restoration");
+        }
+
+        async fn delete_and_logout(&mut self, p: usize) {
+            let profile = (p, WORK, LOGIN);
+            let t = self.token(profile);
+            self.web.logout(profile, t, &self.keys[p]);
+            self.pages.get_mut(&profile).unwrap().token = None;
+            self.publish(profile).await;
+            self.signed_out.insert(p);
+            self.sim.bookmark(p, WORK, BOOKMARK, None).await;
+            let receipt = self
+                .sim
+                .store(p)
+                .apply_history_delta(WORK.into(), DEVICE.into(), vec![], vec![VISIT.into()])
+                .await
+                .unwrap();
+            assert_eq!(receipt.deleted, 1);
+            self.sim.settle(p).await;
+            self.deleted.extend([(p, BOOKMARK), (p, VISIT)]);
+            self.hits.push("offline deletions and logout");
+        }
+
+        async fn recover(&mut self) {
+            for (a, b) in PAIRS {
+                self.sim.set_link(a, b, LinkModel::lan());
+            }
+            self.sim.converge().await;
+            self.check(None).await;
+            if !self.signed_out.is_empty() {
+                assert_eq!(self.signed_out.len(), NODES.len());
+                assert_eq!(self.deleted.len(), 2 * NODES.len());
+                let (b, h) = self.stale_items.clone().unwrap();
+                for p in 0..NODES.len() {
+                    let store = self.sim.store(p);
+                    assert_eq!(
+                        store
+                            .apply_bookmarks_delta(
+                                WORK.into(),
+                                DEVICE.into(),
+                                vec![b.clone()],
+                                vec![]
+                            )
+                            .await
+                            .unwrap()
+                            .upserted,
+                        0
+                    );
+                    assert_eq!(
+                        store
+                            .apply_history_delta(
+                                WORK.into(),
+                                DEVICE.into(),
+                                vec![h.clone()],
+                                vec![]
+                            )
+                            .await
+                            .unwrap()
+                            .upserted,
+                        0
+                    );
+                    let from = NODES[(p + 1) % NODES.len()];
+                    for op in self
+                        .stale_ops
+                        .iter()
+                        .rev()
+                        .filter(|op| op.origin_node != NODES[p])
+                    {
+                        assert!(matches!(
+                            store.apply_peer_op(from, op.clone()).await.unwrap(),
+                            ApplyResult::Duplicate
+                        ));
+                        self.hits.push("stale op replayed");
+                    }
+                }
+                for p in 0..NODES.len() {
+                    self.check_items(p).await;
+                    assert!(self.view((p, WORK, LOGIN)).await.cookies.is_empty());
+                }
+            }
+            for (&(p, vault, site), page) in &self.pages {
+                if site == BOUND {
+                    continue;
+                }
+                assert_eq!(
+                    Some(page.applied.clone()),
+                    self.sim.head(p, vault, site),
+                    "unapplied browser version"
+                );
+                let want = self
+                    .sim
+                    .truth
+                    .content(group_of(p, vault), site, &page.applied)
+                    .unwrap();
+                assert_eq!(page.storage, want.local_storage);
+                if site != APP {
+                    assert_eq!(
+                        page.token,
+                        want.cookies
+                            .get("sid")
+                            .map(|s| serde_json::from_str(s).unwrap())
+                    );
+                }
+            }
+            for p in 0..NODES.len() {
+                if let Some(owner) = self.active_tab {
+                    let store = self.sim.store(p);
+                    let tabs = store
+                        .synced_tabs(WORK.into(), None, Default::default())
+                        .await
+                        .unwrap();
+                    assert!(
+                        tabs.iter()
+                            .any(|t| t["url"] == VISIT && t["device"] == NODES[owner])
+                    );
+                    for kind in [ItemKind::Bookmarks, ItemKind::History] {
+                        let items = store.list_items(WORK.into(), kind, None, 10).await.unwrap();
+                        assert!(items.iter().any(|i| i["title"] == "active"));
+                    }
+                }
+                assert_eq!(self.seen[&(p, WORK)], self.seen[&(MAC, WORK)]);
+            }
+            assert_eq!(self.seen[&(IPHONE, PERSONAL)], self.seen[&(MAC, PERSONAL)]);
+        }
+
+        async fn handoff(&mut self, cut: Cut, from: usize, to: usize) {
+            let third = 3 - from - to;
+            self.sim
+                .kill(third, false, KillPoint::ForegroundWindowExpiry);
+            let link = LinkModel::wifi().with_bandwidth(2_000_000);
+            self.sim.set_link(from, to, link);
+            let file = random_file(self.sim.cfg.seed, 12 * BLOCK_SIZE);
+            let stamp = self
+                .sim
+                .edit(from, WORK, FILES, |c| {
+                    c.files.insert("work.db".into(), file.clone());
+                    c.indexed_db
+                        .push(json!({"name":"inbox","payload":"x".repeat(32 * 1024)}));
+                })
+                .await
+                .stamp();
+            let seq = self.sim.own_seq(from, WORK).await;
+            let acked = |s: &SimCluster| {
+                s.link_stats[&(from, to)]
+                    .applied_ack
+                    .get(WORK)
+                    .copied()
+                    .unwrap_or(0)
+                    >= seq
+            };
+            let committed = matches!(cut, Cut::BeforeAck | Cut::AfterAck);
+            match cut {
+                Cut::BeforeTransfer => self.hits.push("sleep before transfer"),
+                Cut::MidTransfer | Cut::BeforeAck => {
+                    let point = if committed {
+                        KillPoint::PostCommitPreAck
+                    } else {
+                        KillPoint::MidBlockWindow
+                    };
+                    self.sim.arm_kill(to, point, 0, 60_000, false);
+                    assert!(self.sim.run_until(30_000, |s| !s.online(to)).await);
+                    assert_eq!(self.sim.kill_log.last().unwrap().2, point);
+                    self.hits.push(if committed {
+                        "sleep before ack"
+                    } else {
+                        "sleep mid-transfer"
+                    });
+                }
+                Cut::AfterAck => {
+                    assert!(self.sim.run_until(30_000, acked).await, "no committed ack");
+                    self.hits.push("sleep after ack");
+                }
+                Cut::Revoke | Cut::Pressure => {
+                    let pages = self.sim.peers[to].stats.pages_stored;
+                    assert!(
+                        self.sim
+                            .run_until(30_000, |s| s.peers[to].stats.pages_stored > pages)
+                            .await
+                    );
+                    assert!(self.sim.head(to, WORK, FILES).is_none());
+                    assert!(!acked(&self.sim), "advertised an incomplete job as applied");
+                    if cut == Cut::Revoke {
+                        let revoked = self.sim.peers[to].stats.jobs_revoked;
+                        self.sim.set_grant(to, from, WORK, false).await;
+                        assert_eq!(self.sim.peers[to].stats.jobs_revoked, revoked + 1);
+                        let op = self
+                            .sim
+                            .store(from)
+                            .op_at(WORK.into(), NODES[from].into(), seq)
+                            .await
+                            .unwrap()
+                            .unwrap();
+                        let err = self
+                            .sim
+                            .store(to)
+                            .apply_peer_op(NODES[from], op)
+                            .await
+                            .unwrap_err();
+                        assert!(err.to_string().contains("no longer shared"));
+                        let stored = self.sim.peers[to].stats.pages_stored;
+                        self.sim.run_for(2_000).await;
+                        assert_eq!(self.sim.peers[to].stats.pages_stored, stored);
+                        assert!(self.sim.head(to, WORK, FILES).is_none());
+                        self.hits.push("revoked in flight");
+                        self.sim.set_grant(to, from, WORK, true).await;
+                    } else {
+                        self.active_tab = Some(from);
+                        self.sim.fail_writes(to, 2, ENOSPC);
+                        let start = self.sim.now_ms;
+                        let draft = self.draft(from, WORK).await;
+                        let store = self.sim.store(from);
+                        store
+                            .write_client_tabs(
+                                WORK.into(),
+                                NODES[from].into(),
+                                vec![json!({"url":VISIT,"title":"active"})],
+                            )
+                            .await
+                            .unwrap();
+                        self.sim
+                            .bookmark(from, WORK, "active", Some("active"))
+                            .await;
+                        store
+                            .apply_history_delta(
+                                WORK.into(),
+                                DEVICE.into(),
+                                vec![HistoryItem {
+                                    url: "https://app.drafts.test/live".into(),
+                                    title: "active".into(),
+                                    ..Default::default()
+                                }],
+                                vec![],
+                            )
+                            .await
+                            .unwrap();
+                        self.sim.settle(from).await;
+                        assert!(self.sim.run_until_head(to, WORK, APP, &draft, 2_000).await);
+                        self.check(Some(to)).await;
+                        assert_ne!(self.pages[&(to, WORK, APP)].applied, draft);
+                        self.check(None).await;
+                        assert_eq!(self.pages[&(to, WORK, APP)].applied, draft);
+                        assert!(
+                            self.sim.now_ms - start < 2_000
+                                && self.sim.head(to, WORK, FILES).is_none()
+                        );
+                        assert!(
+                            self.sim
+                                .run_until(5_000, |s| s.write_faults_hit(to) == 2)
+                                .await
+                        );
+                        self.hits.push("disk pressure during foreground edit");
+                    }
+                    self.sim.restart(third).await;
+                    return;
+                }
+            }
+            assert_eq!(acked(&self.sim), cut == Cut::AfterAck);
+            self.sim
+                .kill(from, false, KillPoint::ForegroundWindowExpiry);
+            self.sim.kill(to, false, KillPoint::ForegroundWindowExpiry);
+            self.web.advance(DAY);
+            // Wake the destination alone and inspect durable storage before any retry.
+            self.sim.restart(to).await;
+            let applied = self
+                .sim
+                .store(to)
+                .applied_cursors(vec![WORK.into()])
+                .await
+                .unwrap();
+            assert_eq!(
+                applied[WORK].get(NODES[from]).copied().unwrap_or(0) >= seq,
+                committed
+            );
+            assert_eq!(
+                self.sim.head(to, WORK, FILES),
+                committed.then_some(stamp.clone())
+            );
+            if committed {
+                assert_eq!(
+                    self.sim
+                        .file_bytes(to, WORK, FILES, "work.db")
+                        .await
+                        .unwrap(),
+                    file.materialize()
+                );
+            }
+            let reverse = self.draft(to, WORK).await;
+            self.check(None).await;
+            self.sim.restart(from).await;
+            assert!(
+                self.sim
+                    .run_until_head(from, WORK, APP, &reverse, 20_000)
+                    .await
+            );
+            assert!(
+                self.sim
+                    .run_until_head(to, WORK, FILES, &stamp, 20_000)
+                    .await
+            );
+            self.sim.restart(third).await;
+            assert!(self.sim.run_until_idle(120_000).await);
+            assert_eq!(self.sim.head(third, WORK, FILES), Some(stamp));
+            assert_eq!(
+                self.sim
+                    .count(
+                        to,
+                        "SELECT COUNT(*) FROM site_conflicts WHERE site_key='files.test'"
+                    )
+                    .await,
+                0
+            );
+        }
+
+        async fn race(&mut self, a: usize, b: usize, delay: u64) {
+            for (x, y) in PAIRS {
+                self.sim.partition(x, y);
+            }
+            let first = (a, WORK, STRICT);
+            let second = (b, WORK, STRICT);
+            assert_eq!(self.token(first), self.token(second));
+            self.sim.set_foreground(a, Some(foreground(WORK, STRICT)));
+            self.renew(first).await.unwrap();
+            self.web.advance(delay);
+            assert_eq!(self.renew(second).await, Err(Denied::FamilyRevoked));
+            assert_eq!(self.renew(first).await, Err(Denied::FamilyRevoked));
+            self.hits.push("strict replay revoked family");
+
+            let winner = self.renew((a, WORK, GRACE)).await.unwrap();
+            self.web.advance(delay);
+            let retry = self.renew((b, WORK, GRACE)).await;
+            if delay <= 3 {
+                assert_eq!(retry, Ok(winner));
+                self.hits.push("grace retry accepted");
+            } else {
+                assert_eq!(retry, Err(Denied::Stale));
+                self.hits.push("grace retry stale");
+            }
+            self.renew((a, WORK, GRACE)).await.unwrap();
+            let t = self.token((b, WORK, APP));
+            self.renew((a, WORK, APP)).await.unwrap();
+            assert_eq!(self.token((b, WORK, APP)), t);
+            self.renew((b, WORK, APP)).await.unwrap();
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Arbitrary)]
+    enum Cut {
+        BeforeTransfer,
+        MidTransfer,
+        BeforeAck,
+        AfterAck,
+        Revoke,
+        Pressure,
+    }
+
+    #[test]
+    fn jun_strict_rotation_race_vs_independent_sessions() {
+        run_sim(async {
+            for ticks in [3, 4] {
+                let mut lab = Lab::new(ticks).await;
+                lab.seed(IPHONE, true).await;
+                lab.race(MAC, IPHONE, ticks).await;
+                lab.check(None).await;
+                let first = (MAC, WORK, STRICT);
+                let second = (IPHONE, WORK, STRICT);
+                lab.recover().await;
+                let replaced = lab.login(first);
+                lab.publish(first).await;
+                lab.recover().await;
+                lab.login(second);
+                assert_eq!(
+                    lab.web.renew(first, replaced, &lab.keys[MAC]),
+                    Err(Denied::ReplacedByLogin)
+                );
+                lab.publish(second).await;
+                lab.recover().await;
+                lab.renew((IPHONE, WORK, APP)).await.unwrap();
+                lab.renew((MAC, WORK, APP)).await.unwrap();
+                lab.recover().await;
+            }
+        });
+    }
+
+    #[test]
+    fn sudden_lid_close_and_reverse_wake_catch_up() {
+        run_sim(async {
+            for cut in [
+                Cut::BeforeTransfer,
+                Cut::MidTransfer,
+                Cut::BeforeAck,
+                Cut::AfterAck,
+                Cut::Revoke,
+                Cut::Pressure,
+            ] {
+                let mut lab = Lab::new(101).await;
+                lab.seed(IPHONE, false).await;
+                lab.handoff(cut, MAC, IPHONE).await;
+                lab.recover().await;
+            }
+        });
+    }
+
+    #[test]
+    fn one_zero_one_sleep_dbsc_vs_ordinary_sessions() {
+        run_sim(async {
+            let mut lab = Lab::new(102).await;
+            lab.seed(MINI, false).await;
+            let original = (MAC, WORK, BOUND);
+            let other = (IPHONE, WORK, BOUND);
+            let independent = (MINI, WORK, BOUND);
+            let copied = lab.token(original);
+            assert_eq!(
+                lab.web.authorize(other, copied, &lab.keys[IPHONE]),
+                Ok(GROUP_WORK)
+            );
+            let logins = lab.web.sessions.len();
+            lab.sim.kill(MINI, false, KillPoint::ForegroundWindowExpiry);
+            lab.sim
+                .kill(IPHONE, false, KillPoint::ForegroundWindowExpiry);
+            lab.draft(MAC, WORK).await;
+            lab.sim.kill(MAC, false, KillPoint::ForegroundWindowExpiry);
+            assert!((0..3).all(|p| !lab.sim.online(p)));
+            lab.web.advance(TTL);
+            lab.sim.restart(IPHONE).await;
+            assert!(lab.sim.head(IPHONE, WORK, BOUND).is_none());
+            assert_eq!(
+                lab.web.authorize(other, copied, &lab.keys[IPHONE]),
+                Err(Denied::ProofRequired)
+            );
+            assert_eq!(
+                lab.web.renew(other, copied, &lab.keys[IPHONE]),
+                Err(Denied::ProofRequired)
+            );
+            lab.renew((IPHONE, WORK, LOGIN)).await.unwrap();
+            lab.sim
+                .edit(IPHONE, WORK, BOUND, |c| {
+                    c.cookies.insert("foreign".into(), "unbound".into());
+                    c.local_storage
+                        .insert("account".into(), GROUP_WORK.to_string());
+                    c.local_storage
+                        .insert("draft".into(), "do not import".into());
+                })
+                .await
+                .stamp();
+            lab.sim
+                .kill(IPHONE, false, KillPoint::ForegroundWindowExpiry);
+            lab.sim.restart(MAC).await;
+            assert_eq!(lab.renew(original).await.unwrap().generation, 1);
+            lab.recover().await;
+            assert_eq!(lab.renew(independent).await.unwrap().generation, 1);
+            assert_eq!(lab.web.sessions.len(), logins);
+            assert!(!lab.pages[&original].storage.contains_key("draft"));
+            assert_ne!(lab.token(original).id, lab.token(independent).id);
+            assert_eq!(
+                lab.web.authorize(
+                    (MAC, PERSONAL, APP),
+                    lab.token((MAC, WORK, APP)),
+                    &lab.keys[MAC]
+                ),
+                Err(Denied::WrongAccount)
+            );
+        });
+    }
+
+    #[test]
+    fn account_boundaries_and_partial_browser_restore() {
+        run_sim(async {
+            let mut lab = Lab::new(104).await;
+            lab.seed(IPHONE, false).await;
+            let profile = (IPHONE, WORK, APP);
+            let before = lab.view(profile).await;
+            let draft = lab.draft(MAC, WORK).await;
+            assert!(
+                lab.sim
+                    .run_until_head(IPHONE, WORK, APP, &draft, 2_000)
+                    .await
+            );
+            let incoming = lab.view(profile).await;
+            assert_ne!(before.cookies, incoming.cookies);
+            lab.check(Some(IPHONE)).await;
+            assert_eq!(
+                lab.pages[&profile].draft_cookie.as_ref().unwrap(),
+                &before.origins[0].local_storage["draft"]
+            );
+
+            // An unsupported client can only report cookies. A stale comparison or a
+            // sign-in cookie for a different registrable site must fail atomically.
+            let store = lab.sim.store(IPHONE);
+            let stale = store
+                .apply_cookie_delta(
+                    WORK.into(),
+                    DEVICE.into(),
+                    before.cookies.clone(),
+                    vec![],
+                    before.cookies,
+                    Source::Local,
+                )
+                .await
+                .unwrap_err();
+            assert!(stale.to_string().contains("Cookies changed"));
+            let mut mixed = incoming.cookies.clone();
+            mixed.extend(lab.view((IPHONE, WORK, LOGIN)).await.cookies);
+            let invalid = ClientBundle {
+                preserve_origins: true,
+                cookies: mixed,
+                ..Default::default()
+            };
+            let err = store
+                .push_client_bundle(
+                    WORK.into(),
+                    APP.into(),
+                    draft.clone(),
+                    invalid,
+                    DEVICE.into(),
+                    Source::Local,
+                )
+                .await
+                .unwrap_err();
+            assert!(err.to_string().contains("not part of site"));
+            let limited = ClientBundle {
+                preserve_origins: true,
+                cookies: incoming.cookies.clone(),
+                ..Default::default()
+            };
+            let receipt = store
+                .push_client_bundle(
+                    WORK.into(),
+                    APP.into(),
+                    draft.clone(),
+                    limited,
+                    DEVICE.into(),
+                    Source::Local,
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                Stamp {
+                    epoch: receipt.epoch,
+                    node_id: receipt.node_id
+                },
+                draft
+            );
+            assert_eq!(lab.view(profile).await.origins, incoming.origins);
+            lab.step(
+                &BrowserStep {
+                    action: BrowserAction::SwitchAccount,
+                    peer: IPHONE as u8,
+                    work: false,
+                    website_ticks: 1,
+                    peer_ms: 0,
+                },
+                IPHONE,
+            )
+            .await;
+            assert_eq!(lab.pages[&profile].applied, draft);
+            lab.recover().await;
+        });
+    }
+
+    #[test]
+    fn browser_restart_vs_deliberate_sign_out() {
+        run_sim(async {
+            for first in [MAC, IPHONE] {
+                let mut lab = Lab::new(103).await;
+                lab.seed(IPHONE, false).await;
+                for (a, b) in PAIRS {
+                    lab.sim.partition(a, b);
+                }
+                lab.restart(first).await;
+                lab.check(None).await;
+                let stale = lab.token((MINI, WORK, LOGIN));
+                lab.web.advance(14 * DAY);
+                lab.delete_and_logout(first).await;
+                lab.check(None).await;
+                lab.restart(MINI).await;
+                assert_eq!(
+                    lab.web.renew((MINI, WORK, LOGIN), stale, &lab.keys[MINI]),
+                    Err(Denied::SignedOut)
+                );
+                lab.sim.heal(first, MINI);
+                lab.sim.run_for(5_000).await;
+                lab.check(None).await;
+                lab.recover().await;
+                lab.restart(first).await;
+                lab.check(None).await;
+                assert_eq!(
+                    lab.web
+                        .log
+                        .iter()
+                        .filter(|e| e.4 == WebEvent::Logout)
+                        .count(),
+                    1
+                );
+            }
+        });
+    }
+
+    #[derive(Clone, Debug, Arbitrary)]
+    enum Fault {
+        #[arbitrary(weight = 3)]
+        Handoff(Cut),
+        #[arbitrary(weight = 2)]
+        Rotation,
+        #[arbitrary(weight = 3)]
+        Offline,
+    }
+
+    #[derive(Clone, Debug, Arbitrary)]
+    enum BrowserAction {
+        #[arbitrary(weight = 3)]
+        Draft,
+        #[arbitrary(weight = 2)]
+        Renew,
+        BoundRenewal,
+        Restart,
+        Sleep,
+        DelayPeers,
+        Reconnect,
+        DropConnection,
+        RejectWrite,
+        Delete,
+        SwitchAccount,
+    }
+
+    #[derive(Clone, Debug, Arbitrary)]
+    struct BrowserStep {
+        action: BrowserAction,
+        #[arbitrary(with = gens::u8_range(0..=2))]
+        peer: u8,
+        work: bool,
+        #[arbitrary(with = gens::u8_range(1..=8))]
+        website_ticks: u8,
+        #[arbitrary(with = gens::u16_range(0..=450))]
+        peer_ms: u16,
+    }
+
+    impl Lab {
+        async fn step(&mut self, step: &BrowserStep, independent: usize) {
+            let p = usize::from(step.peer);
+            let r = (p + 1) % 3;
+            let vault = if step.work { WORK } else { PERSONAL };
+            let mut reject = None;
+            self.sim.note(format!("{step:?}"));
+            self.web.advance(u64::from(step.website_ticks));
+            if !self.sim.online(p) {
+                self.sim.restart(p).await;
+                self.check(None).await;
+            }
+            match step.action {
+                BrowserAction::Draft => {
+                    self.draft(p, vault).await;
+                    self.hits.push("foreground draft");
+                }
+                BrowserAction::Renew => {
+                    self.renew((p, vault, APP)).await.unwrap();
+                    self.hits.push("background renewal");
+                }
+                BrowserAction::BoundRenewal => {
+                    let owner = if step.work { independent } else { MAC };
+                    self.sim.restart(owner).await;
+                    self.web.advance(TTL);
+                    let t = self.token((owner, WORK, BOUND));
+                    let visitor = 3 - MAC - independent;
+                    assert_eq!(
+                        self.web
+                            .renew((visitor, WORK, BOUND), t, &self.keys[visitor]),
+                        Err(Denied::ProofRequired)
+                    );
+                    assert_eq!(
+                        self.renew((owner, WORK, BOUND)).await.unwrap().generation,
+                        t.generation + 1
+                    );
+                    self.hits.push("expired DBSC copy refused");
+                }
+                BrowserAction::Restart => self.restart(p).await,
+                BrowserAction::Sleep => {
+                    self.draft(p, vault).await;
+                    self.sim.kill(p, false, KillPoint::ForegroundWindowExpiry);
+                    self.hits.push("lid closed immediately after edit");
+                }
+                BrowserAction::DelayPeers => {
+                    self.sim.partition(p, r);
+                    self.hits.push("partition");
+                }
+                BrowserAction::Reconnect => {
+                    self.sim.restart(r).await;
+                    self.sim.heal(p, r);
+                }
+                BrowserAction::DropConnection => {
+                    if self.sim.session_id(p, r).is_some() {
+                        self.sim.close_session(p, r, "link dropped", true);
+                        self.hits.push("connection dropped");
+                    }
+                }
+                BrowserAction::RejectWrite => reject = Some(p),
+                BrowserAction::Delete if self.signed_out.is_empty() => {
+                    self.sim.partition(p, r);
+                    self.sim.partition(p, (p + 2) % 3);
+                    self.delete_and_logout(p).await;
+                }
+                BrowserAction::Delete => self.restart(p).await,
+                BrowserAction::SwitchAccount => {
+                    // A work read completes after the user switched to Personal. A client
+                    // with incomplete identity information must also leave its profile alone.
+                    let mut view = self.view((p, WORK, APP)).await;
+                    let profile = (p, PERSONAL, APP);
+                    let page = self.pages.get_mut(&profile).unwrap();
+                    let before = page.clone();
+                    let protected = self.browsers[p].vault(PERSONAL).is_site_protected(APP);
+                    assert_eq!(
+                        page.apply(profile, &view, protected, false),
+                        Restore::Protected
+                    );
+                    view.vault_id = PERSONAL.into();
+                    assert_eq!(
+                        page.apply(profile, &view, protected, false),
+                        Restore::Protected
+                    );
+                    view.origins[0]
+                        .local_storage
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("account");
+                    assert_eq!(
+                        page.apply(profile, &view, protected, false),
+                        Restore::Protected
+                    );
+                    assert_eq!(*page, before);
+                    self.hits.push("wrong or unknown account refused");
+                }
+            }
+            self.sim.run_for(u64::from(step.peer_ms)).await;
+            self.check(reject).await;
+        }
+    }
+
+    #[tear_pbt::test(runs = 30, max_shrink_trials = 300)]
+    fn tear_website_rotation_and_dbsc_fault_schedules(
+        cx: &mut PropCx,
+        #[arbitrary(with = gens::u32_range(0..=u32::MAX))] seed: u32,
+        fault: Fault,
+        reverse: bool,
+        #[arbitrary(with = gens::u8_range(1..=8))] delay: u8,
+        #[arbitrary(with = gens::vec(gens::u8_range(0..=3), 3..=3))] links: Vec<u8>,
+        #[arbitrary(with = gens::vec(BrowserStep::arbitrary(), 3..=12))] steps: Vec<BrowserStep>,
+    ) {
+        run_sim(async {
+            let mut lab = Lab::new(seed.into()).await;
+            let independent = if reverse { MINI } else { IPHONE };
+            lab.seed(independent, matches!(fault, Fault::Rotation))
+                .await;
+            for ((a, b), profile) in PAIRS.into_iter().zip(links) {
+                lab.sim.set_link(a, b, link_profile(profile));
+            }
+            let (a, b) = if reverse {
+                (independent, MAC)
+            } else {
+                (MAC, independent)
+            };
+            match fault {
+                Fault::Handoff(cut) => lab.handoff(cut, a, b).await,
+                Fault::Rotation => lab.race(a, b, delay.into()).await,
+                Fault::Offline => {
+                    for (p, r) in PAIRS {
+                        lab.sim.partition(p, r);
+                    }
+                    lab.draft(a, WORK).await;
+                    lab.check(None).await;
+                    let days = 2 * u64::from(delay);
+                    lab.web.advance(days * DAY);
+                    lab.sim.run_for(days * DAY * 1000).await;
+                    lab.draft(b, WORK).await;
+                    lab.check(None).await;
+                    lab.delete_and_logout(a).await;
+                    lab.restart(b).await;
+                    lab.sim.heal(b, 3 - a - b);
+                    lab.hits.push(if days >= 7 {
+                        "week offline"
+                    } else {
+                        "days offline"
+                    });
+                }
+            }
+            lab.check(None).await;
+            for step in &steps {
+                lab.step(step, independent).await;
+            }
+            lab.recover().await;
+            if matches!(fault, Fault::Offline) {
+                for p in 0..3 {
+                    assert!(
+                        lab.sim
+                            .stashes(p, WORK)
+                            .await
+                            .unwrap()
+                            .iter()
+                            .any(|s| s.site == APP),
+                        "divergent offline drafts must survive in site_conflicts"
+                    );
+                }
+                lab.hits.push("offline conflicts preserved");
+            }
+            for stats in lab.sim.link_stats.values() {
+                for (count, label) in [
+                    (stats.retransmits, "frame retransmitted"),
+                    (stats.delayed_blocks, "block delayed for reordering"),
+                    (stats.dropped_blocks, "block dropped"),
+                ] {
+                    for _ in 0..count {
+                        cx.collect(label);
+                    }
+                }
+            }
+            for event in lab.hits {
+                cx.collect(event);
+            }
+        });
+    }
 }

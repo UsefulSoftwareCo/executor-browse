@@ -55,6 +55,13 @@ struct Cli {
     /// Local keywords ignore case. For an ambiguous name use the full device id from sq peers.
     #[arg(long, global = true)]
     target: Option<String>,
+    /// Fail instead of falling back to another browser. Needs an explicit --target, and
+    /// --peer-target when the target is a paired device.
+    #[arg(long, global = true)]
+    strict: bool,
+    /// Browser on the paired device named by --target: auto, native, extension or headless.
+    #[arg(long, global = true, value_parser = ["auto", "native", "extension", "headless"])]
+    peer_target: Option<String>,
     #[command(subcommand)]
     command: Cmd,
 }
@@ -207,6 +214,28 @@ enum Cmd {
     },
     /// Close a tab.
     CloseTab { tab_id: String },
+    /// HTTP request with the identity's session (redirects are not followed).
+    Fetch {
+        url: String,
+        #[arg(long, short = 'X', default_value = "GET")]
+        method: String,
+        /// Request header as "Name: value" (repeatable).
+        #[arg(long = "header", short = 'H')]
+        headers: Vec<String>,
+        #[arg(long)]
+        body: Option<String>,
+        /// auto (the browser for device-bound sites, else the daemon), browser or daemon.
+        #[arg(long, default_value = "auto", value_parser = ["auto", "browser", "daemon"])]
+        via: String,
+    },
+    /// Device-bound session (DBSC) support and the sites whose sessions stay on this device.
+    Dbsc {
+        #[command(subcommand)]
+        action: Option<DbscCmd>,
+    },
+    /// Sign in to a site yourself through a live view of the headless browser. The session
+    /// stays on the chosen device. Use --target <peer> to sign in there and wait for handback.
+    Login { url: String },
     /// Synced bookmarks.
     Bookmarks {
         #[arg(long)]
@@ -280,6 +309,16 @@ enum IdentityCmd {
     },
     /// Remove a context binding.
     Unbind { context_id: String },
+}
+
+#[derive(Subcommand)]
+enum DbscCmd {
+    /// Show DBSC support and the device-local sites.
+    Status,
+    /// Keep a site's session on this device: stop syncing its cookies.
+    Protect { site: String },
+    /// Sync a site again.
+    Unprotect { site: String },
 }
 
 #[derive(Subcommand)]
@@ -578,23 +617,31 @@ impl Client {
     }
 
     async fn delete(&self, path: &str) -> Result<Value> {
-        self.send(self.http.delete(format!("{}{path}", self.base)))
-            .await
+        self.delete_with(path, &[]).await
     }
 
-    async fn tool(
-        &self,
-        name: &str,
-        mut args: Value,
-        identity: &Option<String>,
-        target: &Option<String>,
-    ) -> Result<Value> {
+    async fn delete_with(&self, path: &str, query: &[(&str, String)]) -> Result<Value> {
+        self.send(
+            self.http
+                .delete(format!("{}{path}", self.base))
+                .query(query),
+        )
+        .await
+    }
+
+    async fn tool(&self, name: &str, mut args: Value, route: &ToolRoute) -> Result<Value> {
         // The wire name stays `vault` so older daemons scope the call correctly.
-        if let Some(v) = identity {
+        if let Some(v) = &route.identity {
             args["vault"] = json!(v);
         }
-        if let Some(t) = target {
+        if let Some(t) = &route.target {
             args["target"] = json!(t);
+        }
+        if route.strict {
+            args["strict"] = json!(true);
+        }
+        if let Some(t) = &route.peer_target {
+            args["peerTarget"] = json!(t);
         }
         self.post(&format!("/v1/tools/{name}"), args).await
     }
@@ -606,6 +653,28 @@ fn token_path(dir: &Path) -> PathBuf {
         return dir.join("control.token");
     }
     dir.join("local.token")
+}
+
+/// The global flags that choose where a tool call runs.
+struct ToolRoute {
+    identity: Option<String>,
+    target: Option<String>,
+    strict: bool,
+    peer_target: Option<String>,
+}
+
+/// Parses `Name: value` request headers for `sq fetch`.
+fn parse_headers(raw: &[String]) -> Result<serde_json::Map<String, Value>> {
+    raw.iter()
+        .map(|line| {
+            let (name, value) = line
+                .split_once(':')
+                .with_context(|| format!("Expected a header as \"Name: value\", got {line:?}"))?;
+            let name = name.trim();
+            ensure!(!name.is_empty(), "Expected a header name in {line:?}");
+            Ok((name.to_string(), json!(value.trim())))
+        })
+        .collect()
 }
 
 /// Bearer token for CLI and MCP calls: `--token`/`SQ_TOKEN`, then `local.token` in `--data-dir`,
@@ -867,7 +936,13 @@ async fn main() -> Result<()> {
     }
     let token = client_token(cli.token.clone(), cli.data_dir.clone(), cli.port)?;
     let client = local_client(cli.port, token)?;
-    let (identity, target) = (cli.identity.clone(), cli.target.clone());
+    let identity = cli.identity.clone();
+    let route = ToolRoute {
+        identity: identity.clone(),
+        target: cli.target.clone(),
+        strict: cli.strict,
+        peer_target: cli.peer_target.clone(),
+    };
     let mut save_screenshot: Option<PathBuf> = None;
     let data = match cli.command {
         Cmd::Serve { .. }
@@ -924,7 +999,7 @@ async fn main() -> Result<()> {
         },
         Cmd::Open { url, tab, force_hydrate } => {
             client
-                .tool("browser_open_tab", json!({ "url": url, "tabId": tab, "forceHydrate": force_hydrate }), &identity, &target)
+                .tool("browser_open_tab", json!({ "url": url, "tabId": tab, "forceHydrate": force_hydrate }), &route)
                 .await?
         }
         Cmd::Tabs { synced, q } => {
@@ -933,17 +1008,17 @@ async fn main() -> Result<()> {
                 query.extend(q.map(|q| ("q", q)));
                 client.get("/v1/tabs", &query).await?
             } else {
-                client.tool("browser_list_tabs", json!({}), &identity, &target).await?
+                client.tool("browser_list_tabs", json!({}), &route).await?
             }
         }
-        Cmd::Snapshot { tab } => client.tool("browser_snapshot", json!({ "tabId": tab }), &identity, &target).await?,
+        Cmd::Snapshot { tab } => client.tool("browser_snapshot", json!({ "tabId": tab }), &route).await?,
         Cmd::Screenshot { tab, out } => {
             save_screenshot = out;
-            client.tool("browser_screenshot", json!({ "tabId": tab }), &identity, &target).await?
+            client.tool("browser_screenshot", json!({ "tabId": tab }), &route).await?
         }
         Cmd::Eval { expression, tab } => {
             client
-                .tool("browser_eval", json!({ "expression": expression, "tabId": tab }), &identity, &target)
+                .tool("browser_eval", json!({ "expression": expression, "tabId": tab }), &route)
                 .await?
         }
         Cmd::Click { tab, selector, x, y } => {
@@ -951,8 +1026,7 @@ async fn main() -> Result<()> {
                 .tool(
                     "browser_action",
                     json!({ "action": "click", "tabId": tab, "selector": selector, "x": x, "y": y }),
-                    &identity,
-                    &target,
+                    &route,
                 )
                 .await?
         }
@@ -961,12 +1035,50 @@ async fn main() -> Result<()> {
                 .tool(
                     "browser_action",
                     json!({ "action": "type", "text": text, "tabId": tab, "selector": selector, "enter": enter }),
-                    &identity,
-                    &target,
+                    &route,
                 )
                 .await?
         }
-        Cmd::CloseTab { tab_id } => client.tool("browser_close_tab", json!({ "tabId": tab_id }), &identity, &target).await?,
+        Cmd::CloseTab { tab_id } => client.tool("browser_close_tab", json!({ "tabId": tab_id }), &route).await?,
+        Cmd::Fetch { url, method, headers, body, via } => {
+            let args = json!({ "url": url, "method": method, "headers": parse_headers(&headers)?, "body": body, "via": via });
+            client.tool("browser_fetch", args, &route).await?
+        }
+        Cmd::Dbsc { action } => match action.unwrap_or(DbscCmd::Status) {
+            DbscCmd::Status => client.get("/v1/dbsc/sites", &identity_query(&identity)).await?,
+            DbscCmd::Protect { site } => client.post("/v1/dbsc/sites", json!({ "vault": identity, "site": site })).await?,
+            DbscCmd::Unprotect { site } => {
+                let mut query = identity_query(&identity);
+                query.push(("site", site));
+                client.delete_with("/v1/dbsc/sites", &query).await?
+            }
+        },
+        Cmd::Login { url } => {
+            let reply = client.post("/v1/takeover/start", json!({ "url": url, "vault": identity, "target": cli.target })).await?;
+            let live = reply["liveUrl"].as_str().context("Missing live view URL")?;
+            eprintln!(
+                "Open this link in a browser on this computer to sign in. Agents wait until you press Done. Keep it private: it controls the tab."
+            );
+            println!("{live}");
+            if cli.target.as_deref().is_some_and(|t| {
+                !t.trim().is_empty()
+                    && !t.eq_ignore_ascii_case("auto")
+                    && !t.eq_ignore_ascii_case("headless")
+            }) {
+                let device = reply["deviceName"].as_str().context("Missing sign-in device")?;
+                eprintln!("Waiting for sign-in on {device}…");
+                loop {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    let pending = client.get("/v1/takeover/pending", &[]).await?;
+                    if !pending["takeovers"].as_array().context("Missing pending sign-ins")?
+                        .iter().any(|t| t["takeoverId"] == reply["takeoverId"]) {
+                        break;
+                    }
+                }
+                eprintln!("Sign-in on {device} ended.");
+            }
+            return Ok(());
+        }
         Cmd::Bookmarks { q, limit } => {
             let mut query = identity_query(&identity);
             query.push(("limit", limit.to_string()));
@@ -1185,6 +1297,51 @@ mod tests {
             .render_long_help()
             .to_string();
         assert!(help.contains("--join <CODE>"), "{help}");
+    }
+
+    #[test]
+    fn fetch_dbsc_and_login_parse_with_pinned_routing() {
+        let cli = Cli::try_parse_from([
+            "sq",
+            "--target",
+            "desk",
+            "--peer-target",
+            "headless",
+            "--strict",
+            "fetch",
+            "https://vault.test/api/me",
+            "-H",
+            "Accept: application/json",
+            "--via",
+            "browser",
+        ])
+        .unwrap();
+        assert!(cli.strict);
+        assert_eq!(cli.peer_target.as_deref(), Some("headless"));
+        assert!(matches!(
+            cli.command,
+            Cmd::Fetch { ref via, ref method, ref headers, .. }
+                if via == "browser" && method == "GET" && headers == &["Accept: application/json"]
+        ));
+        assert!(Cli::try_parse_from(["sq", "fetch", "https://x.test", "--via", "chrome"]).is_err());
+        assert!(Cli::try_parse_from(["sq", "--peer-target", "desk", "tabs"]).is_err());
+        let cli = Cli::try_parse_from(["sq", "dbsc", "protect", "vault.test"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Cmd::Dbsc { action: Some(DbscCmd::Protect { ref site }) } if site == "vault.test"
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["sq", "dbsc"]).unwrap().command,
+            Cmd::Dbsc { action: None }
+        ));
+        let cli = Cli::try_parse_from(["sq", "login", "https://vault.test/login"]).unwrap();
+        assert!(matches!(cli.command, Cmd::Login { ref url } if url == "https://vault.test/login"));
+
+        let headers = parse_headers(&["X-A: 1".into(), "X-B:two: parts ".into()]).unwrap();
+        assert_eq!(headers["X-A"], "1");
+        assert_eq!(headers["X-B"], "two: parts");
+        assert!(parse_headers(&["no colon".into()]).is_err());
+        assert!(parse_headers(&[": empty".into()]).is_err());
     }
 
     #[test]

@@ -54,6 +54,10 @@
         <rect x="8" y="8" width="13" height="13" rx="2" />
         <path d="M16 5V4a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h1" />
       </symbol>
+      <symbol id="i-key" viewBox="0 0 24 24">
+        <circle cx="8" cy="15" r="4.5" />
+        <path d="m11.2 11.8 8.3-8.3m-3 3 2.6 2.6m-5.2.4 2 2" />
+      </symbol>
       <symbol id="i-tune" viewBox="0 0 24 24">
         <path d="M3 6h9m5 0h4M3 12h2m5 0h11M3 18h11m5 0h2" />
         <circle cx="14.5" cy="6" r="2.5" />
@@ -76,6 +80,7 @@
         </div>
       </section>
       <section id="home" hidden>
+        <div id="takeovers" aria-label="Sign-in requests" role="region" hidden></div>
         <div class="hero" id="hero">
           <header class="top">
             <div class="word grow">Executor Browse</div>
@@ -179,7 +184,7 @@
           </div>
           <h2 id="reloadTitle"></h2>
           <p id="reloadDetails">
-            Save edits in all tabs for this site. Reloading will apply changes from your other device.
+            Changes from your other device apply on their own once no tab of this site has unsaved edits. Save your edits, or reload now.
           </p>
         </div>
         <div class="foot">
@@ -380,6 +385,13 @@
           If you allow sync, Executor Browse can share visits and bookmarks saved while the site was excluded.
         </p>
         <div class="list" id="exclusions"></div>
+        <div id="boundSection" hidden>
+          <h2>Kept on this device</h2>
+          <p class="help" id="boundHelp">
+            These sites use device-bound sign-ins. Allowing sync can replace your sign-in and share site data, visits and bookmarks.
+          </p>
+          <div class="list" id="boundSites"></div>
+        </div>
         <p class="help">
           Exclusions apply to this browser, including subdomains. Other devices may still have earlier data.
         </p>
@@ -411,6 +423,22 @@
         <span class="grow"><span class="nm"></span><span class="desc"></span></span>
         <button data-action="restore">Restore</button>
         <button data-action="dismiss">Dismiss</button>
+        <button data-action="separate" class="separate" title="Stop syncing this site’s logins and data with other devices">Keep logins separate</button>
+      </div>
+    </template>
+    <template id="takeoverTemplate">
+      <div class="takeover">
+        <span class="takeoverIcon"
+          ><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-key" /></svg
+        ></span>
+        <span class="grow">
+          <strong class="takeoverTitle"></strong>
+          <span class="takeoverMeta"><span class="takeoverSite"></span><span class="takeoverReason"></span></span>
+        </span>
+        <button class="cta" type="button" data-action="open-takeover">
+          Open live sign-in <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-open" /></svg>
+        </button>
+        <p class="takeoverError" role="alert" hidden></p>
       </div>
     </template>
     <template id="peerTemplate"

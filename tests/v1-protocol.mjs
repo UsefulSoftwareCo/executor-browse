@@ -124,7 +124,7 @@ test("authenticated v1 handshake and hosting controls keep the token out of popu
     vaultBindings: [{ contextId: "chrome-profile", vaultId }],
   });
   const state = await f.message({ type: "status" });
-  assert.deepEqual(f.requests.map((r) => new URL(r.url).pathname), ["/v1/status", "/v1/conflicts"]);
+  assert.deepEqual(f.requests.map((r) => new URL(r.url).pathname), ["/v1/takeover/pending", "/v1/status", "/v1/conflicts"]);
   assert.equal(state.summary.p2p.name, "Laptop");
   assert.equal(state.summary.cookies.count, 42);
   assert.equal(state.summary.origins.localStorageKeys, 12);
@@ -144,7 +144,7 @@ test("authenticated v1 handshake and hosting controls keep the token out of popu
   await f.message({ type: "p2pRevoke", nodeId: "d" });
   assert.deepEqual(JSON.parse(f.requests.at(-1).body), { deviceId: "d", pairingRevision: "r" });
   for (const req of f.requests) {
-    assert.match(req.url, /^http:\/\/127\.0\.0\.1:7543\/v1\/(status|peers|hosting|conflicts)/);
+    assert.match(req.url, /^http:\/\/127\.0\.0\.1:7543\/v1\/(status|peers|hosting|conflicts|takeover\/pending\?vaultId=personal$)/);
     assert.equal(req.headers.Authorization, "Bearer t+/=");
   }
 });

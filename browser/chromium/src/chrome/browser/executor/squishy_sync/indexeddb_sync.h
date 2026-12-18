@@ -116,7 +116,10 @@ class IndexedDbSync : public storage::mojom::IndexedDBObserver {
   void ResetContext(const std::string& context_id);
   void OnCaughtUp(int64_t hub_revision);
   void OnSocketClosed();
-  void OnIndexedDbSync(const base::DictValue& message);
+  // Reports the bucket swap (or a verified replay) to the site bundle.
+  // The caller owns retries for the whole bundle.
+  void OnIndexedDbSync(const base::DictValue& message,
+                       base::OnceCallback<void(bool)> done);
   void OnIndexedDbApplied(const base::DictValue& message);
   void OnIndexedDbRejected(const base::DictValue& message);
 

@@ -6,7 +6,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <iterator>
 #include <utility>
 #include <vector>
 
@@ -56,6 +55,7 @@
 #include "content/public/browser/storage_partition.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
+#include "mojo/public/cpp/bindings/callback_helpers.h"
 #include "mojo/public/cpp/bindings/receiver.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "net/base/network_interfaces.h"
@@ -74,6 +74,7 @@ namespace squishy_sync {
 
 namespace {
 
+constexpr int kMaxApplyRetries = 3;
 constexpr base::TimeDelta kInitialBackoff = base::Seconds(1);
 constexpr base::TimeDelta kMaxBackoff = base::Seconds(30);
 constexpr base::TimeDelta kCookieDebounce = base::Milliseconds(250);
@@ -104,6 +105,13 @@ constexpr char kBookmarksCapability[] = "bookmarks";
 // The item state's format in the state file. Earlier formats synced visits
 // with no Space attribution: none of their item state is kept.
 constexpr int kItemsVersion = 2;
+
+bool Supersedes(const v1::SiteBundle& update,
+                int64_t epoch,
+                const std::string& node_id) {
+  return update.epoch > epoch ||
+         (update.epoch == epoch && update.node_id != node_id);
+}
 
 bool IsHttpUrl(const GURL& url) {
   return url.is_valid() && url.SchemeIsHTTPOrHTTPS();
@@ -524,6 +532,19 @@ class SquishySyncService::TabOrigin : public content::WebContentsObserver {
 
   const raw_ref<SquishySyncService> service_;
   std::optional<OriginKey> key_;
+};
+
+// All replies, including Mojo disconnects, run on the UI sequence.
+struct SquishySyncService::ApplyOutcome {
+  v1::SiteBundle bundle;
+  size_t failures = 0;
+
+  void Record(base::RepeatingClosure done, bool ok) {
+    if (!ok) {
+      ++failures;
+    }
+    done.Run();
+  }
 };
 
 SquishySyncService::SiteState::SiteState(SquishySyncService* service)
@@ -1085,6 +1106,8 @@ void SquishySyncService::ResetBinding(const std::string& context_id) {
       site.push_timer.Stop();
       site.pushing.reset();
       site.applying = false;
+      site.apply_retry_timer.Stop();
+      site.apply_retries = 0;
       site.flush_requests.clear();
       site.idb_in_flight.clear();
       site.epoch = 0;
@@ -1125,6 +1148,11 @@ bool SquishySyncService::SendIndexedDbMessage(const std::string& tag,
   }
   const SiteId id{*context_id, v1::SiteKeyForOrigin(*parsed)};
   SiteState& site = Site(id);
+  // A put waits for a site push, which cannot run during an apply. Release
+  // the upload so a bucket swap queued behind it can finish the apply.
+  if (site.applying || site.apply_retries) {
+    return false;
+  }
   base::DictValue manifest;
   if (const std::string* storage_key = message.FindString("storageKey")) {
     manifest.Set("storageKey", *storage_key);
@@ -1250,6 +1278,11 @@ void SquishySyncService::OnWelcome(const base::DictValue& message) {
     // offered to the new store as never synced.
     node_id_ = welcome->node_id;
     for (auto& [id, site] : sites_) {
+      site.callbacks.InvalidateWeakPtrs();
+      site.applying = false;
+      site.apply_retry_timer.Stop();
+      site.apply_retries = 0;
+      site.queued_update.reset();
       site.epoch = 0;
       site.node_id.clear();
       site.fingerprint.clear();
@@ -1317,6 +1350,10 @@ void SquishySyncService::OnSiteBundleUpdate(const base::DictValue& message) {
       }
       continue;
     }
+    if (bundle->epoch < site.epoch ||
+        (site.queued_update && bundle->epoch < site.queued_update->epoch)) {
+      continue;
+    }
     if (site.pushing || site.applying) {
       site.queued_update = bundle->Clone();
       continue;
@@ -1325,9 +1362,23 @@ void SquishySyncService::OnSiteBundleUpdate(const base::DictValue& message) {
       // Unsent local edits: offer them on their base first, so the daemon
       // keeps the loser of the two as a conflict instead of this device
       // silently dropping it. The update follows the push's answer.
+      site.apply_retry_timer.Stop();
+      site.apply_retries = 0;
       site.queued_update = bundle->Clone();
       site.push_timer.Stop();
       PushSite(id);
+      continue;
+    }
+    if (site.apply_retries) {
+      if (site.queued_update && site.apply_retry_timer.IsRunning() &&
+          !Supersedes(*bundle, site.queued_update->epoch,
+                      site.queued_update->node_id)) {
+        continue;
+      }
+      site.apply_retry_timer.Stop();
+      site.apply_retries = 0;
+      site.queued_update.reset();
+      ApplyBundle(id, bundle->Clone());
       continue;
     }
     ApplyBundle(id, bundle->Clone());
@@ -1588,6 +1639,10 @@ void SquishySyncService::SchedulePush(const SiteId& id,
 
 void SquishySyncService::PushSite(SiteId id) {
   SiteState& site = Site(id);
+  if (site.apply_retries && !site.applying) {
+    AnswerFlushes(site, id, /*flushed=*/false);
+    return;
+  }
   if (!IsSyncReady() || site.pushing || site.applying) {
     // Pushed again by Welcome, SiteBundleApplied or FinishApply.
     return;
@@ -1597,26 +1652,24 @@ void SquishySyncService::PushSite(SiteId id) {
                               site.callbacks.GetWeakPtr(), id, site.generation));
 }
 
-void SquishySyncService::ReadSite(
-    const SiteId& id,
-    base::OnceCallback<void(v1::SiteBundle)> done) {
+void SquishySyncService::ReadSite(const SiteId& id, SiteReadCallback done) {
   content::StoragePartition* partition =
       GetSyncContextPartition(profile_, id.first);
   if (!partition) {
-    v1::SiteBundle empty;
-    empty.site_key = id.second;
-    std::move(done).Run(std::move(empty));
+    std::move(done).Run(std::nullopt);
     return;
   }
+  auto [reply, dropped] = base::SplitOnceCallback(std::move(done));
   partition->GetCookieManagerForBrowserProcess()->GetAllCookies(
-      base::BindOnce(&SquishySyncService::OnSiteCookies,
-                     weak_factory_.GetWeakPtr(), id, std::move(done)));
+      mojo::WrapCallbackWithDropHandler(
+          base::BindOnce(&SquishySyncService::OnSiteCookies,
+                         Site(id).callbacks.GetWeakPtr(), id, std::move(reply)),
+          base::BindOnce(std::move(dropped), std::nullopt)));
 }
 
-void SquishySyncService::OnSiteCookies(
-    SiteId id,
-    base::OnceCallback<void(v1::SiteBundle)> done,
-    const net::CookieList& cookies) {
+void SquishySyncService::OnSiteCookies(SiteId id,
+                                       SiteReadCallback done,
+                                       const net::CookieList& cookies) {
   net::CookieList site_cookies;
   for (const net::CanonicalCookie& cookie : cookies) {
     if (IsSyncableCookie(cookie) && v1::SiteKeyForCookie(cookie) == id.second) {
@@ -1628,7 +1681,7 @@ void SquishySyncService::OnSiteCookies(
       std::pair<std::string, base::expected<StorageItems, std::string>>;
   auto collect = base::BindOnce(
       [](base::WeakPtr<SquishySyncService> self, SiteId id,
-         net::CookieList cookies, base::OnceCallback<void(v1::SiteBundle)> done,
+         net::CookieList cookies, SiteReadCallback done,
          std::vector<Read> reads) {
         if (!self) {
           return;
@@ -1643,6 +1696,8 @@ void SquishySyncService::OnSiteCookies(
           } else {
             LOG(WARNING) << "Executor Browse sync: localStorage of " << origin
                          << " unreadable: " << items.error();
+            std::move(done).Run(std::nullopt);
+            return;
           }
           if (const auto idb = site.native_idb.find(origin);
               idb != site.native_idb.end()) {
@@ -1680,10 +1735,16 @@ void SquishySyncService::OnSiteCookies(
 }
 
 void SquishySyncService::OnSiteRead(SiteId id,
-                                      uint64_t generation,
-                                      v1::SiteBundle bundle) {
+                                    uint64_t generation,
+                                    std::optional<v1::SiteBundle> read) {
   SiteState& site = Site(id);
   site.pushing.reset();
+  if (!read) {
+    AnswerFlushes(site, id, /*flushed=*/false);
+    SchedulePush(id, kMaxBackoff);
+    return;
+  }
+  v1::SiteBundle& bundle = *read;
   const std::optional<std::string> vault = VaultOf(id.first);
   if (generation != site.generation) {
     // A cookie event may have invalidated the jar during storage capture.
@@ -1742,95 +1803,86 @@ void SquishySyncService::AnswerFlushes(SiteState& site,
   }
 }
 
-void SquishySyncService::ApplyBundle(const SiteId& id,
-                                       v1::SiteBundle bundle) {
-  content::StoragePartition* partition =
-      GetSyncContextPartition(profile_, id.first);
-  if (!partition) {
-    return;
-  }
+void SquishySyncService::ApplyBundle(const SiteId& id, v1::SiteBundle update) {
   SiteState& site = Site(id);
   site.applying = true;
   site.push_timer.Stop();
+  auto outcome = std::make_shared<ApplyOutcome>();
+  outcome->bundle = std::move(update);
+  const auto& bundle = outcome->bundle;
+  content::StoragePartition* partition =
+      GetSyncContextPartition(profile_, id.first);
+  if (!partition) {
+    ++outcome->failures;
+    FailApply(id, *outcome);
+    return;
+  }
   WatchContext(id.first);
 
-  // The cookie jar of the site, then localStorage, then IndexedDB. Each
-  // replaces the site's previous state as a whole.
-  std::set<std::string> next_origins;
-  for (const v1::OriginEntry& origin : bundle.origins) {
-    next_origins.insert(origin.origin);
+  // Keep every touched origin until all clears succeed. Otherwise a retry
+  // (or a newer replacement) would forget a failed clear.
+  auto cleared = site.origins;
+  size_t buckets = 0;
+  for (const auto& origin : bundle.origins) {
+    cleared.erase(origin.origin);
+    site.origins.insert(origin.origin);
+    if (origin.native_indexed_db) {
+      ++buckets;
+    }
   }
-  std::set<std::string> cleared;
-  std::ranges::set_difference(site.origins, next_origins,
-                              std::inserter(cleared, cleared.end()));
-  const size_t storage_writes = bundle.origins.size() + cleared.size();
-  // One for the cookie jar.
-  base::RepeatingClosure done = base::BarrierClosure(
-      storage_writes + 1, base::BindOnce(&SquishySyncService::OnBundleApplied,
-                                         site.callbacks.GetWeakPtr(), id,
-                                         bundle.epoch, bundle.node_id));
-
-  auto write_done = [](std::string origin, base::RepeatingClosure done,
-                       base::expected<void, std::string> result) {
+  auto done = base::BarrierClosure(
+      bundle.origins.size() + cleared.size() + buckets + 1,
+      base::BindOnce(&SquishySyncService::OnBundleApplied,
+                     site.callbacks.GetWeakPtr(), id, outcome));
+  auto write_done = base::BindRepeating(&ApplyOutcome::Record, outcome, done);
+  auto storage_done = [](std::string origin,
+                         base::RepeatingCallback<void(bool)> reply,
+                         base::expected<void, std::string> result) {
     if (!result.has_value()) {
       LOG(WARNING) << "Executor Browse sync: localStorage of " << origin
                    << " not applied: " << result.error();
     }
-    done.Run();
+    reply.Run(result.has_value());
   };
-  for (const v1::OriginEntry& origin : bundle.origins) {
+  for (const auto& origin : bundle.origins) {
     SetOriginStorage(profile_, id.first, *ParseStorageOrigin(origin.origin),
                      origin.local_storage,
-                     base::BindOnce(write_done, origin.origin, done));
-  }
-  for (const std::string& origin : cleared) {
-    SetOriginStorage(profile_, id.first, *ParseStorageOrigin(origin), {},
-                     base::BindOnce(write_done, origin, done));
-  }
-
-  // Native IndexedDB: IndexedDbSync downloads and swaps the bucket files;
-  // the swap notifies no observer, so it is not echoed.
-  site.native_idb.clear();
-  site.passthrough.clear();
-  for (const v1::OriginEntry& origin : bundle.origins) {
+                     base::BindOnce(storage_done, origin.origin, write_done));
     if (origin.native_indexed_db) {
-      const base::ListValue* files =
-          origin.native_indexed_db->FindList("files");
-      site.native_idb[origin.origin] = origin.native_indexed_db->Clone();
-      if (files) {
-        indexeddb_->OnIndexedDbSync(
-            base::DictValue()
-                .Set("contextId", id.first)
-                .Set("origin", origin.origin)
-                .Set("files", files->Clone())
-                .Set("revision",
-                     static_cast<double>(std::max<int64_t>(bundle.epoch, 1))));
-      }
-    }
-    if (!origin.passthrough.empty()) {
-      // Another client's IndexedDB dump or OPFS: kept for the next push.
-      site.passthrough[origin.origin] = origin.passthrough.Clone();
+      indexeddb_->OnIndexedDbSync(
+          base::DictValue()
+              .Set("contextId", id.first)
+              .Set("origin", origin.origin)
+              .Set("files",
+                   origin.native_indexed_db->FindList("files")->Clone())
+              .Set("revision",
+                   static_cast<double>(std::max<int64_t>(bundle.epoch, 1))),
+          write_done);
     }
   }
-  site.origins = std::move(next_origins);
-  site.opfs_manifests = bundle.opfs_manifests.Clone();
+  for (const auto& origin : cleared) {
+    SetOriginStorage(profile_, id.first, *ParseStorageOrigin(origin), {},
+                     base::BindOnce(storage_done, origin, write_done));
+  }
 
-  std::vector<std::unique_ptr<net::CanonicalCookie>> cookies;
-  for (const base::Value& json : bundle.cookies) {
-    auto cookie = v1::CookieFromJson(json.GetDict());
-    if (cookie.has_value()) {
-      cookies.push_back(std::move(*cookie));
-    }
-  }
-  partition->GetCookieManagerForBrowserProcess()->GetAllCookies(base::BindOnce(
+  auto apply_cookies = base::BindOnce(
       [](base::WeakPtr<SquishySyncService> self, SiteId id,
-         std::vector<std::unique_ptr<net::CanonicalCookie>> cookies,
-         base::RepeatingClosure done, const net::CookieList& jar) {
+         std::shared_ptr<ApplyOutcome> outcome, base::RepeatingClosure done,
+         const net::CookieList& jar) {
         content::StoragePartition* partition =
             self ? GetSyncContextPartition(self->profile_, id.first) : nullptr;
         if (!partition) {
-          done.Run();
+          outcome->Record(done, false);
           return;
+        }
+        std::vector<std::unique_ptr<net::CanonicalCookie>> cookies;
+        for (const auto& json : outcome->bundle.cookies) {
+          auto cookie = v1::CookieFromJson(json.GetDict());
+          if (!cookie.has_value()) {
+            outcome->Record(done, false);
+            return;
+          }
+          cookies.push_back(std::move(*cookie));
         }
         auto* manager = partition->GetCookieManagerForBrowserProcess();
         const CookieApplyPlan plan = PlanCookieApply(
@@ -1838,52 +1890,163 @@ void SquishySyncService::ApplyBundle(const SiteId& id,
               return IsSyncableCookie(local) &&
                      v1::SiteKeyForCookie(local) == id.second;
             });
-        base::RepeatingClosure jar_done = base::BarrierClosure(
+        auto jar_done = base::BarrierClosure(
             plan.removals.size() + plan.writes.size(), done);
+        auto reply =
+            base::BindRepeating(&ApplyOutcome::Record, outcome, jar_done);
         for (const net::CanonicalCookie& local : plan.removals) {
-          manager->DeleteCanonicalCookie(local,
-                                         base::IgnoreArgs<bool>(jar_done));
+          // Zero deletions can mean absent or changed. Replan from a fresh
+          // jar on retry so an already absent cookie needs no further work.
+          manager->DeleteCanonicalCookie(
+              local, mojo::WrapCallbackWithDefaultInvokeIfNotRun(
+                         base::BindOnce(reply), false));
         }
         for (const net::CanonicalCookie* cookie : plan.writes) {
           manager->SetCanonicalCookie(
               *cookie,
               net::cookie_util::SimulatedCookieSource(*cookie, "https"),
               net::CookieOptions::MakeAllInclusive(),
-              base::BindOnce(
-                  [](std::string name, base::RepeatingClosure done,
-                     net::CookieAccessResult result) {
-                    if (!result.status.IsInclude()) {
-                      LOG(WARNING) << "Executor Browse sync: the cookie store "
-                                      "rejected "
-                                   << name;
-                    }
-                    done.Run();
-                  },
-                  cookie->Name(), jar_done));
+              mojo::WrapCallbackWithDropHandler(
+                  base::BindOnce([](net::CookieAccessResult result) {
+                    return result.status.IsInclude();
+                  }).Then(reply),
+                  base::BindOnce(reply, false)));
         }
       },
-      site.callbacks.GetWeakPtr(), id, std::move(cookies), done));
+      site.callbacks.GetWeakPtr(), id, outcome, done);
+  partition->GetCookieManagerForBrowserProcess()->GetAllCookies(
+      mojo::WrapCallbackWithDropHandler(std::move(apply_cookies),
+                                        base::BindOnce(write_done, false)));
 }
 
-void SquishySyncService::OnBundleApplied(SiteId id,
-                                           int64_t epoch,
-                                           std::string node_id) {
+void SquishySyncService::FailApply(const SiteId& id, ApplyOutcome& outcome) {
   SiteState& site = Site(id);
-  site.epoch = epoch;
-  site.node_id = std::move(node_id);
-  // The echo guard: the state as it reads back now is the daemon's version,
-  // whatever normalization the stores applied.
-  ReadSite(id, base::BindOnce(&SquishySyncService::OnApplyReadBack,
-                              site.callbacks.GetWeakPtr(), id));
+  site.applying = false;
+  LOG(WARNING) << "Executor Browse sync: " << outcome.failures
+               << " failed operations applying epoch " << outcome.bundle.epoch;
+  if (site.queued_update &&
+      Supersedes(*site.queued_update, outcome.bundle.epoch,
+                 outcome.bundle.node_id)) {
+    site.apply_retries = 0;
+    FinishApply(id);
+    return;
+  }
+  site.queued_update = std::move(outcome.bundle);
+  AnswerFlushes(site, id, /*flushed=*/false);
+  if (site.apply_retries < kMaxApplyRetries) {
+    const auto delay = base::Seconds(1 << site.apply_retries);
+    ++site.apply_retries;
+    site.apply_retry_timer.Start(
+        FROM_HERE, delay,
+        base::BindOnce(&SquishySyncService::FinishApply,
+                       site.callbacks.GetWeakPtr(), id));
+  }
 }
 
-void SquishySyncService::OnApplyReadBack(SiteId id, v1::SiteBundle bundle) {
+void SquishySyncService::OnBundleApplied(
+    SiteId id,
+    std::shared_ptr<ApplyOutcome> outcome) {
+  if (outcome->failures) {
+    FailApply(id, *outcome);
+    return;
+  }
   SiteState& site = Site(id);
+  site.origins.clear();
+  site.native_idb.clear();
+  site.passthrough.clear();
+  for (const auto& origin : outcome->bundle.origins) {
+    site.origins.insert(origin.origin);
+    if (origin.native_indexed_db) {
+      site.native_idb[origin.origin] = origin.native_indexed_db->Clone();
+    }
+    if (!origin.passthrough.empty()) {
+      site.passthrough[origin.origin] = origin.passthrough.Clone();
+    }
+  }
+  site.opfs_manifests = outcome->bundle.opfs_manifests.Clone();
+  // Commit the version and the normalized echo guard together.
+  ReadSite(id,
+           base::BindOnce(&SquishySyncService::OnApplyReadBack,
+                          site.callbacks.GetWeakPtr(), id, std::move(outcome)));
+}
+
+namespace {
+
+bool ApplyReadBackMatches(const v1::SiteBundle& expected,
+                          const v1::SiteBundle& actual) {
+  auto cookie_key = [](const base::DictValue& c) -> std::string {
+    const std::string* domain = c.FindString("domain");
+    const std::string* path = c.FindString("path");
+    const std::string* name = c.FindString("name");
+    const bool host_only = c.FindBool("hostOnly").value_or(false);
+    return base::StrCat({domain ? *domain : "", "\n", path ? *path : "/", "\n",
+                         name ? *name : "", "\n", host_only ? "1" : "0"});
+  };
+  const double now_sec = base::Time::Now().InSecondsFSinceUnixEpoch();
+  std::map<std::string, std::string> actual_cookies;
+  for (const base::Value& entry : actual.cookies) {
+    const base::DictValue* dict = entry.GetIfDict();
+    if (!dict) {
+      continue;
+    }
+    const std::string* value = dict->FindString("value");
+    actual_cookies[cookie_key(*dict)] = value ? *value : std::string();
+  }
+  for (const base::Value& entry : expected.cookies) {
+    const base::DictValue* dict = entry.GetIfDict();
+    if (!dict) {
+      return false;
+    }
+    const bool session = dict->FindBool("session").value_or(false);
+    const std::optional<double> exp = dict->FindDouble("expirationDate");
+    if (!session && exp.has_value() && *exp <= now_sec) {
+      continue;
+    }
+    const std::string* expected_val = dict->FindString("value");
+    const auto it = actual_cookies.find(cookie_key(*dict));
+    if (it == actual_cookies.end() ||
+        it->second != (expected_val ? *expected_val : std::string())) {
+      return false;
+    }
+  }
+  std::map<std::string, const StorageItems*> actual_origins;
+  for (const v1::OriginEntry& origin : actual.origins) {
+    actual_origins[origin.origin] = &origin.local_storage;
+  }
+  for (const v1::OriginEntry& origin : expected.origins) {
+    const auto it = actual_origins.find(origin.origin);
+    if (it == actual_origins.end()) {
+      if (!origin.local_storage.empty()) {
+        return false;
+      }
+      continue;
+    }
+    if (*it->second != origin.local_storage) {
+      return false;
+    }
+  }
+  return true;
+}
+
+}  // namespace
+
+void SquishySyncService::OnApplyReadBack(SiteId id,
+                                         std::shared_ptr<ApplyOutcome> outcome,
+                                         std::optional<v1::SiteBundle> read) {
+  if (!read || !ApplyReadBackMatches(outcome->bundle, *read)) {
+    ++outcome->failures;
+    FailApply(id, *outcome);
+    return;
+  }
+  SiteState& site = Site(id);
+  site.epoch = outcome->bundle.epoch;
+  site.node_id = std::move(outcome->bundle.node_id);
   site.needs_session_scopes = false;
   site.sessions = {};
-  site.sessions.Capture(bundle);
-  site.fingerprint = v1::BundleFingerprint(bundle);
+  site.sessions.Capture(*read);
+  site.fingerprint = v1::BundleFingerprint(*read);
   site.applying = false;
+  site.apply_retries = 0;
   site.dirty = false;
   ScheduleStateWrite();
   FinishApply(id);
@@ -1897,8 +2060,7 @@ void SquishySyncService::FinishApply(const SiteId& id) {
   if (site.queued_update) {
     v1::SiteBundle update = std::move(*site.queued_update);
     site.queued_update.reset();
-    if (update.epoch > site.epoch ||
-        (update.epoch == site.epoch && update.node_id != site.node_id)) {
+    if (Supersedes(update, site.epoch, site.node_id)) {
       ApplyBundle(id, std::move(update));
       return;
     }

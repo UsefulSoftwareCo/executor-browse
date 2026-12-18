@@ -210,6 +210,10 @@ inline constexpr char kFolderSeparator[] = " / ";
 // space, then the text is trimmed and cut to `max_bytes` at a UTF-8 boundary.
 std::string CleanItemText(std::string_view text,
                           size_t max_bytes = kMaxItemTextBytes);
+// True for local sq takeover live-view URLs (http(s)://loopback/v1/takeover/*),
+// which carry a private session token in their #fragment and must never sync or
+// be exposed to agent commands.
+bool IsTakeoverUrl(const GURL& url);
 // An http(s) URL the daemon accepts as an item (items.js validItemUrl()).
 bool IsSyncableItemUrl(const GURL& url);
 bool IsValidItemId(std::string_view id);
