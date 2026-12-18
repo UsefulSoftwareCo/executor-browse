@@ -75,10 +75,10 @@ The [timer](../release/sq/executor-browse-release.timer) checks every two minute
 
 ## Stage a release locally
 
-For the desktop app, follow the [Executor Browse packaging guide](../release/browser/README.md). For standalone `sq`, the [release workflow](../.github/workflows/release.yml) builds four binaries. Put `sq-darwin-arm64`, `sq-darwin-x64`, `sq-linux-arm64` and `sq-linux-x64` in `dist/input/`. Use a fresh output directory.
+For the desktop app, follow the [Executor Browse packaging guide](../release/browser/README.md). For standalone `sq`, the [release workflow](../.github/workflows/release.yml) builds four binaries. Put `sq-darwin-arm64`, `sq-darwin-x64`, `sq-linux-arm64` and `sq-linux-x64` in `dist/input/`. Use a fresh output directory and ensure each binary reports the version computed below.
 
 ```sh
-version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+version=$(python3 release/sq/version.py)
 python3 release/sq/stage.py --input dist/input --output dist/sq-release --version "$version"
 python3 release/sq/publish.py --site dist/sq-release
 python3 tests/release-smoke.py --site dist/sq-release

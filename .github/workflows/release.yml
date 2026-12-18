@@ -63,6 +63,11 @@ jobs:
       - name: Check native toolchain
         run: |
           rustc -vV | grep -Fx 'host: ${{ matrix.host }}'
+      - name: Use a physical temporary directory for SQLite's no-follow checks
+        if: runner.os == 'macOS'
+        run: |
+          temp=$(cd "$TMPDIR" && pwd -P)
+          echo "TMPDIR=$temp" >> "$GITHUB_ENV"
       - run: cargo test --locked --release --lib --bin sq --test install --test p2p_e2e
       - run: cargo build --locked --release --bin sq
       - run: python3 tests/pairing.py "$PWD/target/release/sq"
