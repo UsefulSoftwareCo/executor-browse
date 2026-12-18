@@ -1851,24 +1851,55 @@ impl VaultBrowser {
 
     pub async fn click(&self, tab_id: &str, req: ClickRequest) -> Result<TabScreenshot> {
         let (cdp, sid) = self.session_for_target(tab_id).await?;
-        if let Some(selector) = req.selector.as_deref().filter(|s| !s.trim().is_empty()) {
-            let sel_json = serde_json::to_string(selector)?;
+        let selector = req
+            .selector
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(serde_json::to_string)
+            .transpose()?;
+        let (x, y) = if let Some(selector) = &selector {
             let js = format!(
-                "(() => {{ const el = document.querySelector({sel_json}); if (!el) throw new Error('Selector not found'); el.scrollIntoView({{block:'center'}}); el.click(); return true; }})()"
+                r#"(() => {{
+                const el = document.querySelector({selector});
+                if (!el) throw new Error('Selector not found');
+                el.scrollIntoView({{block:'center', inline:'center', behavior:'instant'}});
+                for (const rect of el.getClientRects()) {{
+                    const left = Math.max(0, rect.left), right = Math.min(innerWidth, rect.right);
+                    const top = Math.max(0, rect.top), bottom = Math.min(innerHeight, rect.bottom);
+                    if (right <= left || bottom <= top) continue;
+                    const x = (left + right) / 2, y = (top + bottom) / 2;
+                    if (el.contains(document.elementFromPoint(x, y))) return [x, y];
+                }}
+                throw new Error('Element is hidden or covered');
+            }})()"#
             );
-            self.eval(tab_id, &js).await?;
+            serde_json::from_value::<(f64, f64)>(self.eval(tab_id, &js).await?)?
         } else if let (Some(x), Some(y)) = (req.x, req.y) {
-            for kind in ["mouseMoved", "mousePressed", "mouseReleased"] {
-                let mut params = json!({ "type": kind, "x": x, "y": y });
-                if kind != "mouseMoved" {
-                    params["button"] = json!("left");
-                    params["clickCount"] = json!(1);
-                }
-                cdp.send(Some(&sid), "Input.dispatchMouseEvent", params)
-                    .await?;
-            }
+            (x, y)
         } else {
             bail!("Provide either selector or (x, y)");
+        };
+        cdp.send(
+            Some(&sid),
+            "Input.dispatchMouseEvent",
+            json!({ "type": "mouseMoved", "x": x, "y": y }),
+        )
+        .await?;
+        if let Some(selector) = selector {
+            let hit = format!(
+                "document.querySelector({selector})?.contains(document.elementFromPoint({x}, {y}))"
+            );
+            if self.eval(tab_id, &hit).await? != true {
+                bail!("Element is hidden or covered after hovering");
+            }
+        }
+        for kind in ["mousePressed", "mouseReleased"] {
+            cdp.send(
+                Some(&sid),
+                "Input.dispatchMouseEvent",
+                json!({ "type": kind, "x": x, "y": y, "button": "left", "clickCount": 1 }),
+            )
+            .await?;
         }
         tokio::time::sleep(Duration::from_millis(350)).await;
         self.capture_shot(&cdp, &sid, tab_id).await
