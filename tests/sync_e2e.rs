@@ -1071,6 +1071,66 @@ fn cookie_pairs(listed: &Value) -> Vec<(String, String)> {
 // 1. Full session sync into headless Chromium
 // ---------------------------------------------------------------------------------------------
 
+#[tokio::test]
+async fn headless_selector_click_commits_the_focused_edit() -> Result<()> {
+    let data = tempfile::tempdir()?;
+    let app = start_app().await?;
+    let daemon = Daemon::start(data.path()).await?;
+    let api = &daemon.api;
+    let opened = api.open(&app.app_url(), None).await?;
+    let tab = opened["tabId"].as_str().context("tabId")?;
+    api.eval(tab, r#"document.body.innerHTML = `
+        <input id="q" onchange="events.push('change'); document.querySelector('output').textContent=this.value">
+        <button id="save" onclick="events.push(event.isTrusted ? 'click' : 'synthetic')"><span>Save</span></button>
+        <output>unchanged</output>
+    `; window.events = []; true"#).await?;
+    let action = "/v1/tools/browser_action";
+    api.post(
+        action,
+        &json!({
+            "target": "headless", "tabId": tab, "action": "type", "selector": "#q", "text": "abc"
+        }),
+    )
+    .await?;
+    let state = "[document.querySelector('output').textContent, document.activeElement.id, events]";
+    assert_eq!(api.eval(tab, state).await?, json!(["unchanged", "q", []]));
+    api.post(
+        action,
+        &json!({
+            "target": "headless", "tabId": tab, "action": "click", "selector": "#save"
+        }),
+    )
+    .await?;
+    assert_eq!(
+        api.eval(tab, state).await?,
+        json!(["abc", "save", ["change", "click"]])
+    );
+
+    api.eval(
+        tab,
+        r#"document.querySelector('#q').onmouseenter = () => {
+        const overlay = document.createElement('div');
+        overlay.style.cssText = 'position:fixed; inset:0';
+        overlay.onclick = () => events.push('overlay');
+        document.body.append(overlay);
+    }; true"#,
+    )
+    .await?;
+    let err = api
+        .post(
+            action,
+            &json!({
+                "target": "headless", "tabId": tab, "action": "click", "selector": "#q"
+            }),
+        )
+        .await
+        .err()
+        .context("clicked through a hover overlay")?;
+    assert!(err.to_string().contains("hidden or covered"), "{err}");
+    assert_eq!(api.eval(tab, "events").await?, json!(["change", "click"]));
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn full_session_sync_cookies_localstorage_and_indexeddb_into_headless_chromium() -> Result<()>
 {
