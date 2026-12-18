@@ -45,7 +45,7 @@ try {
     window.requests = [];
     window.chrome = {
       runtime: {
-        getManifest: () => ({ version: "0.10.5" }),
+        getManifest: () => ({ version: "0.10.6" }),
         sendMessage: async (message) => {
           window.requests.push(structuredClone(message));
           // Keep the submit button disabled across a paint, as with a slow worker reply.

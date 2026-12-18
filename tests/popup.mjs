@@ -48,7 +48,7 @@ try {
         },
       },
       runtime: {
-        getManifest: () => ({ version: "0.10.5" }),
+        getManifest: () => ({ version: "0.10.6" }),
         getURL: (path) => "chrome-extension://fixture/" + path.replace(/^\//, ""),
         sendMessage: async (msg) => {
           window.messages.push(msg.type);
