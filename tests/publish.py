@@ -151,6 +151,29 @@ class PublishTests(unittest.TestCase):
         self.run_cli("--retain", str(old), "--publish", error="SHA256SUMS")
         self.assertFalse(self.writes)
 
+    def test_archived_releases_stay_at_their_original_keys(self):
+        archive = "sq/releases/" + "a" * 32 + "/"
+        prefix = "sq/releases/" + "b" * 32 + "/"
+        publish.publish(self.files, "fixture", previous={"0.3.0": archive}, prefix=prefix)
+        keys = [path for _, path, _, _ in self.writes if path.startswith(OBJECTS)]
+        self.assertCountEqual(keys, [OBJECTS + prefix + name for name in self.files])
+        body = self.writes[-3][2]
+        for name in (*publish.ASSETS, "SHA256SUMS"):
+            self.assertIn((archive + "0.3.0/" + name).encode(), body)
+        self.assertNotIn((archive + "install").encode(), body)
+        with self.assertRaisesRegex(ValueError, "duplicate release"):
+            publish.worker_upload(prefix, self.files, {"0.4.0": archive})
+        with self.assertRaisesRegex(ValueError, "invalid archived"):
+            publish.worker_upload(prefix, self.files, {"0.3.0": "../private/"})
+
+    def test_guard_stops_a_superseded_upload_before_worker_changes(self):
+        def stop():
+            raise ValueError("source changed")
+        with self.assertRaisesRegex(ValueError, "source changed"):
+            publish.publish(self.files, "fixture", before_promote=stop)
+        self.assertEqual(len(self.writes), len(self.files))
+        self.assertTrue(all(path.startswith(OBJECTS) for _, path, _, _ in self.writes))
+
     def test_partial_publish_and_republish(self):
         self.run_cli("--publish")
         self.assertEqual(self.connect.call_args.args[0], "api.cloudflare.com")
