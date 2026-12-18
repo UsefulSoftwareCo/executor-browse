@@ -84,3 +84,22 @@ test("tab actions respect tab visibility and destination policy", async () => {
     assert.equal((await action({ action: "navigate", url: dest })).ok, false);
   assert.equal(calls.some(([name]) => ["scripting.executeScript", "tabs.update"].includes(name)), false);
 });
+
+test("implicit actions stay in the last focused window and never fall back to another window", async () => {
+  const { action, chrome, tabs } = await fixture();
+  tabs[0].windowId = 1;
+  tabs.push({ id: 9, windowId: 2, active: true, url });
+  chrome.tabs.query = async ({ active, lastFocusedWindow }) =>
+    tabs.filter(t => (!active || t.active) && (!lastFocusedWindow || t.windowId === 2));
+
+  const navigate = { action: "navigate", url: "https://example.test/next" };
+  assert.equal((await action(navigate)).result.tabId, 9);
+  assert.equal(tabs[0].url, url);
+  for (const patch of [{ url: "https://blocked.test/" }, { url, incognito: true }, { url, incognito: false, pendingUrl: url }]) {
+    Object.assign(tabs[1], patch);
+    assert.equal((await action(navigate)).ok, false);
+    assert.equal(tabs[0].url, url);
+  }
+  assert.equal((await action({ ...navigate, tabId: 7 })).result.tabId, 7);
+  assert.equal(tabs[0].url, navigate.url);
+});

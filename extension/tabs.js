@@ -28,9 +28,9 @@ function tabInfo(tab) {
   };
 }
 
-async function visibleTabs(s) {
+async function visibleTabs(s, query = {}) {
   guard(s);
-  const tabs = await chrome.tabs.query({});
+  const tabs = await chrome.tabs.query(query);
   guard(s);
   return tabs.filter((tab) => !tab.incognito && allowed(tab.url));
 }
@@ -128,7 +128,8 @@ async function command(s, { requestId, method, params = {} }) {
       const tab = await chrome.tabs.create({ url: params.url });
       result = tabInfo({ ...tab, url: tab.url || params.url });
     } else {
-      const tabs = await visibleTabs(s);
+      const implicit = method !== "browser_list_tabs" && params.tabId == null;
+      const tabs = await visibleTabs(s, implicit ? { active: true, lastFocusedWindow: true } : {});
       const tab = tabs.find((t) => (params.tabId != null ? String(t.id) === String(params.tabId) : t.active));
       guard(s);
       if (method === "browser_list_tabs") result = { tabs: tabs.map(tabInfo) };
