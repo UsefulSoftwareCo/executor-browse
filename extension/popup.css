@@ -468,7 +468,11 @@ button:is(.item, .row):hover {
 .danger {
   color: var(--danger);
 }
-#exclusions button .grow {
+#siteHint {
+  white-space: normal;
+}
+#exclusions button .grow,
+#boundSites button .grow {
   color: var(--fg);
 }
 .spaced {

@@ -6,6 +6,7 @@ importScripts("health.js");
 importScripts("capture.js");
 importScripts("opfs.js");
 importScripts("bundles.js");
+importScripts("auto-restore.js");
 importScripts("state.js");
 importScripts("items.js");
 importScripts("tabs.js");
@@ -65,8 +66,97 @@ function guard(session) {
   if (!session || session !== current || !enabled()) throw new PublicError("Sync stopped.");
 }
 
+// A sign-in takeover's live view carries a one-time token that controls the
+// tab. Never treat it as a page to sync, open, list or inspect.
+const TAKEOVER_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
+function takeoverView(url) {
+  try {
+    const { protocol, hostname, pathname } = new URL(url);
+    return protocol === "http:" && TAKEOVER_HOSTS.has(hostname.replace(/\.$/, "")) &&
+      /^\/v1\/takeover\//i.test(pathname);
+  } catch {
+    return false;
+  }
+}
+
 function allowed(url) {
-  return typeof url === "string" && /^https?:\/\//i.test(url) && !policy.blocksUrl(url);
+  return typeof url === "string" && /^https?:\/\//i.test(url) && !takeoverView(url) && !policy.blocksUrl(url);
+}
+
+const SESSION_HEADER = /^(?:secure|sec)-session-(?:registration|challenge)$/i;
+const HEADER_TYPES = [
+  "main_frame", "sub_frame", "xmlhttprequest", "other", "script", "image", "stylesheet", "font", "media", "ping",
+];
+// Signals that wake the worker arrive before consent is read. Hold only their
+// site keys in memory until then, and drop them if this profile is not linked.
+const earlySignals = new Set();
+let platformRead;
+let localBinding = "unknown";
+
+function readPlatform() {
+  platformRead ??= (async () => {
+    try {
+      const os = (await chrome.runtime.getPlatformInfo?.())?.os;
+      localBinding = os === "linux" ? "unsupported" : ["mac", "win"].includes(os) ? "likely" : "unknown";
+    } catch {
+      localBinding = "unknown";
+    }
+  })();
+  return platformRead;
+}
+
+// Only header names are read. Values and URLs never leave this listener.
+function onSessionHeaders(details) {
+  if (!details.responseHeaders?.some(({ name }) => SESSION_HEADER.test(name))) return;
+  let url;
+  try {
+    url = new URL(details.url);
+  } catch {
+    return;
+  }
+  if (url.protocol !== "https:") return;
+  const siteKey = siteKeyForHost(url.hostname);
+  if (!config) earlySignals.add(siteKey);
+  else if (config.consented === true) protectBoundSite(siteKey);
+}
+
+// Close the gate before yielding, even if Chrome already sent the cookie event.
+// This also applies while paused, so resuming never syncs a bound session.
+function protectBoundSite(siteKey) {
+  if (policy.bound.includes(siteKey)) return;
+  boundSites = [...boundSites, { siteKey, source: "dbsc", localBinding, seenAt: Date.now() }];
+  policy = sitePolicy(policy.hosts, boundSites);
+  if (current) retireSite(current, siteKey);
+  paint();
+  saveBoundSites().catch(reportBoundSites);
+}
+
+function reportBoundSites(e) {
+  if (!config.consented) return;
+  error = publicReason(e);
+  paint();
+}
+
+async function allowBoundSite(siteKey) {
+  const removed = boundSites.find((entry) => entry.siteKey === siteKey);
+  if (!config.consented || !removed) throw new PublicError("Unknown protected site.");
+  // Restart to recheck encrypted recovery snapshots before syncing this site.
+  stop();
+  boundSites = boundSites.filter((entry) => entry !== removed);
+  policy = sitePolicy(policy.hosts, boundSites);
+  try {
+    await saveBoundSites();
+  } catch (e) {
+    if (!policy.bound.includes(siteKey)) {
+      boundSites = [...boundSites, removed];
+      policy = sitePolicy(policy.hosts, boundSites);
+    }
+    throw e;
+  } finally {
+    await start();
+    await paint();
+  }
+  return status();
 }
 
 function status() {
@@ -85,6 +175,7 @@ function status() {
     reconnecting: current?.failures === 1,
     busy: !!current?.busy,
     excludedSites: policy.hosts,
+    boundSites: consented ? boundSites : [],
     conflicts: [...conflicts.values()],
     recoveryOrigin,
     captureWarnings: [...(current?.captureWarnings || [])]
@@ -339,6 +430,7 @@ async function start(prepared, restoredAccess = false) {
   if (!chrome.cookies.onChanged.hasListener(onCookieChanged))
     chrome.cookies.onChanged.addListener(onCookieChanged);
   watchTabs(s);
+  watchAutoRestore(s);
   if (restoredAccess) {
     for (const [site, { issue }] of s.captureWarnings) {
       const { hostname, protocol } = new URL(issue.origin);
@@ -723,7 +815,7 @@ async function enable(message) {
     if (typeof message.startPaused !== "boolean") throw new PublicError("Invalid pause preference.");
     try {
       const hosts = message.excludedSites.map(exclusionHost);
-      nextPolicy = sitePolicy([...policy.hosts, ...hosts]);
+      nextPolicy = sitePolicy([...policy.hosts, ...hosts], boundSites);
     } catch {
       return {
         ok: false,
@@ -783,6 +875,7 @@ async function enable(message) {
       });
     }
   }
+  await readPlatform();
   if (generation !== revision) throw new PublicError("Setup cancelled.");
   stop();
   const next = {
@@ -800,11 +893,15 @@ async function enable(message) {
   await chrome.storage.local.set({ ...next, excludedSites: nextPolicy.hosts, lastSyncAt: 0, ...update });
   if (saving !== revision) throw new PublicError("Setup cancelled.");
   config = next;
-  policy = nextPolicy;
+  // Protection carries over from any earlier link of this profile.
+  policy = sitePolicy(nextPolicy.hosts, boundSites);
+  const protection = openBoundSites();
   await setToolbarPopup();
   lastSyncAt = 0;
   summary = null;
   error = "";
+  // start() stops with this error if the record cannot be read.
+  await protection.catch(() => { error = UNREADABLE_STATE; });
   conflicts.clear();
   vaults = available.map(({ vaultId, name }) => ({ vaultId, name }));
   await start(prepared);
@@ -818,7 +915,7 @@ async function excludeSite(host, excluded) {
   const set = new Set(policy.hosts);
   if (excluded) set.add(name);
   else set.delete(name);
-  policy = sitePolicy([...set]);
+  policy = sitePolicy([...set], boundSites);
   stop();
   await chrome.storage.local.set({ excludedSites: policy.hosts });
   await start();
@@ -842,7 +939,7 @@ function shareable(ids) {
 async function popup(msg) {
   const s = current;
   if (msg.origin && policy.blocksUrl(msg.origin)) throw new PublicError("Site excluded from sync.");
-  if (linking && ["enable", "enableWithPreferences", "excludeSite"].includes(msg.type))
+  if (linking && ["enable", "enableWithPreferences", "excludeSite", "allowBoundSite"].includes(msg.type))
     return { ok: false, code: "setup-busy", error: "Setup is in progress in another window." };
   switch (msg.type) {
     case "status":
@@ -873,6 +970,8 @@ async function popup(msg) {
       stop();
       // Keep this browser's device ID so relinking replaces its last synced tabs instead of
       // leaving a second, orphaned device behind.
+      // Bound sessions stay in this profile's cookie jar, so their protection
+      // outlives the link and applies to the next Identity.
       config = { ...OFF, deviceId: config.deviceId };
       summary = null;
       error = "";
@@ -885,6 +984,8 @@ async function popup(msg) {
     }
     case "pause":
       return pause(msg.paused);
+    case "allowBoundSite":
+      return allowBoundSite(msg.siteKey);
     case "excludeSite":
       return excludeSite(msg.host, msg.excluded);
     case "retryCapture":
@@ -912,6 +1013,8 @@ async function popup(msg) {
       return applyPending(s, msg.origin);
     case "dismissPending":
       return dismissPending(s, msg.origin);
+    case "deferPending":
+      return deferPending(s, msg.origin);
     case "p2pPair": {
       const response = await post("/hosting/pair", { vaultIds: shareable(msg.vaultIds) });
       return { ok: true, ticket: response.code, vaultIds: response.vaultIds };
@@ -958,7 +1061,13 @@ function setToolbarPopup() {
 
 // Chrome can wake a suspended worker with the removal itself. Register before
 // loading preferences, and do not inspect the change until the link is ready.
+// A DBSC header can also wake the worker, so observe it from the first event.
 chrome.cookies.onChanged.addListener(onCookieChanged);
+if (chrome.webRequest?.onHeadersReceived)
+  chrome.webRequest.onHeadersReceived.addListener(onSessionHeaders, {
+    urls: ["https://*/*"],
+    types: HEADER_TYPES,
+  }, ["responseHeaders"]);
 const ready = (async () => {
   await chrome.storage.local.setAccessLevel?.({ accessLevel: "TRUSTED_CONTEXTS" });
   const stored = await chrome.storage.local.get([
@@ -971,6 +1080,8 @@ const ready = (async () => {
   lastSyncAt = stored.lastSyncAt || 0;
   const { consented, paused, daemonToken, vaultId, deviceId } = stored;
   if (consented === true && daemonToken && vaultId) {
+    // Read before applying early signals, so each records its binding support.
+    await readPlatform();
     config = {
       consented,
       paused: paused !== false,
@@ -981,9 +1092,13 @@ const ready = (async () => {
       relinkRequired: stored.relinkRequired === true,
       deviceId: deviceId || crypto.randomUUID(),
     };
+    openBoundSites();
+    for (const siteKey of earlySignals) protectBoundSite(siteKey);
+    earlySignals.clear();
     if (!deviceId) await chrome.storage.local.set({ deviceId: config.deviceId });
   } else {
     config = { ...OFF, deviceId };
+    earlySignals.clear();
     await chrome.storage.local.set(OFF);
   }
   await setToolbarPopup();
@@ -995,6 +1110,7 @@ const ready = (async () => {
     if (config.consented) {
       try {
         const { saved } = await readSavedState(daemonToken, vaultId, config.instanceId);
+        await openBoundSites();
         if (saved.identityName) vaults = [{ vaultId, name: saved.identityName }];
         if (config.relinkRequired) error = LINK_LOST;
       } catch {
@@ -1062,6 +1178,7 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
     if (s.accepted) {
       await refreshDevices(s);
       await sync(s);
+      retryWaitingRestores(s);
     }
   } catch (e) {
     report(s, e);

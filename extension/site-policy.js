@@ -1,14 +1,23 @@
 "use strict";
 
 // Host names are matched at label boundaries, including their subdomains.
-function sitePolicy(hosts) {
+function sitePolicy(hosts, boundSites = []) {
   const normalize = (host) => host.toLowerCase().replace(/^\.|\.$/g, "");
-  const excluded = new Set(hosts.map(normalize));
+  const excluded = [...new Set(hosts.map(normalize))].sort();
+  const keys = boundSites.map((entry) => typeof entry === "string" ? entry : entry.siteKey);
+  const bound = [...new Set(keys.map(normalize))].sort();
+  const protectedHosts = [...excluded, ...bound];
   const within = (host, base) => host === base || host.endsWith("." + base);
 
-  function blocksHost(host) {
+  function reason(host) {
     const name = normalize(host);
-    return Array.from(excluded).some((base) => within(name, base));
+    if (excluded.some((base) => within(name, base))) return "excluded";
+    if (bound.some((base) => within(name, base))) return "bound";
+    return null;
+  }
+
+  function blocksHost(host) {
+    return reason(host) !== null;
   }
 
   function blocksUrl(url) {
@@ -21,7 +30,7 @@ function sitePolicy(hosts) {
 
   function overlapsExclusion(host) {
     const name = normalize(host);
-    return Array.from(excluded).some((base) => within(name, base) || within(base, name));
+    return protectedHosts.some((base) => within(name, base) || within(base, name));
   }
 
   function blocksSharedData(item) {
@@ -37,7 +46,7 @@ function sitePolicy(hosts) {
     }
   }
 
-  return { blocksHost, blocksUrl, blocksSharedData, hosts: [...excluded].sort() };
+  return { blocksHost, blocksUrl, blocksSharedData, hosts: excluded, bound, reason };
 }
 
 // Setup accepts host names only. Reject ambiguous input instead of silently

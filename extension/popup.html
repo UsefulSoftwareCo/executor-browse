@@ -179,7 +179,7 @@
           </div>
           <h2 id="reloadTitle"></h2>
           <p id="reloadDetails">
-            Save edits in all tabs for this site. Reloading will apply changes from your other device.
+            Changes from your other device apply on their own once no tab of this site has unsaved edits. Save your edits, or reload now.
           </p>
         </div>
         <div class="foot">
@@ -380,6 +380,13 @@
           If you allow sync, Executor Browse can share visits and bookmarks saved while the site was excluded.
         </p>
         <div class="list" id="exclusions"></div>
+        <div id="boundSection" hidden>
+          <h2>Kept on this device</h2>
+          <p class="help" id="boundHelp">
+            These sites use device-bound sign-ins. Allowing sync can replace your sign-in and share site data, visits and bookmarks.
+          </p>
+          <div class="list" id="boundSites"></div>
+        </div>
         <p class="help">
           Exclusions apply to this browser, including subdomains. Other devices may still have earlier data.
         </p>

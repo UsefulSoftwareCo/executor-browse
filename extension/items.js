@@ -119,6 +119,7 @@ async function syncBookmarks(s) {
     const prev = s.bookmarks.get(nativeId);
     const id = prev?.id || config.deviceId + ":" + nativeId;
     const hash = await digest(item);
+    if (!allowed(item.url)) continue;
     next.set(nativeId, { id, hash, url: item.url });
     const updatedAt = Date.now();
     if (prev?.hash !== hash) delta.push({ ...item, id, hlc: updatedAt, updatedAt });

@@ -1,0 +1,447 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import vm from "node:vm";
+import { captured, connect, load, settle, worker } from "./worker-fixture.mjs";
+
+const sitePolicy = vm.runInNewContext(load("public-suffixes.js") + "\n" + load("site-policy.js") + "\nsitePolicy", { URL });
+const siteKey = "example.org";
+const origin = "https://login.example.org";
+const cookie = { domain: ".example.org", name: "sid", value: "local", session: true, storeId: "0" };
+const update = {
+  tag: "SiteBundleUpdate", vaultId: "personal", siteKey, nodeId: "peer", epoch: 1,
+  cookies: [{ ...cookie, value: "remote" }], origins: [],
+};
+const status = (f) => f.message({ type: "status" });
+const pushes = (socket) => socket.sent.filter((msg) => msg.tag === "SiteBundlePush");
+const FILTER = {
+  filter: {
+    urls: ["https://*/*"],
+    types: ["main_frame", "sub_frame", "xmlhttprequest", "other", "script", "image", "stylesheet", "font", "media", "ping"],
+  },
+  extra: ["responseHeaders"],
+};
+const signal = (url = origin, name = "Secure-Session-Challenge") => (emit) =>
+  emit("webRequest.onHeadersReceived", { url, responseHeaders: [{ name }] });
+
+// Resolve once the profile-wide record holds the latest signal.
+function boundWrite(f) {
+  return new Promise((resolve) => {
+    const set = f.chrome.storage.local.set;
+    f.chrome.storage.local.set = async (values) => {
+      await set(values);
+      if (values["bound:profile"]) {
+        f.chrome.storage.local.set = set;
+        resolve();
+      }
+    };
+  });
+}
+
+// The fixture's Welcome names no instance. A replaced Identity needs one.
+async function join(f, vaults) {
+  const socket = f.sockets.at(-1);
+  socket.open();
+  await socket.receive({
+    tag: "Welcome", protocolVersion: 1, nodeId: "node", deviceName: "PC", vaults,
+    acceptedCapabilities: socket.sent[0].capabilities,
+  });
+  await f.tick();
+  return socket;
+}
+
+test("bound sites protect shared cookies and partitions without changing explicit exclusions", () => {
+  const rule = sitePolicy(["Private.Example.org", "other.test"], ["Team.github.io", { siteKey }, ".EXAMPLE.org."]);
+  assert.deepEqual([...rule.hosts], ["other.test", "private.example.org"]);
+  assert.deepEqual([...rule.bound], [siteKey, "team.github.io"]);
+  assert.equal(rule.reason("private.example.org"), "excluded");
+  assert.equal(rule.reason("LOGIN.Example.org."), "bound");
+  assert.equal(rule.reason("notexample.org"), null);
+  assert.ok(rule.blocksHost(".example.org"));
+  assert.ok(rule.blocksUrl(origin));
+  assert.ok(!rule.blocksUrl("https://another.github.io"));
+  assert.ok(rule.blocksSharedData(cookie));
+  assert.ok(rule.blocksSharedData({ domain: "cdn.test", partitionKey: { topLevelSite: "https://app.team.github.io" } }));
+  assert.ok(!rule.blocksSharedData({ domain: "cdn.test" }));
+});
+
+// The listener exists before consent, but an unlinked profile drops every signal.
+async function fixture(os = "mac", startPaused = false, routes = {}) {
+  const f = await worker({}, routes);
+  let platformReads = 0;
+  f.chrome.runtime.getPlatformInfo = async () => { platformReads++; return { os }; };
+  f.headers = (name, url = origin) => f.emit("webRequest.onHeadersReceived", {
+    url, responseHeaders: [{ name, get value() { assert.fail("read a header value"); } }],
+  });
+  assert.deepEqual(f.headerFilters, [FILTER]);
+  const before = structuredClone(f.stored);
+  f.headers("Secure-Session-Registration");
+  await settle();
+  assert.deepEqual((await status(f)).boundSites, []);
+  assert.deepEqual([platformReads, f.calls, f.requests, f.sockets, f.stored], [0, [], [], [], before]);
+  const link = await f.message({
+    type: "enableWithPreferences", daemonToken: "token", vaultId: "personal", excludedSites: [], startPaused,
+  });
+  assert.equal(link.consented, true);
+  assert.deepEqual(link.boundSites, [], "a signal before consent is never kept");
+  assert.equal(platformReads, 1);
+  assert.deepEqual(f.headerFilters, [FILTER]);
+  return { f };
+}
+
+for (const [header, os, binding] of [
+  ["Secure-Session-Registration", "mac", "likely"],
+  ["Secure-Session-Challenge", "linux", "unsupported"],
+  ["sEc-SeSsIon-Challenge", "cros", "unknown"],
+  ["Sec-Session-Registration", "win", "likely"],
+]) {
+  test(header + " beats an earlier cookie change and protects both sync directions", async () => {
+    const { f } = await fixture(os);
+    const socket = await connect(f);
+    f.cookies.push(cookie);
+    f.emit("cookies.onChanged", { cookie, cause: "explicit", removed: false });
+    await settle();
+    f.advance(100);
+    const pending = () => [...f.timers.values()].some(({ ms }) => ms === 400);
+    assert.ok(pending());
+    f.headers(header + "-other");
+    assert.ok(pending());
+    f.headers(header, origin + "/sensitive-path");
+    assert.ok(!pending(), "listener must cancel the debounce before yielding");
+    await f.tick();
+    const state = await status(f);
+    assert.deepEqual(state.boundSites, [{ siteKey, source: "dbsc", localBinding: binding, seenAt: state.boundSites[0].seenAt }]);
+    assert.ok(Number.isFinite(state.boundSites[0].seenAt));
+    assert.deepEqual(state.excludedSites, []);
+    assert.notEqual(f.badge, "!");
+    await socket.receive(update);
+    await socket.receive({ ...update, epoch: 2, cookies: [] });
+    assert.deepEqual(f.cookies, [cookie]);
+    assert.ok(!f.calls.some(([name]) => ["cookies.set", "cookies.remove"].includes(name)));
+    f.cookies.push({ ...cookie, domain: "cdn.test", partitionKey: { topLevelSite: origin } });
+    f.cookies.push({ ...cookie, domain: "unrelated.test" });
+    await f.message({ type: "sync" });
+    assert.deepEqual(pushes(socket).map((msg) => msg.siteKey), ["unrelated.test"]);
+    assert.doesNotMatch(JSON.stringify(f.stored), /example\.org|sensitive-path/);
+  });
+}
+
+test("a detection while a cookie-only upload awaits access blocks publication", async () => {
+  const { f } = await fixture();
+  const socket = await connect(f);
+  f.cookies.push(cookie);
+  const started = Promise.withResolvers(), finish = Promise.withResolvers();
+  f.chrome.permissions.contains = () => { started.resolve(); return finish.promise; };
+  const sync = f.message({ type: "sync" });
+  await started.promise;
+  f.headers("Secure-Session-Challenge");
+  finish.resolve(true);
+  await sync;
+  assert.deepEqual(pushes(socket), []);
+});
+
+test("detection retires a staged update and cancels a running restore", async () => {
+  const { f } = await fixture();
+  const socket = await connect(f);
+  f.tabs.push({ id: 12, url: origin, active: true });
+  await socket.receive({ ...update, origins: [{ origin, opfsComplete: true }] });
+  assert.deepEqual((await status(f)).pendingReloadOrigins, [origin]);
+  const active = Promise.withResolvers(), finish = Promise.withResolvers();
+  const sender = { url: origin, documentId: "doc", tab: { id: 12 }, frameId: 0 };
+  f.chrome.scripting.executeScript = async ({ files }) => {
+    if (!files) return captured({ origin, localStorage: {}, indexedDb: [], opfsComplete: true });
+    active.resolve(await f.message({ type: "getHydrationData", origin }, sender));
+    await finish.promise;
+    return [{ result: { ok: false } }];
+  };
+  const applying = f.message({ type: "applyPendingOrigin", origin });
+  const { restoreId } = await active.promise;
+  assert.ok(restoreId);
+  f.headers("Secure-Session-Registration");
+  assert.ok(f.calls.some(([name, , msg]) => name === "tabs.sendMessage" && msg.restoreId === restoreId));
+  assert.equal((await f.message({ type: "hydrationComplete", origin, restoreId, ok: true }, sender)).ok, false);
+  finish.resolve();
+  assert.equal((await applying).ok, false);
+  assert.deepEqual((await status(f)).pendingReloadOrigins, []);
+  assert.notEqual(f.badge, "!");
+});
+
+for (const startPaused of [true, false]) {
+  test("encrypted protection survives pause and restart, startPaused=" + startPaused, async () => {
+    const { f } = await fixture("mac", startPaused);
+    if (!startPaused) {
+      await connect(f);
+      const first = boundWrite(f);
+      f.headers("Secure-Session-Registration", "https://first.test");
+      await first;
+      await f.message({ type: "pause", paused: true });
+    }
+    const saved = boundWrite(f);
+    f.headers("Secure-Session-Challenge");
+    await saved;
+    assert.doesNotMatch(JSON.stringify(f.stored), /first\.test|example\.org/);
+    const next = await worker(structuredClone(f.stored));
+    const state = await status(next);
+    assert.deepEqual(state.boundSites.map((item) => item.siteKey).sort(), startPaused ? [siteKey] : [siteKey, "first.test"]);
+    assert.equal(state.vaults[0].name, "Personal");
+    assert.equal(next.sockets.length, 0);
+    next.cookies.push(cookie);
+    await next.message({ type: "pause", paused: false });
+    assert.deepEqual(pushes(await connect(next)), []);
+    await f.message({ type: "decline" });
+    assert.deepEqual(f.headerFilters, [FILTER]);
+    assert.deepEqual((await status(f)).boundSites, [], "an unlinked profile reports nothing");
+  });
+}
+
+test("a new signal during a remote cookie read prevents a write and a staged restore", async () => {
+  const { f } = await fixture();
+  const socket = await connect(f);
+  f.cookies.push(cookie);
+  const started = Promise.withResolvers(), finish = Promise.withResolvers();
+  const read = f.chrome.cookies.getAll;
+  f.chrome.cookies.getAll = async (options) => {
+    started.resolve();
+    await finish.promise;
+    return read(options);
+  };
+  const applying = socket.receive({ ...update, origins: [{ origin, opfsComplete: true }] });
+  await started.promise;
+  f.headers("Secure-Session-Challenge");
+  finish.resolve();
+  await applying;
+  assert.deepEqual((await status(f)).pendingReloadOrigins, []);
+  assert.deepEqual(f.cookies, [cookie]);
+  assert.ok(!f.calls.some(([name]) => ["cookies.set", "cookies.remove"].includes(name)));
+});
+
+test("only a trusted page can remove protection, and the next signal restores it", async () => {
+  const { f } = await fixture();
+  f.headers("Secure-Session-Registration");
+  f.headers("Sec-Session-Challenge");
+  const allow = { type: "allowBoundSite", siteKey };
+  assert.equal((await f.message(allow, { url: origin })).ok, false);
+  assert.equal((await status(f)).boundSites.length, 1);
+  await f.message({ type: "excludeSite", host: "other.test", excluded: true });
+  assert.equal((await status(f)).boundSites.length, 1);
+  assert.deepEqual((await f.message(allow)).boundSites, []);
+  assert.deepEqual((await status(await worker(structuredClone(f.stored)))).boundSites, []);
+  f.cookies.push(cookie);
+  const socket = await connect(f);
+  assert.deepEqual(pushes(socket).map((msg) => msg.siteKey), [siteKey]);
+  f.headers("Sec-Session-Challenge");
+  assert.equal((await status(f)).boundSites.length, 1);
+  assert.deepEqual((await status(f)).excludedSites, ["other.test"]);
+});
+
+test("the listener is registered at top level and a cold-wake signal waits for consent", async () => {
+  // Unlinked: the signal that woke the worker is dropped with no writes, requests or reads.
+  const control = await worker();
+  const fresh = await worker({}, {}, {}, signal());
+  assert.deepEqual(fresh.headerFilters, [FILTER]);
+  assert.deepEqual(fresh.stored, control.stored);
+  assert.deepEqual([fresh.calls, fresh.requests, fresh.sockets], [[], [], []]);
+  assert.deepEqual((await status(fresh)).boundSites, []);
+  await fresh.message({
+    type: "enableWithPreferences", daemonToken: "token", vaultId: "personal", excludedSites: [], startPaused: true,
+  });
+  assert.deepEqual((await status(fresh)).boundSites, []);
+
+  for (const startPaused of [true, false]) {
+    const { f } = await fixture("linux", startPaused);
+    // Linked: the header arrives before the worker has read consent, then applies.
+    const next = await worker(structuredClone(f.stored), {}, {}, signal(origin + "/sensitive-path"));
+    const saved = next.stored["bound:profile"] ? undefined : boundWrite(next);
+    assert.deepEqual(next.headerFilters, [FILTER]);
+    const state = await status(next);
+    assert.deepEqual(state.boundSites.map((item) => item.siteKey), [siteKey]);
+    assert.equal(state.paused, startPaused);
+    await saved;
+    assert.doesNotMatch(JSON.stringify(next.stored), /example\.org|sensitive-path/);
+    assert.deepEqual((await status(await worker(structuredClone(next.stored)))).boundSites.map((item) => item.siteKey), [siteKey]);
+    if (startPaused) continue;
+    next.cookies.push(cookie, { ...cookie, domain: "unrelated.test" });
+    const socket = await connect(next);
+    await next.message({ type: "sync" });
+    assert.deepEqual(pushes(socket).map((msg) => msg.siteKey), ["unrelated.test"]);
+  }
+});
+
+test("protection survives unlinking and relinking to a different Identity", async () => {
+  const routes = { "/v1/vaults": [{ vaultId: "personal", name: "Personal" }, { vaultId: "work", name: "Work" }] };
+  const { f } = await fixture("mac", false, routes);
+  await connect(f);
+  const saved = boundWrite(f);
+  f.headers("Secure-Session-Registration");
+  await saved;
+  await f.message({ type: "decline" });
+  // Unlinked, a signal is dropped instead of being kept for a later link.
+  f.headers("Secure-Session-Registration", "https://later.test");
+  await settle();
+  // Relinking usually happens after Chrome suspended the worker.
+  const next = await worker(structuredClone(f.stored), routes);
+  next.cookies.push(cookie, { ...cookie, domain: "cdn.test", partitionKey: { topLevelSite: origin } });
+  next.cookies.push({ ...cookie, domain: "unrelated.test" });
+  const linked = await next.message({ type: "enable", daemonToken: "token", vaultId: "work" });
+  assert.equal(linked.vaultId, "work");
+  assert.deepEqual(linked.boundSites.map((item) => item.siteKey), [siteKey]);
+  const socket = await connect(next);
+  await next.message({ type: "sync" });
+  assert.deepEqual(pushes(socket).map((msg) => [msg.vaultId, msg.siteKey]), [["work", "unrelated.test"]]);
+  await socket.receive({ ...update, vaultId: "work" });
+  assert.ok(!next.calls.some(([name]) => ["cookies.set", "cookies.remove"].includes(name)));
+  assert.doesNotMatch(JSON.stringify(next.stored), /example\.org|later\.test/);
+});
+
+test("protection survives a replaced Identity and its relink", async () => {
+  const before = { "/v1/vaults": [{ vaultId: "personal", name: "Personal", instanceId: "one" }] };
+  const after = { "/v1/vaults": [{ vaultId: "personal", name: "Personal", instanceId: "two" }] };
+  const { f } = await fixture("mac", false, before);
+  const socket = await join(f, [{ vaultId: "personal", instanceId: "one" }]);
+  const saved = boundWrite(f);
+  f.headers("Sec-Session-Challenge");
+  await saved;
+  await socket.receive({ tag: "Error", vaultId: "personal", code: "vault_replaced" });
+  assert.equal((await status(f)).paused, true);
+  await f.message({ type: "decline" });
+  // Relink in the same worker this time, so in-memory state must carry over too.
+  const vaults = after["/v1/vaults"];
+  before["/v1/vaults"] = vaults;
+  f.cookies.push(cookie, { ...cookie, domain: "unrelated.test" });
+  const linked = await f.message({ type: "enable", daemonToken: "token", vaultId: "personal" });
+  assert.deepEqual(linked.boundSites.map((item) => item.siteKey), [siteKey]);
+  const replaced = await join(f, [{ vaultId: "personal", instanceId: "two" }]);
+  await f.message({ type: "sync" });
+  assert.equal((await status(f)).error, "");
+  assert.deepEqual(pushes(replaced).map((msg) => msg.siteKey), ["unrelated.test"]);
+  assert.ok(f.stored["sync:personal@two"], "the replacement keeps its own Identity record");
+  const restarted = await worker(structuredClone(f.stored), after);
+  assert.deepEqual((await status(restarted)).boundSites.map((item) => item.siteKey), [siteKey]);
+});
+
+test("local takeover live views never reach tab, command, bookmark or history sync", async () => {
+  const { f } = await fixture();
+  const live = [
+    "http://127.0.0.1:7543/v1/takeover/abc?token=secret",
+    "http://localhost:7543/v1/takeover/abc/finish",
+    "http://[::1]:7543/v1/Takeover/abc",
+  ];
+  const kept = "https://news.test/";
+  f.tabs.push(...live.map((url, i) => ({ id: i + 1, url, title: "Sign in", active: i === 0 })));
+  f.tabs.push({ id: 9, url: kept, title: "News" });
+  f.visits.push(...live.map((url) => ({ url, lastVisitTime: 1 })), { url: kept, lastVisitTime: 2 });
+  f.folder.children.push({ id: "20", title: "Sign in", url: live[0] });
+  const socket = await connect(f);
+  await f.message({ type: "sync" });
+  f.emit("history.onVisited", { url: live[0], lastVisitTime: 3 });
+  await f.tick();
+  const reply = async (method, params) => {
+    const requestId = method + socket.sent.length;
+    await socket.receive({ tag: "CommandRequest", vaultId: "personal", requestId, method, params });
+    return socket.sent.find((msg) => msg.requestId === requestId);
+  };
+  const snapshots = socket.sent.filter((msg) => msg.tag === "TabsSnapshot");
+  assert.ok(snapshots.length);
+  for (const { tabs } of snapshots) assert.deepEqual(tabs.map((tab) => tab.url), [kept]);
+  const listed = await reply("browser_list_tabs");
+  assert.deepEqual(listed.result.tabs.map((tab) => tab.url), [kept]);
+  assert.equal((await reply("browser_snapshot", { tabId: 1 })).ok, false);
+  assert.equal((await reply("browser_open_tab", { url: live[0] })).ok, false);
+  const history = socket.sent.filter((msg) => msg.tag === "HistoryDelta").flatMap((msg) => msg.upserts);
+  assert.deepEqual(history.map((item) => item.url), [kept]);
+  const bookmarks = socket.sent.filter((msg) => msg.tag === "BookmarksDelta").flatMap((msg) => msg.upserts);
+  assert.deepEqual(bookmarks, []);
+  assert.deepEqual(pushes(socket), []);
+  assert.doesNotMatch(JSON.stringify(socket.sent), /takeover|secret/i);
+  assert.ok(!f.calls.some(([name]) => name === "tabs.create"));
+});
+
+test("detection between the remote comparison and Chrome's first write keeps the local cookie", async () => {
+  const { f } = await fixture();
+  const socket = await connect(f);
+  f.cookies.push(cookie);
+  const read = f.chrome.cookies.getAll;
+  let snapshots = 0;
+  f.chrome.cookies.getAll = async (options) => {
+    const cookies = await read(options);
+    if (options.partitionKey && ++snapshots === 2) f.headers("Secure-Session-Registration");
+    return cookies;
+  };
+  await socket.receive(update);
+  assert.equal(snapshots, 2);
+  assert.deepEqual(f.cookies, [cookie]);
+  assert.ok(!f.calls.some(([name]) => ["cookies.set", "cookies.remove"].includes(name)));
+  assert.equal((await status(f)).error, "");
+});
+
+test("the manifest requests observation only", () => {
+  const { permissions } = JSON.parse(load("manifest.json"));
+  assert.ok(permissions.includes("webRequest"));
+  for (const permission of ["extraHeaders", "debugger", "webRequestBlocking"])
+    assert.ok(!permissions.includes(permission));
+});
+
+test("the popup explains a bound site calmly and asks before allowing sync", async () => {
+  const { webkit } = await import("playwright");
+  const browser = await webkit.launch();
+  try {
+    const page = await browser.newPage({ viewport: { width: 346, height: 600 } });
+    const errors = [];
+    page.on("pageerror", (e) => errors.push(e.message));
+    await page.addInitScript(() => {
+      window.model = {
+        consented: true, paused: false, vaultId: "personal", vaults: [{ vaultId: "personal", name: "Personal" }],
+        lastSyncAt: Date.now() - 60000, pendingReloadOrigins: ["https://login.example.org"], excludedSites: ["other.test"],
+        boundSites: [{ siteKey: "example.org", source: "dbsc", localBinding: "likely", seenAt: 1 }],
+        summary: { p2p: { nodeId: "self", name: "PC", peers: [{ name: "Mac", nodeId: "peer", connected: true }] } },
+        conflicts: [], captureWarnings: [], failedRestores: {}, error: "",
+      };
+      window.messages = [];
+      window.confirmed = [];
+      window.confirm = (text) => { window.confirmed.push(text); return window.confirmed.length > 1; };
+      window.chrome = {
+        tabs: { query: async () => [{ url: "https://login.example.org/account" }], create: async () => ({}) },
+        runtime: {
+          getManifest: () => ({ version: "0.10.5" }),
+          getURL: (path) => "chrome-extension://fixture/" + path.replace(/^\//, ""),
+          sendMessage: async (msg) => {
+            window.messages.push(msg);
+            if (msg.type === "status") return structuredClone(window.model);
+            if (msg.type === "allowBoundSite") {
+              window.model.boundSites = [];
+              return structuredClone(window.model);
+            }
+            throw Error(msg.type);
+          },
+        },
+      };
+    });
+    const files = ["popup.html", "health.js", "installer.js", "popup.js", "popup.css", "setup.js", "shared.css",
+      "icons/mark.svg", "devices.svg"];
+    await page.route("**/*", (route) => {
+      const name = new URL(route.request().url()).pathname.slice(1);
+      return files.includes(name) ? route.fulfill({ path: "extension/" + name }) : route.abort();
+    });
+    await page.goto("https://fixture.invalid/popup.html");
+    page.setDefaultTimeout(3000);
+    await page.waitForSelector("#site");
+    // A protected site is never offered a reload, and its row leads to the list.
+    assert.equal(await page.isVisible("#reload"), false);
+    assert.equal(await page.innerText("#siteHint"), "Kept on this device · sign-in is bound to this computer");
+    assert.equal(await page.getAttribute("#site", "role"), "button");
+    assert.equal(await page.innerText("#exclusionCount"), "2");
+    await page.click("#site");
+    assert.equal(await page.isVisible("#boundSection"), true);
+    assert.deepEqual(await page.locator("#boundSites .grow").allInnerTexts(), ["example.org"]);
+    assert.deepEqual(await page.locator("#exclusions .grow").allInnerTexts(), ["other.test"]);
+    const allowed = () => page.evaluate(() => window.messages.filter((m) => m.type === "allowBoundSite"));
+    await page.click("#boundSites button");
+    assert.deepEqual(await allowed(), [], "a declined confirmation changes nothing");
+    await page.click("#boundSites button");
+    assert.deepEqual(await allowed(), [{ type: "allowBoundSite", siteKey: "example.org" }]);
+    assert.match((await page.evaluate(() => window.confirmed))[0], /example\.org.*replace your local sign-in/);
+    await page.waitForFunction(() => document.querySelector("#boundSection").hidden);
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
+});
