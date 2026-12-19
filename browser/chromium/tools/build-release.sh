@@ -10,15 +10,13 @@ case "$(uname -sm)" in
   *) echo "Use an arm64 Mac or x86-64 Linux builder" >&2; exit 1 ;;
 esac
 
-if [[ ! -f "$src/.malleable.stamp" ]]; then
-  "$browse/browser/chromium/tools/apply-and-verify.sh" "$src" --dry-run
-  "$browse/browser/chromium/tools/apply-and-verify.sh" "$src"
-fi
-cd "$src"
-if ! grep -Ev '^[[:space:]]*(#|$)' "$browse/browser/chromium/series" | cmp -s - .malleable.stamp; then
-  echo "Chromium tree has a different patch series. Use a clean source tree." >&2
+if [[ -e "$src/.malleable.stamp" ]]; then
+  echo "Use a clean Chromium source tree for release builds." >&2
   exit 1
 fi
+"$browse/browser/chromium/tools/apply-and-verify.sh" "$src" --dry-run
+"$browse/browser/chromium/tools/apply-and-verify.sh" "$src"
+cd "$src"
 out=out/BrowseRelease
 mkdir -p "$out"
 cp "$browse/browser/chromium/args/$platform-release.gn" "$out/args.gn"

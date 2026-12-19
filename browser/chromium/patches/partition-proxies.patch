@@ -19,7 +19,7 @@ diff --git a/chrome/browser/net/profile_network_context_service.cc b/chrome/brow
  #include "net/net_buildflags.h"
  #include "net/ssl/client_cert_store.h"
  #include "services/cert_verifier/public/mojom/cert_verifier_service_factory.mojom.h"
-@@ -1472,7 +1476,49 @@
+@@ -1472,7 +1476,50 @@
      network_context_params->hsts_policy_bypass_list.push_back(*string_value);
    }
  
@@ -30,19 +30,20 @@ diff --git a/chrome/browser/net/profile_network_context_service.cc b/chrome/brow
 +    // Immutable for the lifetime of the browser, including network restarts.
 +    const auto key = relative_partition_path.BaseName().AsUTF8Unsafe();
 +    const auto table = command_line->GetSwitchValueASCII(kExecutorProxies);
++    // TCP port zero cannot have a listening socket. Keep an explicit proxy
++    // even for invalid mappings so there is no system or DIRECT fallback.
 +    unsigned port = 0;
 +    for (auto entry : base::SplitStringPiece(table, ",", base::KEEP_WHITESPACE,
 +                                             base::SPLIT_WANT_NONEMPTY)) {
 +      auto pair = base::SplitStringOnce(entry, ':');
 +      if (pair && pair->first == key) {
-+        CHECK_EQ(port, 0u);
-+        CHECK(base::StringToUint(pair->second, &port));
-+        CHECK_GT(port, 1023u);
-+        CHECK_LE(port, 65535u);
++        if (port != 0 || !base::StringToUint(pair->second, &port) ||
++            port <= 1023 || port > 65535) {
++          port = 0;
++          break;
++        }
 +      }
 +    }
-+    // An unmapped partition must never inherit a system or direct route.
-+    CHECK_NE(port, 0u);
 +    net::ProxyConfig config;
 +    config.proxy_rules().ParseFromString("http://127.0.0.1:" +
 +                                         base::NumberToString(port));

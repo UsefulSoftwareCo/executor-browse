@@ -61,8 +61,9 @@ every patch must still apply at `-F0`.
 
 Pass `--executor-partition-proxies=0123456789AB:8101,ABCDEF012345:8102` to pin
 each context partition's directory basename to a loopback HTTP proxy port.
-Supply one mapping per active partition. Missing or invalid mappings for an
-active partition terminate the browser to prevent direct connections.
+Supply one mapping per active partition. Missing, duplicate or invalid port
+mappings block network access for the affected partition. Other partitions
+continue to use their own proxies.
 Omit the switch to keep normal proxy behavior.
 
 With this switch enabled, call `Storage.checkpointExecutorBucket` on a page
@@ -70,6 +71,10 @@ target with its `contextId`, an exact HTTPS `origin` and a fresh lowercase UUID
 as `checkpointId`. The command snapshots the first-party IndexedDB bucket under
 `ExecutorCheckpoints/IndexedDB/<checkpointId>` in that partition. It returns
 `identifier` and `populated` and rejects busy buckets without forcing them closed.
+
+Run `CHROME=/path/to/browser node browser/chromium/tools/e2e-partition-proxies.mjs`
+against a packaged build to check proxy isolation, invalid mappings, and
+checkpoint validation in a temporary profile.
 
 ## Source and patch origins
 
@@ -414,7 +419,8 @@ browser/chromium/tools/apply-and-verify.sh "$SRC"
 ### Build a release locally
 
 On Linux x86-64 or Apple silicon, run the following from the Browse checkout
-after syncing Chromium and running its hooks. Install Bun and Rust first.
+on a clean Chromium tree after syncing and running its hooks. The helper
+runs the patching steps above itself. Install Bun and Rust first.
 On macOS, install the Xcode Metal toolchain as well.
 
 ```sh
@@ -423,9 +429,8 @@ browser/chromium/tools/build-release.sh "$SRC"
 
 The helper applies the patch series to a fresh tree, builds into
 `out/BrowseRelease`, runs the native tests and bundles the shell and sidecar.
-Set `JOBS` to change the default of four Ninja jobs. For incremental builds
-it compares patch names against the stamp. Start with a fresh tree when patch
-contents or native sources change. Linux builds also test the portable archive
+Set `JOBS` to change the default of four Ninja jobs. The helper rejects previously
+patched trees so stale changes cannot be packaged. Linux builds also test the portable archive
 in `out/BrowseRelease/bundle`. Follow the [release guide](../../release/browser/README.md)
 for signing and distribution.
 
