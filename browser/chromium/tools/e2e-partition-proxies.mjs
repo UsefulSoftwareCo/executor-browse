@@ -81,16 +81,13 @@ try {
     );
     await page.goto(origin);
   }
-  await one.evaluate(
+  const db = await one.evaluateHandle(
     () =>
       new Promise((resolve, reject) => {
         const request = indexedDB.open("fixture", 1);
         request.onupgradeneeded = () =>
           request.result.createObjectStore("records").put("value", "key");
-        request.onsuccess = () => {
-          request.result.close();
-          resolve();
-        };
+        request.onsuccess = () => resolve(request.result);
         request.onerror = () => reject(request.error);
       }),
   );
@@ -99,17 +96,27 @@ try {
     client.send("Storage.checkpointExecutorBucket", {
       contextId: first,
       origin,
-      checkpointId: randomUUID(),
       ...args,
     });
-  for (const args of [
-    { contextId: second },
-    { checkpointId: "../escape" },
-    { origin: "http://storage.test" },
-  ]) {
+  for (const args of [{ contextId: second }, { origin: "http://storage.test" }]) {
     await assert.rejects(checkpoint(args), /Invalid partition/);
   }
-  assert.deepEqual(await checkpoint(), { populated: true, identifier: "https_storage.test_0" });
+  await assert.rejects(checkpoint(), /Bucket is busy/);
+  assert.equal(
+    await db.evaluate((connection) => {
+      const store = connection.transaction("records").objectStore("records");
+      return store.name;
+    }),
+    "records",
+  );
+  await db.evaluate((connection) => connection.close());
+  await db.dispose();
+  const snapshot = await checkpoint();
+  assert.equal(snapshot.populated, true);
+  assert.equal(snapshot.identifier, "https_storage.test_0");
+  assert.match(snapshot.checkpointId, /^[0-9a-f-]{36}$/);
+  assert.notEqual((await checkpoint()).checkpointId, snapshot.checkpointId);
+  assert.equal((await checkpoint({ origin: "https://empty.test" })).populated, false);
   assert.deepEqual(
     await two.evaluate(async () => (await indexedDB.databases()).map((d) => d.name)),
     [],

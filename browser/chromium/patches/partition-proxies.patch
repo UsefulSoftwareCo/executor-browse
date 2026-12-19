@@ -83,8 +83,8 @@ diff --git a/third_party/blink/public/devtools_protocol/domains/Storage.pdl b/th
 +    parameters
 +      string contextId
 +      string origin
-+      string checkpointId
 +    returns
++      string checkpointId
 +      string identifier
 +      boolean populated
 +
@@ -106,14 +106,13 @@ diff --git a/content/browser/devtools/protocol_config.json b/content/browser/dev
 diff --git a/content/browser/devtools/protocol/storage_handler.h b/content/browser/devtools/protocol/storage_handler.h
 --- a/content/browser/devtools/protocol/storage_handler.h
 +++ b/content/browser/devtools/protocol/storage_handler.h
-@@ -65,6 +65,11 @@
+@@ -65,6 +65,10 @@
        const std::string& storage_key,
        const std::string& storage_types,
        std::unique_ptr<ClearDataForStorageKeyCallback> callback) override;
 +  void CheckpointExecutorBucket(
 +      const String& context_id,
 +      const String& origin,
-+      const String& checkpoint_id,
 +      std::unique_ptr<CheckpointExecutorBucketCallback> callback) override;
    void GetUsageAndQuota(
        const String& origin,
@@ -132,14 +131,13 @@ diff --git a/content/browser/devtools/protocol/storage_handler.cc b/content/brow
  #include "base/functional/bind.h"
  #include "base/notreached.h"
  #include "base/scoped_observation.h"
-@@ -665,6 +669,40 @@
+@@ -665,6 +669,41 @@
                       std::move(callback)));
  }
  
 +void StorageHandler::CheckpointExecutorBucket(
 +    const String& context_id,
 +    const String& origin_string,
-+    const String& checkpoint_id,
 +    std::unique_ptr<CheckpointExecutorBucketCallback> callback) {
 +  const url::Origin origin = url::Origin::Create(GURL(origin_string));
 +  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
@@ -147,10 +145,10 @@ diff --git a/content/browser/devtools/protocol/storage_handler.cc b/content/brow
 +      !storage_partition_ ||
 +      storage_partition_->GetConfig().partition_domain() != "executor-context" ||
 +      storage_partition_->GetConfig().partition_name() != context_id ||
-+      !base::Uuid::ParseLowercase(checkpoint_id).is_valid() ||
 +      origin.scheme() != "https" || origin.Serialize() != origin_string) {
 +    return callback->sendFailure(Response::InvalidParams("Invalid partition"));
 +  }
++  const auto checkpoint_id = base::Uuid::GenerateRandomV4().AsLowercaseString();
 +  const auto path = storage_partition_->GetPath()
 +                        .AppendASCII("ExecutorCheckpoints")
 +                        .AppendASCII("IndexedDB")
@@ -160,14 +158,16 @@ diff --git a/content/browser/devtools/protocol/storage_handler.cc b/content/brow
 +      blink::StorageKey::CreateFirstParty(origin), path, /*force_close=*/false,
 +      base::BindOnce(
 +          [](std::unique_ptr<CheckpointExecutorBucketCallback> reply,
-+             std::string identifier, Status status) {
++             std::string id, std::string identifier, Status status) {
 +            if (status != Status::kOk && status != Status::kNoData) {
 +              return reply->sendFailure(
-+                  Response::ServerError("Bucket is busy or unavailable"));
++                  Response::ServerError(status == Status::kBusy ? "Bucket is busy"
++                                                               : "Snapshot failed"));
 +            }
-+            reply->sendSuccess(identifier, status == Status::kOk);
++            reply->sendSuccess(id, identifier, status == Status::kOk);
 +          },
-+          std::move(callback), storage::GetIdentifierFromOrigin(origin)));
++          std::move(callback), checkpoint_id,
++          storage::GetIdentifierFromOrigin(origin)));
 +}
 +
  void StorageHandler::GetUsageAndQuota(

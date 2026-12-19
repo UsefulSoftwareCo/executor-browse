@@ -64,13 +64,13 @@ each context partition's directory basename to a loopback HTTP proxy port.
 Supply one mapping per active partition. Missing, duplicate or invalid port
 mappings block network access for the affected partition. Other partitions
 continue to use their own proxies.
-Omit the switch to keep normal proxy behavior.
+The default partition and browser services keep their normal proxy settings.
 
 With this switch enabled, call `Storage.checkpointExecutorBucket` on a page
-target with its `contextId`, an exact HTTPS `origin` and a fresh lowercase UUID
-as `checkpointId`. The command snapshots the first-party IndexedDB bucket under
+target with its `contextId` and an exact HTTPS `origin`. The browser generates
+a fresh `checkpointId` and snapshots the first-party IndexedDB bucket under
 `ExecutorCheckpoints/IndexedDB/<checkpointId>` in that partition. It returns
-`identifier` and `populated` and rejects busy buckets without forcing them closed.
+`checkpointId`, `identifier` and `populated` and rejects busy buckets without forcing them closed.
 
 Run `CHROME=/path/to/browser node browser/chromium/tools/e2e-partition-proxies.mjs`
 against a packaged build to check proxy isolation, invalid mappings, and
