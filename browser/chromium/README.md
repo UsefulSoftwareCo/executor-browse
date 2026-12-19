@@ -411,6 +411,24 @@ browser/chromium/tools/apply-and-verify.sh "$SRC" --dry-run
 browser/chromium/tools/apply-and-verify.sh "$SRC"
 ```
 
+### Build a release locally
+
+On Linux x86-64 or Apple silicon, run the following from the Browse checkout
+after syncing Chromium and running its hooks. Install Bun and Rust first.
+On macOS, install the Xcode Metal toolchain as well.
+
+```sh
+browser/chromium/tools/build-release.sh "$SRC"
+```
+
+The helper applies the patch series to a fresh tree, builds into
+`out/BrowseRelease`, runs the native tests and bundles the shell and sidecar.
+Set `JOBS` to change the default of four Ninja jobs. For incremental builds
+it compares patch names against the stamp. Start with a fresh tree when patch
+contents or native sources change. Linux builds also test the portable archive
+in `out/BrowseRelease/bundle`. Follow the [release guide](../../release/browser/README.md)
+for signing and distribution.
+
 ### Linux
 
 For a development build with Chromium's toolchain and sysroot installed, run
