@@ -72,6 +72,7 @@ def check(bundle, expected=None):
 
 info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
 assert info["CFBundleIdentifier"] == "dev.malleable.browser"
+assert info["LSUIElement"] is True
 assert info["CFBundleExecutable"] == info["CFBundleName"] == info["CFBundleDisplayName"] == "Executor Browse"
 assert info["CFBundleVersion"] == info["CFBundleShortVersionString"] == os.environ["SQUISHY_VERSION"]
 assert info["SUFeedURL"] == "https://squishy.software/browser/appcast.xml"
