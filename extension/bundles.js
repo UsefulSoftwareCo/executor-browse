@@ -730,13 +730,17 @@ function matchExpectedCookies(existing, expectedRaw) {
   return byKey.size === 0 ? matched : null;
 }
 
+function requireExpectedCookies(existing, expected) {
+  const matched = matchExpectedCookies(existing, expected);
+  if (!matched) throw new RestoreCookiesChanged("Cookies changed during restore. Local cookies were kept.");
+  return matched;
+}
+
 async function replaceCookies(s, site, cookies, expected) {
   const all = (await readAllCookies(s)).filter((c) => siteKeyForHost(c.domain) === site);
   if (policy.blocksHost(site)) return;
   const existing = all.filter((c) => !policy.blocksSharedData(c));
-  const expectedByKey = matchExpectedCookies(existing, expected);
-  if (!expectedByKey)
-    throw new PublicError("Cookies changed during restore. Sync again before restoring.");
+  const expectedByKey = requireExpectedCookies(existing, expected);
   const nowSec = Date.now() / 1000;
   const old = new Map(existing.map((c) => [cookieKey(c), c]));
   const next = new Map();
@@ -1006,9 +1010,16 @@ async function applyPending(s, origin, auto) {
       for (const otherTab of siteTabs) {
         if (!(await tabIsSafe(s, { tabId: otherTab.id }, originOf(otherTab.url)))) throw new AutoRestoreBusy();
       }
-      if (pending.deferAutoRestore) throw new AutoRestoreBusy();
+    }
+    // Recheck before changing each document. Only the last origin commits
+    // cookies, so relying on that check alone can reload an earlier origin
+    // with signed-out storage after the person has just signed in.
+    if (!pending.recovery) {
+      const existing = await siteCookies(s, pending.siteKey);
+      requireExpectedCookies(existing, pending.expectedCookies);
     }
     guard(s);
+    if (auto && pending.deferAutoRestore) throw new AutoRestoreBusy();
     if (s.pending.get(origin) !== pending) throw new PublicError("Site update changed.");
     const [result] = await chrome.scripting.executeScript({ target, files: ["hydrate.js"] }).catch(() => {
       throw new PublicError("Site restore interrupted. The document closed or its context detached.");
@@ -1026,9 +1037,9 @@ async function applyPending(s, origin, auto) {
     if (!pending.recovery && !restore.started && restore.original)
       await chrome.storage.local.remove(recoveryKey);
     if (restore.cancelled) throw new PublicError("Restore cancelled.");
-    // Nothing changed yet, so an automatic attempt stays quiet. It backs off
-    // unless the user started working in the tab.
-    if (auto && !restore.started) {
+    // A stale snapshot needs the popup's Dismiss action. Other early
+    // automatic failures can back off quietly.
+    if (auto && !restore.started && !(e instanceof RestoreCookiesChanged)) {
       if (!(e instanceof AutoRestoreBusy) && s.pending.get(origin) === pending) noteRestoreFailure(pending);
       throw e;
     }
@@ -1119,7 +1130,11 @@ async function hydrationMessage(s, msg, sender) {
       if (file.origin === origin) file.lastModified = written.get(file.path);
     }
   }
-  if (bundle && ![...s.pending.values()].some((p) => p.msg === bundle && p !== restore.pending)) {
+  if (bundle && [...s.pending.values()].some((p) => p.msg === bundle && p !== restore.pending)) {
+    // A login during hydration must trigger rollback even when another
+    // origin will be responsible for the final cookie commit.
+    requireExpectedCookies(await siteCookies(s, bundle.siteKey), restore.pending.expectedCookies);
+  } else if (bundle) {
     await replaceCookies(s, bundle.siteKey, bundle.cookies, restore.pending.expectedCookies);
     guard(s);
     if (restore.cancelled) throw new PublicError("Restore cancelled.");

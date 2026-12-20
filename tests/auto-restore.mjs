@@ -476,6 +476,31 @@ test("a probe that cannot run or answers unexpectedly counts as busy", async () 
   }
 });
 
+test("a fresh sign-in stops a multi-origin restore before the first inbox mutation", async () => {
+  const { f, socket, b } = await linked();
+  const inbox = "https://mail.google.com";
+  const accounts = "https://accounts.google.com";
+  b.open(8, inbox + "/mail/u/0/", { active: true });
+  b.local(inbox).theme = "local";
+  const update = bundle();
+  update.siteKey = "google.com";
+  update.cookies = [];
+  update.origins[0].origin = inbox;
+  update.origins.push({ origin: accounts, localStorage: {}, indexedDb: [], opfsComplete: true });
+  await socket.receive(update);
+  // Google finishes the login after staging but before the idle inbox is restored.
+  f.cookies.push({ ...remoteCookie, domain: ".google.com", value: "just-signed-in", storeId: "0" });
+  await b.navigate(8);
+  await f.tick();
+  assert.deepEqual(b.log.reloads, []);
+  assert.equal(b.log.hydrations, 0);
+  assert.deepEqual(b.local(inbox), { theme: "local" });
+  assert.equal(f.cookies[0].value, "just-signed-in");
+  assert.deepEqual((await status(f)).pendingReloadOrigins, [inbox, accounts]);
+  assert.match((await status(f)).failedRestores[inbox], /Cookies changed/);
+  assert.equal(f.stored["recovery:personal"], undefined);
+});
+
 test("sliding cookie expiry during navigation allows auto-restore, while a changed cookie value rejects", async () => {
   const future = Math.floor(Date.now() / 1000) + 3600;
   // Benign sliding expiry extension (same value, newer expirationDate) succeeds.
@@ -517,6 +542,7 @@ test("sliding cookie expiry during navigation allows auto-restore, while a chang
     await b.navigate(8);
     await f.tick();
     assert.deepEqual(b.log.reloads, []);
+    assert.equal(b.log.hydrations, 0);
     assert.equal(f.cookies.find((c) => c.name === "sid").value, "v2-local");
   }
 });
