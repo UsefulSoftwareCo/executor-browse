@@ -1474,6 +1474,10 @@ void IndexedDbSync::OnStaged(const OriginKey& key,
               self->FailApply(key, staging, "a staged file is missing");
               return;
             }
+            if (!self->delegate_->CanApplyIndexedDb(key)) {
+              self->FailApply(key, staging, "the local session changed");
+              return;
+            }
             partition->GetIndexedDBControl().ReplaceBucketFiles(
                 blink::StorageKey::CreateFirstParty(
                     *ParseStorageOrigin(key.second)),

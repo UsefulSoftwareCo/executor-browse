@@ -84,6 +84,8 @@ class IndexedDbSync : public storage::mojom::IndexedDBObserver {
     // Returns false offline or while an origin reacquires its write lease.
     // A grant flushes a closed origin or resumes an open one's quiet timer.
     virtual bool PrepareIndexedDbUpload(const OriginKey& key) = 0;
+    // Recheck after asynchronous staging, just before replacing the bucket.
+    virtual bool CanApplyIndexedDb(const OriginKey& key) = 0;
     // Revisions changed: the delegate persists SaveState() soon.
     virtual void OnIndexedDbStateChanged() = 0;
   };

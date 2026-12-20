@@ -1071,6 +1071,63 @@ fn cookie_pairs(listed: &Value) -> Vec<(String, String)> {
 // 1. Full session sync into headless Chromium
 // ---------------------------------------------------------------------------------------------
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn redirect_does_not_restore_over_a_new_local_sign_in() -> Result<()> {
+    check_redirect_restore(true).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn redirect_still_restores_storage_without_a_session_change() -> Result<()> {
+    check_redirect_restore(false).await
+}
+
+async fn check_redirect_restore(sign_in: bool) -> Result<()> {
+    let data = tempfile::tempdir()?;
+    let daemon = Daemon::start(data.path()).await?;
+    let api = &daemon.api;
+    let destination = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let origin = format!("http://{}", destination.local_addr()?);
+    let url = format!("{origin}/inbox");
+    let routes = Router::new().route(
+        "/inbox",
+        get(move || async move {
+            let mut response =
+                Html("<script>localStorage.account ??= 'local'</script>Inbox").into_response();
+            if sign_in {
+                response.headers_mut().insert(
+                    header::SET_COOKIE,
+                    "login=fresh; Path=/; HttpOnly".parse().unwrap(),
+                );
+            }
+            response
+        }),
+    );
+    let inbox = tokio::spawn(async move { axum::serve(destination, routes).await });
+    let source = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let start = format!("http://{}/login", source.local_addr()?);
+    let redirect = axum::response::Redirect::to(&url);
+    let routes = Router::new().route("/login", get(|| async move { redirect }));
+    let login = tokio::spawn(async move { axum::serve(source, routes).await });
+
+    push_site(api, APP_SITE, |b| {
+        b["origins"] =
+            json!([{"origin": origin, "localStorage": {"account":"stale"}, "indexedDb": []}]);
+    })
+    .await?;
+    let opened = api.open(&start, None).await?;
+    assert_eq!(opened["url"], url);
+    assert_eq!(opened.get("hydrated").is_none_or(Value::is_null), sign_in);
+    let tab = opened["tabId"].as_str().context("missing tab")?;
+    let expected = if sign_in { "local" } else { "stale" };
+    assert_eq!(api.eval(tab, "localStorage.account").await?, expected);
+    let origins = api.get("/v1/origins").await?;
+    assert_eq!(origins["origins"][0]["origin"], origin);
+    assert_eq!(origins["origins"][0].get("hydratedAt").is_none(), sign_in);
+    login.abort();
+    inbox.abort();
+    Ok(())
+}
+
 #[tokio::test]
 async fn headless_selector_click_commits_the_focused_edit() -> Result<()> {
     let data = tempfile::tempdir()?;
@@ -2651,7 +2708,7 @@ async fn mcp_http_and_stdio_enforce_vault_scoped_tokens() -> Result<()> {
             names,
             vec!["browser_status", "browser_contexts", "browser_devices", "browser_open_tab", "browser_list_tabs",
                  "browser_close_tab", "browser_snapshot", "browser_screenshot", "browser_eval", "browser_action",
-                 "browser_fetch", "browser_origins", "browser_conflicts"]
+                 "browser_fetch", "browser_request_login", "browser_origins", "browser_conflicts"]
         );
         let call = |id: i64, name: &str, args: Value| json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": name, "arguments": args } });
         let (fstatus, _, forbidden) = mcp_call(&api, &agent, call(3, "browser_origins", json!({ "vault": "personal" }))).await?;
@@ -2732,7 +2789,7 @@ async fn mcp_http_and_stdio_enforce_vault_scoped_tokens() -> Result<()> {
         assert_eq!(replies[0]["result"]["protocolVersion"], "2024-11-05");
         assert_eq!(replies[1]["id"], 2);
         assert_eq!(replies[1]["result"]["isError"], true, "stdio enforces the same vault scope");
-        assert_eq!(replies[2]["result"]["tools"].as_array().unwrap().len(), 13);
+        assert_eq!(replies[2]["result"]["tools"], list["result"]["tools"]);
         drop(stdin);
         let _ = timeout(Duration::from_secs(5), child.wait()).await;
         Ok(())

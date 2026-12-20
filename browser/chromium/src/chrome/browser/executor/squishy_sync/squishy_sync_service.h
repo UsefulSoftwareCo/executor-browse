@@ -154,6 +154,7 @@ class SquishySyncService : public KeyedService,
                             base::DictValue message) override;
   bool IsSyncReady() const override;
   bool PrepareIndexedDbUpload(const IndexedDbSync::OriginKey& key) override;
+  bool CanApplyIndexedDb(const IndexedDbSync::OriginKey& key) override;
   void OnIndexedDbStateChanged() override;
 
   // BrowserTabStripTrackerDelegate:
@@ -214,6 +215,8 @@ class SquishySyncService : public KeyedService,
     // The newest native IndexedDB manifest per origin (persisted).
     std::map<std::string, base::DictValue> native_idb;
 
+    // Local to the storage partition, independent of its current vault.
+    bool device_bound = false;
     bool dirty = false;
     base::OneShotTimer push_timer;
     // A push is on its way: its fingerprint and the IndexedDB origins whose
@@ -221,7 +224,7 @@ class SquishySyncService : public KeyedService,
     std::optional<std::string> pushing;
     std::set<std::string> idb_in_flight;
     // An update is being written to the stores.
-    bool applying = false;
+    std::shared_ptr<ApplyOutcome> applying;
     // A failed apply stays queued. Don't push partial state during backoff
     // or after exhausting retries, until the daemon replays or supersedes it.
     int apply_retries = 0;
@@ -330,6 +333,8 @@ class SquishySyncService : public KeyedService,
 
   // Site bundles.
   SiteState& Site(const SiteId& id);
+  void ProtectSite(const SiteId& id);
+  void SendProtectedSites();
   void WatchContext(const std::string& context_id);
   void MarkDirty(const SiteId& id, base::TimeDelta delay);
   void SchedulePush(const SiteId& id, base::TimeDelta delay);
@@ -347,11 +352,15 @@ class SquishySyncService : public KeyedService,
                   std::optional<v1::SiteBundle> read);
   void AnswerFlushes(SiteState& site, const SiteId& id, bool flushed);
   void ApplyBundle(const SiteId& id, v1::SiteBundle bundle);
+  void ReadApplyCookies(const SiteId& id);
+  void OnApplyCookies(SiteId id, const net::CookieList& jar);
+  void ApplyOrigins(const SiteId& id, std::shared_ptr<ApplyOutcome> outcome);
+  bool YieldToLocalEdit(const SiteId& id);
   void OnBundleApplied(SiteId id, std::shared_ptr<ApplyOutcome> outcome);
   void OnApplyReadBack(SiteId id,
                        std::shared_ptr<ApplyOutcome> outcome,
                        std::optional<v1::SiteBundle> read);
-  void FailApply(const SiteId& id, ApplyOutcome& outcome);
+  void FailApply(const SiteId& id);
   void FinishApply(const SiteId& id);
 
   // Origins of open tabs.

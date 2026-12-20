@@ -14,6 +14,7 @@
 #include "base/strings/strcat.h"
 #include "base/time/time.h"
 #include "net/cookies/canonical_cookie.h"
+#include "net/http/http_response_headers.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "url/gurl.h"
 #include "url/origin.h"
@@ -43,6 +44,27 @@ base::DictValue Json(std::string_view text) {
   return base::JSONReader::ReadDict(text, base::JSON_PARSE_RFC).value();
 }
 
+TEST(SquishySyncProtocol, BoundSessionHeadersBelongToGoogleHttpsResponses) {
+  const GURL accounts("https://accounts.google.com/login");
+  EXPECT_FALSE(IsGoogleBoundSessionResponse(accounts, nullptr));
+  for (const char* name : {"sEc-SeSsIoN-GoOgLe-Registration-List",
+                           "Sec-Session-Google-Challenge"}) {
+    const auto headers = net::HttpResponseHeaders::TryToCreate(
+        base::StrCat({"HTTP/1.1 302 Found\r\n", name, ": fixture\r\n\r\n"}));
+    ASSERT_TRUE(headers);
+    EXPECT_TRUE(IsGoogleBoundSessionResponse(accounts, headers.get()));
+    EXPECT_TRUE(IsGoogleBoundSessionResponse(GURL("https://google.com"),
+                                             headers.get()));
+    for (const char* url : {"http://google.com", "https://notgoogle.com",
+                            "https://google.com.example.org"}) {
+      EXPECT_FALSE(IsGoogleBoundSessionResponse(GURL(url), headers.get()));
+    }
+  }
+  const auto unrelated = net::HttpResponseHeaders::TryToCreate(
+      "HTTP/1.1 200 OK\r\nX-Test: Sec-Session-Google-Challenge\r\n\r\n");
+  EXPECT_FALSE(IsGoogleBoundSessionResponse(accounts, unrelated.get()));
+}
+
 TEST(SquishySyncProtocol, SiteKeysAreRegistrableDomains) {
   EXPECT_EQ("github.com", SiteKeyForHost("github.com"));
   EXPECT_EQ("github.com", SiteKeyForHost("api.GitHub.com"));
@@ -67,6 +89,28 @@ TEST(SquishySyncProtocol, ClientSocketUrl) {
   EXPECT_FALSE(ClientSocketUrl(GURL("ftp://127.0.0.1/"), "").is_valid());
   EXPECT_FALSE(
       ClientSocketUrl(GURL("http://user:pw@127.0.0.1/"), "").is_valid());
+}
+
+TEST(SquishySyncProtocol, LocalSessionChangesInvalidateStagedStorage) {
+  base::ListValue staged;
+  staged.Append(CookieToJson(*Cookie("example.com", "account", "old")));
+  base::ListValue live = staged.Clone();
+  EXPECT_TRUE(ApplyCookiesMatch(staged, live));
+  live[0].GetDict().Set("httpOnly", false);
+  EXPECT_FALSE(ApplyCookiesMatch(staged, live));
+  live = staged.Clone();
+  live.Append(CookieToJson(*Cookie("example.com", "login", "fresh")));
+  EXPECT_FALSE(ApplyCookiesMatch(staged, live));
+  live.clear();
+  EXPECT_FALSE(ApplyCookiesMatch(staged, live));
+  live.Append(CookieToJson(*Cookie("example.com", "account", "fresh")));
+  EXPECT_FALSE(ApplyCookiesMatch(staged, live));
+  live.clear();
+  live.Append(CookieToJson(*Cookie("example.com", "account", "old", true)));
+  EXPECT_FALSE(ApplyCookiesMatch(staged, live));
+  live.clear();
+  staged[0].GetDict().Set("expirationDate", 1.0);
+  EXPECT_TRUE(ApplyCookiesMatch(staged, live));
 }
 
 TEST(SquishySyncProtocol, RestartPreservesOnlyUnobservedSessionScopes) {
