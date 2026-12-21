@@ -1,0 +1,230 @@
+Executor Browser: viewer windows (`Executor.presentTab`, the "viewer" feature).
+
+A viewer process is a browser started with --executor-viewer-windows and
+without --headless. It shows a person one page of one context and nothing
+else of the browser. macOS only.
+
+- Every window of a viewer process starts off screen, as in headless mode but
+  with the real screen (NativeWidgetNSWindowBridge::InitWindow() marks the
+  NSWindow headless), and an off-screen window never activates the app. A
+  window made as the child of an on-screen window is on screen with it.
+- The app stays an accessory: no Dock icon, no menu bar.
+- File panels are cancelled, as in headless mode.
+- Executor.presentTab moves a tab opened with createTab {contextId} into an
+  app-style window of its own and puts that window on screen
+  (src/chrome/browser/ui/views/executor/viewer_window.{h,mm}).
+
+Without the switch nothing changes; --headless launches are unaffected.
+
+diff --git a/chrome/browser/chrome_browser_main_mac.mm b/chrome/browser/chrome_browser_main_mac.mm
+--- a/chrome/browser/chrome_browser_main_mac.mm
++++ b/chrome/browser/chrome_browser_main_mac.mm
+@@ -157,7 +157,11 @@
+ 
+   // LaunchServices reads LSUIElement before Chromium can inspect --headless.
+   // Only desktop launches should join the Dock and build a regular app menu.
++  // A viewer process (--executor-viewer-windows) shows one page in a window
++  // and nothing else: it stays out of the Dock and has no menu bar.
+   if (!headless::IsHeadlessMode() &&
++      !base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "executor-viewer-windows") &&
+       NSApp.activationPolicy == NSApplicationActivationPolicyAccessory) {
+     [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+   }
+diff --git a/chrome/browser/devtools/executor_protocol.pdl b/chrome/browser/devtools/executor_protocol.pdl
+--- a/chrome/browser/devtools/executor_protocol.pdl
++++ b/chrome/browser/devtools/executor_protocol.pdl
+@@ -629,6 +629,33 @@ experimental domain Executor
+       WindowId windowId
+       Browser.BrowserContextID browserContextId
+ 
++  # "viewer". Only in a viewer process: a browser started with
++  # --executor-viewer-windows, without --headless and with its own
++  # --user-data-dir. A viewer process puts no window on screen by itself: its
++  # startup window, new windows and tabs, popups and DevTools stay off screen
++  # as in headless mode, it has no Dock icon and no menu bar, and file panels
++  # are cancelled. presentTab moves a tab this client opened with
++  # createTab {contextId} into a window of its own and shows it: a title bar
++  # and the page, with no tab strip, toolbar or address bar, and no
++  # fullscreen. Dialogs and bubbles of that window show with it. contextId
++  # must be the tab's own context, so a tab of the profile's default
++  # partition is never shown. The window is hidden and closed if any other
++  # tab gets into it. Closing the window closes the tab (tabRemoved). For a
++  # tab that is already presented, its window is activated and returned
++  # again.
++  command presentTab
++    parameters
++      Target.TargetID targetId
++      string contextId
++      # The window's title, which the page cannot change. Default: the
++      # product name.
++      optional string title
++      # The window's size in DIP, limited to the screen's work area.
++      optional integer width
++      optional integer height
++    returns
++      WindowId windowId
++
+   # "contexts". Sets (contextId) or clears (absent) the default context of a
+   # normal window: new web tabs in it without a context of their own (no
+   # opener, no source page, no explicit contextId) are pinned to it.
+diff --git a/chrome/browser/ui/views/executor/BUILD.gn b/chrome/browser/ui/views/executor/BUILD.gn
+--- a/chrome/browser/ui/views/executor/BUILD.gn
++++ b/chrome/browser/ui/views/executor/BUILD.gn
+@@ -112,6 +112,7 @@ if (is_mac) {
+       "executor_handler_contexts.cc",
+       "executor_handler_extensions.cc",
+       "executor_handler_file_dialogs.cc",
++      "executor_handler_viewer.cc",
+       "native_menu_tracker_mac.h",
+       "native_menu_tracker_mac.mm",
+       "native_window_controls_mac.h",
+@@ -122,6 +123,8 @@ if (is_mac) {
+       "ui_input_injector.mm",
+       "view_tree.cc",
+       "view_tree.h",
++      "viewer_window.h",
++      "viewer_window.mm",
+       "widget_capture.cc",
+       "widget_capture.h",
+       "widget_enumerator.h",
+@@ -169,9 +172,11 @@ if (is_mac) {
+       "//chrome/browser/ui/views/extensions:extension_popup",
+       "//chrome/browser/ui/views/frame:browser_view_header",
+       "//components/constrained_window",
++      "//components/headless/select_file_dialog",
+       "//components/input",
+       "//components/permissions",
+       "//components/prefs",
++      "//components/remote_cocoa/app_shim",
+       "//components/remote_cocoa/common:mojo",
+       "//components/sessions:session_id",
+       "//components/split_tabs",
+@@ -197,6 +202,7 @@ if (is_mac) {
+       "//ui/base/metadata",
+       "//ui/base/mojom",
+       "//ui/compositor",
++      "//ui/display",
+       "//ui/events",
+       "//ui/events:dom_keycode_converter",
+       "//ui/events:events_base",
+diff --git a/chrome/browser/ui/views/executor/executor_browser_main_extra_parts.cc b/chrome/browser/ui/views/executor/executor_browser_main_extra_parts.cc
+--- a/chrome/browser/ui/views/executor/executor_browser_main_extra_parts.cc
++++ b/chrome/browser/ui/views/executor/executor_browser_main_extra_parts.cc
+@@ -12,6 +12,8 @@
+ #include "chrome/browser/ui/views/executor/agent_ui_dispatch_mac.h"
+ #include "chrome/browser/ui/views/executor/executor_handler.h"
+ #include "chrome/browser/ui/views/executor/native_menu_tracker_mac.h"
++#include "chrome/browser/ui/views/executor/viewer_window.h"
++#include "components/headless/select_file_dialog/headless_select_file_dialog.h"
+ 
+ ExecutorBrowserMainExtraParts::ExecutorBrowserMainExtraParts() = default;
+ 
+@@ -27,9 +29,15 @@ void ExecutorBrowserMainExtraParts::PreProfileInit() {
+   executor::StartNativeMenuTracking();
+   // File dialogs agent input causes wait for the agent instead of showing
+   // NSOpenPanel/NSSavePanel. Headless mode keeps its own factory (set just
+-  // before this), which cancels every dialog.
++  // before this), which cancels every dialog. A viewer process
++  // (viewer_window.h) takes that factory too: AppKit draws those panels, so
++  // they would be on screen beside the one window it may show.
+   if (!base::CommandLine::ForCurrentProcess()->HasSwitch("headless")) {
+-    executor::AgentFileDialogs::InstallFactory();
++    if (executor::ViewerWindowsRequested()) {
++      headless::HeadlessSelectFileDialogFactory::SetUp();
++    } else {
++      executor::AgentFileDialogs::InstallFactory();
++    }
+   }
+ }
+ 
+diff --git a/chrome/browser/ui/views/executor/executor_handler.cc b/chrome/browser/ui/views/executor/executor_handler.cc
+--- a/chrome/browser/ui/views/executor/executor_handler.cc
++++ b/chrome/browser/ui/views/executor/executor_handler.cc
+@@ -41,6 +41,7 @@
+ #include "chrome/browser/ui/views/executor/tab_model.h"
+ #include "chrome/browser/ui/views/executor/ui_input_injector.h"
+ #include "chrome/browser/ui/views/executor/view_tree.h"
++#include "chrome/browser/ui/views/executor/viewer_window.h"
+ #include "chrome/browser/ui/views/executor/widget_capture.h"
+ #include "chrome/browser/ui/views/executor/widget_enumerator.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+@@ -514,6 +515,10 @@ Response ExecutorHandler::GetInfo(
+   *out_protocol_version = kProtocolVersion;
+   *out_features = std::make_unique<protocol::Array<std::string>>(
+       std::begin(kFeatures), std::end(kFeatures));
++  // Only a viewer process has presentTab (viewer_window.h).
++  if (ViewerWindowsEnabled()) {
++    (*out_features)->push_back("viewer");
++  }
+   return Response::Success();
+ }
+ 
+diff --git a/chrome/browser/ui/views/executor/executor_handler.h b/chrome/browser/ui/views/executor/executor_handler.h
+--- a/chrome/browser/ui/views/executor/executor_handler.h
++++ b/chrome/browser/ui/views/executor/executor_handler.h
+@@ -130,6 +130,13 @@ class ExecutorHandler : public DomainHandler,
+                  std::optional<std::string> context_id,
+                  std::optional<bool> new_window,
+                  std::unique_ptr<CreateTabCallback> callback) override;
++  // Viewer windows ("viewer"), in executor_handler_viewer.cc.
++  protocol::Response PresentTab(const std::string& target_id,
++                                const std::string& context_id,
++                                std::optional<std::string> title,
++                                std::optional<int> width,
++                                std::optional<int> height,
++                                int* out_window_id) override;
+   // Contexts ("contexts"), in executor_handler_contexts.cc.
+   protocol::Response SetWindowContext(
+       int window_id,
+diff --git a/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm b/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm
+--- a/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm
++++ b/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm
+@@ -606,7 +606,17 @@ NSUInteger CountBridgedWindows(NSArray* child_windows) {
+   prevent_stale_content_after_hide_ = params->prevent_stale_content_after_hide;
+   pending_restoration_data_ = params->state_restoration_data.Clone();
+ 
+-  if (display::Screen::Get()->IsHeadless()) {
++  // Executor Browse: a viewer process (--executor-viewer-windows) keeps its
++  // windows off screen as headless mode does, with the real screen. The one
++  // window Executor.presentTab shows is taken out of that state again
++  // (chrome/browser/ui/views/executor/viewer_window.mm), and a window made
++  // as the child of a window that is on screen (its dialogs and bubbles) is
++  // on screen with it. SetParent() ran before this.
++  const bool off_screen_in_viewer_process =
++      base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "executor-viewer-windows") &&
++      (!parent_ || [parent_->ns_window() isHeadless]);
++  if (display::Screen::Get()->IsHeadless() || off_screen_in_viewer_process) {
+     [window_ setIsHeadless:YES];
+   }
+ 
+@@ -1077,7 +1087,14 @@ NSUInteger CountBridgedWindows(NSArray* child_windows) {
+     // reversed while the app is inactive, AppKit will not send
+     // NSWindowDidBecomeKeyNotification, causing Widget::IsActive() to
+     // incorrectly return false.
+-    if (![window_ activationIndependence]) {
++    // Executor Browse: an off-screen window of a viewer process must not
++    // bring the app forward, which would take the keyboard from the person
++    // with nothing to show for it.
++    const bool off_screen_in_viewer_process =
++        [window_ isHeadless] &&
++        base::CommandLine::ForCurrentProcess()->HasSwitch(
++            "executor-viewer-windows");
++    if (![window_ activationIndependence] && !off_screen_in_viewer_process) {
+       [NSApp activateIgnoringOtherApps:YES];
+     }
+     [window_ makeKeyAndOrderFront:nil];
+@@ -2202,6 +2219,12 @@ NSUInteger CountBridgedWindows(NSArray* child_windows) {
+           immersive_mode_controller_->overlay_window() == child_window) {
+         continue;
+       }
++      // Executor Browse: -addChildWindow:ordered: puts the child on screen
++      // with its parent. A window that is kept off screen (a viewer process,
++      // InitWindow()) must not get there as the child of one that is not.
++      if ([child->window_ isHeadless] && ![window_ isHeadless]) {
++        continue;
++      }
+       [window addChildWindow:child_window ordered:NSWindowAbove];
+     }
+   }
