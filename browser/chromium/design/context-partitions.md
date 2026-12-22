@@ -85,10 +85,6 @@ unassigned `SiteInstance` in it reports that partition
 | `deleteContextCookies {contextId, name, domain, path?, profileDir?}`   | Deletes exact (name, domain, path) matches and returns the count.                                                                                                                                                                                                                                     |
 | `contextFetch {contextId, url, method?, headers?, body?, profileDir?}` | Sent with `SimpleURLLoader` on the partition's `GetURLLoaderFactoryForBrowserProcess()`. Uses `credentials_mode=kInclude`, `site_for_cookies` and `request_initiator` set to the URL's own origin (a top-level same-site request), 60 s timeout and a 16 MiB body cap. See the rules below the table. |
 
-A [viewer process](../README.md#viewer-windows-macos) adds
-`presentTab {targetId, contextId, title?, width?, height?}`: it shows a tab
-of `contextId` in a window of its own and refuses any other tab.
-
 `contextFetch` rules:
 
 - Forbidden request headers fail the call: `HttpUtil::IsSafeHeader` plus

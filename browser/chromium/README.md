@@ -76,35 +76,6 @@ Run `CHROME=/path/to/browser node browser/chromium/tools/e2e-partition-proxies.m
 against a packaged build to check proxy isolation, invalid mappings, and
 checkpoint validation in a temporary profile.
 
-## Viewer windows (macOS)
-
-Pass `--executor-viewer-windows`, without `--headless` and with a
-`--user-data-dir` of its own, to start a viewer process: a browser that shows
-a person one page of one [context](design/context-partitions.md) and nothing
-else. The [viewer patch](patches/viewer-windows.patch) and its
-[window code](src/chrome/browser/ui/views/executor/viewer_window.h) hold it.
-
-- No window is on screen until `Executor.presentTab` puts one there. The
-  startup window, new windows and tabs, popups, DevTools and dialogs exist
-  for the browser and for automation, off screen as in headless mode.
-- The app has no Dock icon and no menu bar. File panels are cancelled.
-- `Executor.getInfo` lists the `viewer` feature.
-
-`Executor.presentTab {targetId, contextId, title?, width?, height?}` moves a
-tab the caller opened with `createTab {contextId}` into a window of its own
-and shows it. The window has a title bar and the page: no tab strip, toolbar
-or address bar, and no fullscreen. `title` is fixed, so the page cannot write
-it. The call fails for a tab of another context or of the default partition.
-Dialogs and bubbles that belong to this window show with it. Closing the
-window closes the tab.
-
-With `--headless` or the default user data directory the switch shows no
-window and `presentTab` fails. Launches without the switch do not change.
-
-Run `CHROME=/path/to/browser node browser/chromium/tools/e2e-viewer-windows.mjs`
-against a packaged build on macOS. It counts the windows the window server
-has on screen for the browser, and puts one there for a moment.
-
 ## Source and patch origins
 
 Use a pristine tree at the version pinned in [chromium_version.txt](chromium_version.txt).
