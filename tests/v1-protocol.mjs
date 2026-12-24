@@ -495,7 +495,7 @@ test("store manifest resolves bundled scripts and actual PNG dimensions", () => 
   const manifest = JSON.parse(load("manifest.json"));
   assert.ok(manifest.description.length <= 132);
   assert.doesNotMatch(manifest.description, /everything|lossless/i);
-  assert.equal(manifest.version, "0.10.6");
+  assert.equal(manifest.version, "0.10.7");
   assert.equal(manifest.name, "Executor Browse");
   assert.equal(manifest.action.default_title, manifest.name);
   assert.equal(manifest.homepage_url, "https://executor.sh/browse");
@@ -904,6 +904,31 @@ test("a local cookie set during an incoming update is not silently removed", asy
   const retry = socket.sent.find((m) => m.tag === "SiteBundlePush");
   assert.equal(retry.baseEpoch, 2);
   assert.equal(retry.cookies[0].value, "just-edited");
+});
+
+test("a sign-in during the first origin's restore requests rollback before reload", async () => {
+  const f = await worker(enabled());
+  const socket = await connect(f);
+  f.tabs.push({ id: 8, url, active: true });
+  const sibling = { ...bundle.origins[0], origin: "https://login.example.co.uk" };
+  await socket.receive({ ...bundle, origins: [...bundle.origins, sibling] });
+  const sender = { tab: { id: 8 }, frameId: 0, documentId: "doc", url };
+  let completion;
+  f.chrome.scripting.executeScript = async ({ files }) => {
+    if (!files) return captured(bundle.origins[0]);
+    const { restoreId } = await f.message({ type: "getHydrationData", origin }, sender);
+    f.cookies.push({ domain: ".example.co.uk", name: "sid", value: "local", session: true });
+    const done = { type: "hydrationComplete", origin, restoreId };
+    completion = await f.message({ ...done, ok: true }, sender);
+    if (!completion.ok)
+      await f.message({ ...done, ok: false, error: completion.error, rolledBack: true }, sender);
+    return [{ result: completion }];
+  };
+  await f.message({ type: "applyPendingOrigin", origin });
+  assert.equal(completion.ok, false);
+  assert.match(completion.error, /Cookies changed/);
+  assert.ok(!f.calls.some(([name]) => ["cookies.remove", "cookies.set", "tabs.reload"].includes(name)));
+  assert.equal(f.stored["recovery:personal"], undefined);
 });
 
 test("a restored file timestamp does not echo, but a later offline storage edit is saved", async () => {

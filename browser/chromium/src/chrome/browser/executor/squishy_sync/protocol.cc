@@ -14,10 +14,12 @@
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/time/time.h"
 #include "chrome/browser/executor/squishy_sync/sync_cookies.h"
 #include "crypto/hash.h"
 #include "net/base/registry_controlled_domains/registry_controlled_domain.h"
 #include "net/base/url_util.h"
+#include "net/http/http_response_headers.h"
 #include "url/origin.h"
 #include "url/url_constants.h"
 
@@ -160,6 +162,14 @@ std::string SiteKeyForOrigin(const url::Origin& origin) {
 
 std::string SiteKeyForCookie(const net::CanonicalCookie& cookie) {
   return SiteKeyForHost(cookie.DomainWithoutDot());
+}
+
+bool IsGoogleBoundSessionResponse(const GURL& response_url,
+                                  const net::HttpResponseHeaders* headers) {
+  return headers && response_url.SchemeIs(url::kHttpsScheme) &&
+         response_url.DomainIs("google.com") &&
+         (headers->HasHeader("Sec-Session-Google-Registration-List") ||
+          headers->HasHeader("Sec-Session-Google-Challenge"));
 }
 
 GURL ClientSocketUrl(const GURL& configured, std::string_view token) {
@@ -412,6 +422,36 @@ std::map<std::string, SiteBundle> GroupBySite(
     bundle(SiteKeyForOrigin(*parsed)).origins.push_back(std::move(origin));
   }
   return sites;
+}
+
+bool ApplyCookiesMatch(const base::ListValue& expected,
+                       const base::ListValue& actual) {
+  const double now = base::Time::Now().InSecondsFSinceUnixEpoch();
+  // ParseSiteBundle and the live read both use CookieToJson. Compare the
+  // normalized attributes as well as values, independent of jar ordering.
+  std::map<CookieKey, const base::DictValue*> remaining;
+  for (const auto& entry : expected) {
+    const auto& cookie = entry.GetDict();
+    const auto expiry = cookie.FindDouble("expirationDate");
+    if (!cookie.FindBool("session").value_or(false) && expiry &&
+        *expiry <= now) {
+      continue;
+    }
+    auto key = CookieKeyFromJson(cookie);
+    if (!key || !remaining.emplace(*key, &cookie).second) {
+      return false;
+    }
+  }
+  for (const auto& entry : actual) {
+    const auto& cookie = entry.GetDict();
+    auto key = CookieKeyFromJson(cookie);
+    auto it = key ? remaining.find(*key) : remaining.end();
+    if (it == remaining.end() || cookie != *it->second) {
+      return false;
+    }
+    remaining.erase(it);
+  }
+  return remaining.empty();
 }
 
 std::string BundleFingerprint(const SiteBundle& bundle) {

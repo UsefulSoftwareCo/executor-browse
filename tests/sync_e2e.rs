@@ -248,8 +248,13 @@ struct Daemon {
 
 impl Daemon {
     async fn start(data_dir: &Path) -> Result<Self> {
+        Self::start_with(data_dir, |_| {}).await
+    }
+
+    async fn start_with(data_dir: &Path, configure: impl FnOnce(&mut Command)) -> Result<Self> {
         let port = free_port()?;
-        let mut child = Command::new(env!("CARGO_BIN_EXE_sq"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_sq"));
+        command
             .arg("serve")
             .arg("--port")
             .arg(port.to_string())
@@ -259,9 +264,9 @@ impl Daemon {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
-            .kill_on_drop(true)
-            .spawn()
-            .context("failed to spawn sq serve")?;
+            .kill_on_drop(true);
+        configure(&mut command);
+        let mut child = command.spawn().context("failed to spawn sq serve")?;
         let pid = child.id().context("sq exited immediately")?;
         let stdout = child.stdout.take().context("missing sq stdout")?;
         let mut lines = BufReader::new(stdout).lines();
@@ -1070,6 +1075,63 @@ fn cookie_pairs(listed: &Value) -> Vec<(String, String)> {
 // ---------------------------------------------------------------------------------------------
 // 1. Full session sync into headless Chromium
 // ---------------------------------------------------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn redirect_does_not_restore_over_a_new_local_sign_in() -> Result<()> {
+    check_redirect_restore(true).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn redirect_still_restores_storage_without_a_session_change() -> Result<()> {
+    check_redirect_restore(false).await
+}
+
+async fn check_redirect_restore(sign_in: bool) -> Result<()> {
+    let data = tempfile::tempdir()?;
+    let daemon = Daemon::start(data.path()).await?;
+    let api = &daemon.api;
+    let destination = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let origin = format!("http://{}", destination.local_addr()?);
+    let url = format!("{origin}/inbox");
+    let routes = Router::new().route(
+        "/inbox",
+        get(move || async move {
+            let mut response =
+                Html("<script>localStorage.account ??= 'local'</script>Inbox").into_response();
+            if sign_in {
+                response.headers_mut().insert(
+                    header::SET_COOKIE,
+                    "login=fresh; Path=/; HttpOnly".parse().unwrap(),
+                );
+            }
+            response
+        }),
+    );
+    let inbox = tokio::spawn(async move { axum::serve(destination, routes).await });
+    let source = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let start = format!("http://{}/login", source.local_addr()?);
+    let redirect = axum::response::Redirect::to(&url);
+    let routes = Router::new().route("/login", get(|| async move { redirect }));
+    let login = tokio::spawn(async move { axum::serve(source, routes).await });
+
+    push_site(api, APP_SITE, |b| {
+        b["origins"] =
+            json!([{"origin": origin, "localStorage": {"account":"stale"}, "indexedDb": []}]);
+    })
+    .await?;
+    let opened = api.open(&start, None).await?;
+    assert_eq!(opened["url"], url);
+    assert_eq!(opened.get("hydrated").is_none_or(Value::is_null), sign_in);
+    let tab = opened["tabId"].as_str().context("missing tab")?;
+    let expected = if sign_in { "local" } else { "stale" };
+    assert_eq!(api.eval(tab, "localStorage.account").await?, expected);
+    let origins = api.get("/v1/origins").await?;
+    assert_eq!(origins["origins"][0]["origin"], origin);
+    assert_eq!(origins["origins"][0].get("hydratedAt").is_none(), sign_in);
+    login.abort();
+    inbox.abort();
+    Ok(())
+}
 
 #[tokio::test]
 async fn headless_selector_click_commits_the_focused_edit() -> Result<()> {
@@ -2651,7 +2713,7 @@ async fn mcp_http_and_stdio_enforce_vault_scoped_tokens() -> Result<()> {
             names,
             vec!["browser_status", "browser_contexts", "browser_devices", "browser_open_tab", "browser_list_tabs",
                  "browser_close_tab", "browser_snapshot", "browser_screenshot", "browser_eval", "browser_action",
-                 "browser_fetch", "browser_origins", "browser_conflicts"]
+                 "browser_fetch", "browser_request_login", "browser_origins", "browser_conflicts"]
         );
         let call = |id: i64, name: &str, args: Value| json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": name, "arguments": args } });
         let (fstatus, _, forbidden) = mcp_call(&api, &agent, call(3, "browser_origins", json!({ "vault": "personal" }))).await?;
@@ -2732,7 +2794,7 @@ async fn mcp_http_and_stdio_enforce_vault_scoped_tokens() -> Result<()> {
         assert_eq!(replies[0]["result"]["protocolVersion"], "2024-11-05");
         assert_eq!(replies[1]["id"], 2);
         assert_eq!(replies[1]["result"]["isError"], true, "stdio enforces the same vault scope");
-        assert_eq!(replies[2]["result"]["tools"].as_array().unwrap().len(), 13);
+        assert_eq!(replies[2]["result"]["tools"], list["result"]["tools"]);
         drop(stdin);
         let _ = timeout(Duration::from_secs(5), child.wait()).await;
         Ok(())
@@ -3770,5 +3832,159 @@ async fn headless_snapshot_refs_follow_the_same_control_or_expire() -> Result<()
     );
     api.open(&app.app_url(), Some(tab)).await?;
     stale(api.post(action, &edit).await.unwrap_err());
+    daemon.stop_cleanly().await
+}
+
+#[tokio::test]
+async fn headless_urls_open_in_a_tab_behind_another() -> Result<()> {
+    let data = tempfile::tempdir()?;
+    let app = start_app().await?;
+    let daemon = Daemon::start(data.path()).await?;
+    let api = &daemon.api;
+    let first = api.open(&app.app_url(), None).await?;
+    let first = first["tabId"].as_str().context("first tab")?;
+    let action = "/v1/tools/browser_action";
+    for _ in 0..2 {
+        api.open(&app.app_url(), None).await?;
+        api.open(&app.app_url(), Some(first)).await?;
+        api.open(&app.app_url(), None).await?;
+        api.post(
+            action,
+            &json!({"target":"headless","tabId":first,"action":"navigate","url":app.app_url()}),
+        )
+        .await?;
+    }
+    daemon.stop_cleanly().await
+}
+
+#[tokio::test]
+async fn headless_typing_stays_in_the_checked_field() -> Result<()> {
+    let data = tempfile::tempdir()?;
+    let app = start_app().await?;
+    let daemon = Daemon::start(data.path()).await?;
+    let api = &daemon.api;
+    let url = app.app_url();
+    let mut tabs = Vec::new();
+    for _ in 0..4 {
+        let opened = api.open(&url, None).await?;
+        tabs.push(opened["tabId"].as_str().context("tabId")?.to_string());
+    }
+    // The last tab is in front of the others, which take text from several agents at once.
+    let typed = |tab: String| {
+        let url = &url;
+        async move {
+            let action = "/v1/tools/browser_action";
+            let body =
+                json!({"target":"headless","tabId":tab,"action":"type","selector":"#a","text":tab});
+            let page = "document.body.innerHTML = '<input id=\"a\" value=\"1\"><input id=\"b\" value=\"2\">';";
+            // This page moves the focus on, so nothing may be typed.
+            api.eval(&tab, &format!("{page} a.onfocus = () => b.focus(); true"))
+                .await?;
+            let refused = api.post(action, &body).await;
+            assert_eq!(api.eval(&tab, "a.value + b.value").await?, "12");
+            let refused = refused.unwrap_err().to_string();
+            assert!(refused.contains("did not receive focus"), "{refused}");
+            api.eval(&tab, &format!("{page} a.onfocus = () => a.select(); true"))
+                .await?;
+            api.post(action, &body).await?;
+            assert_eq!(api.eval(&tab, "a.value").await?, tab.as_str());
+            api.open(url, Some(&tab)).await
+        }
+    };
+    for _ in 0..3 {
+        futures_util::future::try_join_all(tabs[..3].iter().cloned().map(&typed)).await?;
+    }
+    daemon.stop_cleanly().await
+}
+
+/// A person keeps their tab while agents work in the others.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn visible_browser_keeps_the_active_tab() -> Result<()> {
+    let mut display = Command::new("Xvfb")
+        .args(["-displayfd", "1", "-screen", "0", "1400x1000x24"])
+        .args(["-nolisten", "tcp"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .context("this test needs Xvfb")?;
+    let stdout = display.stdout.take().context("Xvfb stdout")?;
+    let number = timeout(
+        Duration::from_secs(10),
+        BufReader::new(stdout).lines().next_line(),
+    )
+    .await??
+    .context("Xvfb did not start")?;
+    let data = tempfile::tempdir()?;
+    let app = start_app().await?;
+    let daemon = Daemon::start_with(data.path(), |command| {
+        command
+            .arg("--headed")
+            .env("DISPLAY", format!(":{}", number.trim()))
+            .env_remove("WAYLAND_DISPLAY");
+    })
+    .await?;
+    let api = &daemon.api;
+    let url = app.app_url();
+    let action = "/v1/tools/browser_action";
+    let first = api.open(&url, None).await?;
+    let first = first["tabId"].as_str().context("first tab")?.to_string();
+    let second = api.open(&url, None).await?;
+    let second = second["tabId"].as_str().context("second tab")?.to_string();
+    let list = json!({ "target": "headless" });
+    let tabs = api.post("/v1/tools/browser_list_tabs", &list).await?;
+    let tabs: Vec<String> = tabs["tabs"]
+        .as_array()
+        .context("tabs")?
+        .iter()
+        .filter_map(|tab| tab["tabId"].as_str().map(ToOwned::to_owned))
+        .collect();
+    let active = || async {
+        let mut visible = Vec::new();
+        for tab in &tabs {
+            if api.eval(tab, "document.visibilityState").await? == "visible" {
+                visible.push(tab.clone());
+            }
+        }
+        anyhow::Ok(visible)
+    };
+    let page = "document.body.innerHTML = '<div style=\"height:4000px\"><input id=\"a\"><button id=\"b\">b</button></div>'; window.clicks = 0; b.onclick = () => clicks++; true";
+    for step in [
+        json!({"action":"open"}),
+        json!({"action":"navigate","url":url}),
+        json!({"action":"type","selector":"#a","text":"typed"}),
+        json!({"action":"click","selector":"#b"}),
+        json!({"action":"scroll","x":300,"y":300,"deltaY":200}),
+        json!({"action":"press","key":"a"}),
+    ] {
+        let name = step["action"].as_str().context("action")?;
+        for tab in [&first, &second, &first] {
+            let before = active().await?;
+            if name == "open" {
+                api.open(&url, Some(tab)).await?;
+            } else {
+                let mut body = step.clone();
+                body["target"] = json!("headless");
+                body["tabId"] = json!(tab);
+                api.post(action, &body).await.context(name.to_string())?;
+            }
+            assert_eq!(active().await?, before, "{name} changed the active tab");
+            if name == "navigate" {
+                api.eval(tab, page).await?;
+            }
+        }
+    }
+    for tab in [&first, &second] {
+        assert_eq!(
+            api.eval(tab, "[a.value.slice(0, 5), clicks > 0, scrollY > 0].join()")
+                .await?,
+            "typed,true,true"
+        );
+    }
+    let before = active().await?;
+    api.open(&url, None).await?;
+    assert_eq!(active().await?, before, "a new tab became active");
     daemon.stop_cleanly().await
 }

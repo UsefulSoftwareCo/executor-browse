@@ -20,6 +20,7 @@ const CONTEXT = "chrome-profile";
 // copied text. Browser and transport exceptions may contain private data.
 class PublicError extends Error {}
 class SiteAccessError extends PublicError {}
+class RestoreCookiesChanged extends PublicError {}
 class CompanionUnavailable extends PublicError {}
 
 function publicReason(reason) {
@@ -85,6 +86,8 @@ function allowed(url) {
 }
 
 const SESSION_HEADER = /^(?:secure|sec)-session-(?:registration|challenge)$/i;
+// Chromium also uses a Google-specific protocol for bound Google sign-ins.
+const GOOGLE_SESSION_HEADER = /^sec-session-google-(?:registration-list|challenge)$/i;
 const HEADER_TYPES = [
   "main_frame", "sub_frame", "xmlhttprequest", "other", "script", "image", "stylesheet", "font", "media", "ping",
 ];
@@ -108,7 +111,8 @@ function readPlatform() {
 
 // Only header names are read. Values and URLs never leave this listener.
 function onSessionHeaders(details) {
-  if (!details.responseHeaders?.some(({ name }) => SESSION_HEADER.test(name))) return;
+  const standard = details.responseHeaders?.some(({ name }) => SESSION_HEADER.test(name));
+  if (!standard && !details.responseHeaders?.some(({ name }) => GOOGLE_SESSION_HEADER.test(name))) return;
   let url;
   try {
     url = new URL(details.url);
@@ -117,6 +121,7 @@ function onSessionHeaders(details) {
   }
   if (url.protocol !== "https:") return;
   const siteKey = siteKeyForHost(url.hostname);
+  if (!standard && siteKey !== "google.com") return;
   if (!config) earlySignals.add(siteKey);
   else if (config.consented === true) protectBoundSite(siteKey);
 }

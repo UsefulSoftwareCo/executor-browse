@@ -125,6 +125,38 @@ for (const [header, os, binding] of [
   });
 }
 
+for (const header of ["Sec-Session-Google-Registration-List", "sEc-SeSsIoN-gOoGlE-Challenge"]) {
+  test(header + " protects a fresh Google login from a signed-out snapshot", async () => {
+    const { f } = await fixture();
+    const socket = await connect(f);
+    const google = { ...cookie, domain: ".google.com", secure: true, httpOnly: true };
+    f.cookies.push(google);
+    f.emit("cookies.onChanged", { cookie: google, cause: "explicit", removed: false });
+    await settle();
+    f.headers(header, "https://accounts.google.com/CheckCookie");
+    // The companion's previous signed-out snapshot arrives before the cookie debounce.
+    await socket.receive({ ...update, siteKey: "google.com", cookies: [] });
+    assert.deepEqual(f.calls.filter(([name]) => ["cookies.remove", "cookies.set"].includes(name)), []);
+    assert.deepEqual((await status(f)).boundSites.map((entry) => entry.siteKey), ["google.com"]);
+    assert.ok(socket.sent.some((m) => m.tag === "ProtectedSites" && m.sites.includes("google.com")));
+    f.cookies.push({ ...cookie, domain: "mail.google.com" }, { ...cookie, domain: "notgoogle.com" });
+    await f.tick();
+    await f.message({ type: "sync" });
+    assert.deepEqual(pushes(socket).map((msg) => msg.siteKey), ["notgoogle.com"]);
+  });
+}
+
+test("Google binding detection is restricted to exact response signals on Google HTTPS sites", async () => {
+  const { f } = await fixture();
+  const header = "Sec-Session-Google-Registration-List";
+  f.headers(header, "https://notgoogle.com");
+  f.headers(header, "https://google.com.example.org");
+  f.headers(header, "http://accounts.google.com");
+  f.headers(header + "-other", "https://accounts.google.com");
+  f.headers("Sec-Session-Google-Response", "https://accounts.google.com");
+  assert.deepEqual((await status(f)).boundSites, []);
+});
+
 test("a detection while a cookie-only upload awaits access blocks publication", async () => {
   const { f } = await fixture();
   const socket = await connect(f);

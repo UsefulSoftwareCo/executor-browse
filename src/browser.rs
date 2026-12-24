@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
     process::Stdio,
     sync::{
-        Arc, RwLock,
+        Arc, RwLock, Weak,
         atomic::{AtomicU64, Ordering},
     },
     time::Duration,
@@ -440,6 +440,62 @@ impl CdpClient {
             }
         }
     }
+
+    /// Queues a command without waiting for its answer, ahead of any later [`send`](Self::send).
+    fn post(&self, method: &str, params: Value) {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let _ = self
+            .tx
+            .send(json!({ "id": id, "method": method, "params": params }).to_string());
+    }
+}
+
+/// While this lives, its tab draws, takes input and has focus as if it were in front. The active
+/// tab stays as it is, so a person or another agent can keep using it.
+///
+/// Behind another tab a page otherwise stops drawing, which blocks mouse input and screenshots,
+/// and it holds its focus events back until input arrives.
+struct InFront {
+    cdp: Arc<CdpClient>,
+    sid: String,
+}
+
+impl InFront {
+    async fn new(cdp: Arc<CdpClient>, target_id: &str) -> Result<Self> {
+        // Its own session: detaching undoes both settings, even when a request is cancelled.
+        let res = cdp
+            .send(
+                None,
+                "Target.attachToTarget",
+                json!({ "targetId": target_id, "flatten": true }),
+            )
+            .await?;
+        let sid = res["sessionId"]
+            .as_str()
+            .context("Missing sessionId from Target.attachToTarget")?
+            .to_string();
+        let front = Self { cdp, sid };
+        let sid = Some(front.sid.as_str());
+        let focus = json!({ "enabled": true });
+        front
+            .cdp
+            .send(sid, "Emulation.setFocusEmulationEnabled", focus)
+            .await?;
+        // Chromium draws a background tab only while something records it. The frames are unused.
+        let smallest = json!({ "format": "jpeg", "quality": 1, "maxWidth": 1, "maxHeight": 1 });
+        front
+            .cdp
+            .send(sid, "Page.startScreencast", smallest)
+            .await?;
+        Ok(front)
+    }
+}
+
+impl Drop for InFront {
+    fn drop(&mut self) {
+        self.cdp
+            .post("Target.detachFromTarget", json!({ "sessionId": self.sid }));
+    }
 }
 
 struct RunningBrowser {
@@ -449,6 +505,8 @@ struct RunningBrowser {
     cookies_failed: usize,
     chrome_path: String,
     sessions: HashMap<String, String>, // targetId -> sessionId
+    /// Shared per tab: ending one [`InFront`] would also take the focus from another.
+    in_front: HashMap<String, Arc<Mutex<Weak<InFront>>>>,
     /// Cookies this Chromium and the vault last agreed on (see [`CookieBaseline`]).
     cookie_baseline: CookieBaseline,
 }
@@ -1177,8 +1235,8 @@ const DBSC_HEADERS: [&str; 4] = [
     "sec-session-challenge",
 ];
 
-/// Reads the DBSC sites one CDP event reports. `header_hints` also protects a site as soon as it
-/// offers registration, which only matters where Chromium can bind sessions at all.
+/// Standard registration hints require platform support. Google's own bound-session
+/// signals always keep the local sign-in on this device.
 fn observe_dbsc(
     ev: &CdpEvent,
     requests: &mut RequestUrls,
@@ -1194,13 +1252,29 @@ fn observe_dbsc(
             session_id,
         })
     };
-    let offered = |headers: &Value| {
-        header_hints
-            && headers.as_object().is_some_and(|headers| {
-                headers
-                    .keys()
-                    .any(|name| DBSC_HEADERS.iter().any(|h| name.eq_ignore_ascii_case(h)))
-            })
+    // Google also uses its own bound-session protocol. Its response names
+    // are meaningful only on Google HTTPS origins. Never inspect their values.
+    let offered = |url: Option<&str>, headers: &Value| -> Option<DbscSighting> {
+        let url = url?;
+        let names = headers.as_object()?;
+        let standard = header_hints
+            && names
+                .keys()
+                .any(|name| DBSC_HEADERS.iter().any(|h| name.eq_ignore_ascii_case(h)));
+        let google = names.keys().any(|name| {
+            name.eq_ignore_ascii_case("sec-session-google-registration-list")
+                || name.eq_ignore_ascii_case("sec-session-google-challenge")
+        }) && normalize_origin(url).is_some_and(|origin| {
+            origin.starts_with("https://") && site_key(&origin).as_deref() == Some("google.com")
+        });
+        if !standard && !google {
+            return None;
+        }
+        Some(DbscSighting {
+            site: site_key(url)?,
+            status: "headerObserved",
+            session_id: None,
+        })
     };
     match ev.method.as_str() {
         "Network.deviceBoundSessionsAdded" | "Network.deviceBoundSessionsAddedOrUpdated" => params
@@ -1233,28 +1307,30 @@ fn observe_dbsc(
                 .into_iter()
                 .collect()
         }
-        "Network.responseReceived" if offered(&params["response"]["headers"]) => {
-            sighting(params.pointer("/response/url"), "headerObserved", None)
-                .into_iter()
-                .collect()
-        }
-        "Network.requestWillBeSent" if header_hints => {
-            if let (Some(id), Some(url)) = (
-                text(params.get("requestId")),
-                text(params.pointer("/request/url")),
-            ) {
-                if requests.len() >= 4096 {
-                    requests.clear();
+        "Network.responseReceived" => offered(
+            params["response"]["url"].as_str(),
+            &params["response"]["headers"],
+        )
+        .into_iter()
+        .collect(),
+        "Network.requestWillBeSent" => {
+            if let Some(id) = text(params.get("requestId")) {
+                let key = (ev.session_id.clone(), id);
+                requests.remove(&key);
+                // ExtraInfo has no URL. Keep only the origin for this request.
+                if let Some(origin) = params["request"]["url"].as_str().and_then(normalize_origin)
+                    && (header_hints || site_key(&origin).as_deref() == Some("google.com"))
+                {
+                    if requests.len() >= 4096 {
+                        requests.clear();
+                    }
+                    requests.insert(key, origin);
                 }
-                requests.insert((ev.session_id.clone(), id), url);
             }
             let redirect = &params["redirectResponse"];
-            if offered(&redirect["headers"]) {
-                return sighting(redirect.get("url"), "headerObserved", None)
-                    .into_iter()
-                    .collect();
-            }
-            Vec::new()
+            offered(redirect["url"].as_str(), &redirect["headers"])
+                .into_iter()
+                .collect()
         }
         "Network.loadingFinished" | "Network.loadingFailed" => {
             if let Some(id) = text(params.get("requestId")) {
@@ -1279,15 +1355,12 @@ fn observe_dbsc(
                 _ => Vec::new(),
             }
         }
-        "Network.responseReceivedExtraInfo" if offered(&params["headers"]) => {
-            let url = text(params.get("requestId"))
-                .and_then(|id| requests.get(&(ev.session_id.clone(), id)).cloned());
-            match url {
-                Some(url) => sighting(Some(&json!(url)), "headerObserved", None)
-                    .into_iter()
-                    .collect(),
-                _ => Vec::new(),
-            }
+        "Network.responseReceivedExtraInfo" => {
+            let origin = text(params.get("requestId"))
+                .and_then(|id| requests.get(&(ev.session_id.clone(), id)));
+            offered(origin.map(String::as_str), &params["headers"])
+                .into_iter()
+                .collect()
         }
         _ => Vec::new(),
     }
@@ -1604,6 +1677,7 @@ impl RemoteInput {
 pub struct Screencast {
     cdp: Arc<CdpClient>,
     sid: String,
+    _front: Option<Arc<InFront>>,
 }
 
 fn screencast_params() -> Value {
@@ -1737,6 +1811,41 @@ struct CookieFingerprint([u8; 32]);
 impl CookieFingerprint {
     fn of(c: &SyncedCookie) -> Self {
         Self(*blake3::hash(&serde_json::to_vec(c).expect("serializable cookie")).as_bytes())
+    }
+}
+
+/// Freeze the last reconciled browser state across navigation. Sync-back may
+/// advance the live baseline while a redirect is signing the user in.
+#[derive(Default)]
+struct HydrationGuard(BTreeMap<String, Vec<CookieFingerprint>>);
+
+impl HydrationGuard {
+    fn capture(baseline: &CookieBaseline) -> Self {
+        Self(
+            baseline
+                .iter()
+                .map(|(site, state)| {
+                    (
+                        site.clone(),
+                        state.browser.values().map(CookieFingerprint::of).collect(),
+                    )
+                })
+                .collect(),
+        )
+    }
+
+    fn unchanged(&self, origin: &str, cookies: Vec<SyncedCookie>) -> bool {
+        let Some(site) = site_key(origin) else {
+            return false;
+        };
+        // Both jars are BTreeMaps ordered by the same cookie key.
+        let live = by_site(cookies);
+        let expected = self.0.get(&site).map(Vec::as_slice).unwrap_or_default();
+        live.get(&site)
+            .into_iter()
+            .flat_map(|jar| jar.values())
+            .map(CookieFingerprint::of)
+            .eq(expected.iter().cloned())
     }
 }
 
@@ -2501,6 +2610,7 @@ impl VaultBrowser {
             cookies_failed: report.failed,
             chrome_path: chrome.display().to_string(),
             sessions,
+            in_front: HashMap::new(),
             cookie_baseline,
         });
         Ok(())
@@ -2611,11 +2721,32 @@ impl VaultBrowser {
         Ok((cdp, sid))
     }
 
-    /// Opens a blank tab and returns its id.
+    /// Lets `target_id` work as if it were the active tab until the result is dropped.
+    async fn in_front(&self, target_id: &str) -> Result<Arc<InFront>> {
+        let (cdp, slot) = {
+            let mut guard = self.state.lock().await;
+            let running = guard.as_mut().context("Browser closed")?;
+            let slot = running.in_front.entry(target_id.to_string()).or_default();
+            (running.cdp.clone(), slot.clone())
+        };
+        let mut slot = slot.lock().await;
+        if let Some(front) = slot.upgrade() {
+            return Ok(front);
+        }
+        let front = Arc::new(InFront::new(cdp, target_id).await?);
+        *slot = Arc::downgrade(&front);
+        Ok(front)
+    }
+
+    /// Opens a blank tab and returns its id. In a visible browser the person's tab stays active.
     pub async fn new_tab(&self) -> Result<String> {
         let cdp = self.get_cdp().await?;
         let created = cdp
-            .send(None, "Target.createTarget", json!({ "url": "about:blank" }))
+            .send(
+                None,
+                "Target.createTarget",
+                json!({ "url": "about:blank", "background": self.headed }),
+            )
             .await?;
         Ok(created
             .get("targetId")
@@ -2656,12 +2787,24 @@ impl VaultBrowser {
         Ok(tabs)
     }
 
-    async fn hydrate_origin_on_session(
+    async fn can_hydrate(
         &self,
         cdp: &CdpClient,
-        sid: &str,
+        origin: &str,
+        guard: &HydrationGuard,
+    ) -> Result<bool> {
+        let cookies = read_cdp_cookies(cdp).await?;
+        self.protected.reload()?;
+        Ok(!self.protected.contains(origin) && guard.unchanged(origin, cookies))
+    }
+
+    async fn hydrate_origin(
+        &self,
+        cdp: &CdpClient,
+        sid: Option<&str>,
         origin: &str,
         force: bool,
+        guard: &HydrationGuard,
     ) -> Result<Option<HydrationInfo>> {
         // A device-bound site keeps its own storage, like its cookies.
         self.protected.reload()?;
@@ -2682,6 +2825,48 @@ impl VaultBrowser {
             return Ok(None);
         }
 
+        if !self.can_hydrate(cdp, origin, guard).await? {
+            return Ok(None);
+        }
+
+        // A redirected tab already has a live page. Never replace it with the
+        // synthetic document if the second check fails or hydration errors.
+        if let Some(sid) = sid {
+            return self
+                .hydrate_origin_on_session(cdp, sid, origin, guard, stored_opt, disk_opfs)
+                .await;
+        }
+        let created = cdp
+            .send(
+                None,
+                "Target.createTarget",
+                json!({ "url": "about:blank", "hidden": true }),
+            )
+            .await?;
+        let target = created["targetId"]
+            .as_str()
+            .context("Missing hydration target")?;
+        let result = async {
+            let sid = attach_page(cdp, target).await?;
+            self.hydrate_origin_on_session(cdp, &sid, origin, guard, stored_opt, disk_opfs)
+                .await
+        }
+        .await;
+        let _ = cdp
+            .send(None, "Target.closeTarget", json!({ "targetId": target }))
+            .await;
+        result
+    }
+
+    async fn hydrate_origin_on_session(
+        &self,
+        cdp: &CdpClient,
+        sid: &str,
+        origin: &str,
+        guard: &HydrationGuard,
+        stored_opt: Option<crate::bundles::StoredOrigin>,
+        disk_opfs: Vec<crate::bundles::OpfsFileInfo>,
+    ) -> Result<Option<HydrationInfo>> {
         let (ls_json, idb_json, inline_opfs_json, ls_cnt, idb_cnt) = match stored_opt.as_ref() {
             Some(s) => (
                 serde_json::to_string(&s.local_storage)?,
@@ -2769,7 +2954,16 @@ impl VaultBrowser {
         let (nav_res, fulfill_res) = tokio::join!(nav_fut, fulfill_fut);
         let fulfill_result = nav_res.is_ok() && matches!(fulfill_res, Ok(true));
 
-        if !fulfill_result {
+        let ready = if fulfill_result {
+            self.can_hydrate(cdp, origin, guard).await
+        } else {
+            Err(anyhow!(
+                "Could not establish synthetic origin context for {origin} (nav_ok={}, fulfilled={:?})",
+                nav_res.is_ok(),
+                fulfill_res
+            ))
+        };
+        if !matches!(ready, Ok(true)) {
             let _ = cdp.send(Some(sid), "Fetch.disable", json!({})).await;
             let _ = cdp
                 .send(
@@ -2778,11 +2972,7 @@ impl VaultBrowser {
                     json!({ "bypass": false }),
                 )
                 .await;
-            bail!(
-                "Could not establish synthetic origin context for {origin} (nav_ok={}, fulfilled={:?})",
-                nav_res.is_ok(),
-                fulfill_res
-            );
+            return ready.map(|_| None);
         }
 
         // Build combined OPFS manifest: disk-backed binary files are streamed via local Fetch interception.
@@ -2797,8 +2987,10 @@ impl VaultBrowser {
         let opfs_manifest_json =
             serde_json::to_string(&opfs_entries).unwrap_or_else(|_| "[]".into());
 
-        let expr =
-            format!("({HYDRATE_SCRIPT_TEMPLATE})({ls_json}, {idb_json}, {opfs_manifest_json})");
+        let expr = format!(
+            "location.href === {} && ({HYDRATE_SCRIPT_TEMPLATE})({ls_json}, {idb_json}, {opfs_manifest_json})",
+            serde_json::to_string(&synthetic_url)?
+        );
 
         // Keep serving /__squishy_hydrate__/opfs/<idx> requests while Runtime.evaluate runs.
         let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
@@ -2888,6 +3080,9 @@ impl VaultBrowser {
             .pointer("/result/value")
             .cloned()
             .unwrap_or(Value::Null);
+        if !value.is_object() {
+            return Ok(None);
+        }
         let info = HydrationInfo {
             origin: origin.to_string(),
             local_storage_keys: value
@@ -2954,11 +3149,23 @@ impl VaultBrowser {
         };
 
         let (cdp, sid) = self.session_for_target(&target_id).await?;
+        let guard = if hydration == Hydration::Skip {
+            HydrationGuard::default()
+        } else {
+            let state = self.state.lock().await;
+            HydrationGuard::capture(&state.as_ref().context("Browser closed")?.cookie_baseline)
+        };
         let mut hydrated = if hydration == Hydration::Skip {
             None
         } else {
             match self
-                .hydrate_origin_on_session(&cdp, &sid, &origin, hydration == Hydration::Force)
+                .hydrate_origin(
+                    &cdp,
+                    Some(&sid),
+                    &origin,
+                    hydration == Hydration::Force,
+                    &guard,
+                )
                 .await
             {
                 Ok(info) => info,
@@ -2969,6 +3176,7 @@ impl VaultBrowser {
             }
         };
 
+        let _front = self.in_front(&target_id).await?;
         let mut events = cdp.subscribe();
         cdp.send(Some(&sid), "Page.navigate", json!({ "url": url }))
             .await?;
@@ -2998,14 +3206,20 @@ impl VaultBrowser {
             && let Some(final_origin) = normalize_origin(&meta.0)
             && final_origin != origin
             && let Ok(Some(extra)) = self
-                .hydrate_origin_on_session(&cdp, &sid, &final_origin, false)
+                .hydrate_origin(&cdp, None, &final_origin, false, &guard)
                 .await
+            && self
+                .can_hydrate(&cdp, &final_origin, &guard)
+                .await
+                .unwrap_or(false)
+            && self
+                .read_meta(&cdp, &sid)
+                .await
+                .is_ok_and(|now| now.0 == meta.0)
         {
             hydrated = Some(extra);
             let mut events2 = cdp.subscribe();
-            let _ = cdp
-                .send(Some(&sid), "Page.navigate", json!({ "url": meta.0 }))
-                .await;
+            let _ = cdp.send(Some(&sid), "Page.reload", json!({})).await;
             wait_for_event(
                 &mut events2,
                 &sid,
@@ -3251,8 +3465,13 @@ impl VaultBrowser {
     /// frame is never missed.
     pub async fn start_screencast(&self, tab_id: &str) -> Result<(Screencast, ScreencastFrames)> {
         let (cdp, sid) = self.session_for_target(tab_id).await?;
+        let front = self.in_front(tab_id).await?;
         let events = cdp.subscribe();
-        let cast = Screencast { cdp, sid };
+        let cast = Screencast {
+            cdp,
+            sid,
+            _front: Some(front),
+        };
         cast.restart().await?;
         Ok((cast.clone(), ScreencastFrames { cast, events }))
     }
@@ -3265,6 +3484,7 @@ impl VaultBrowser {
                 running.sessions.get(tab_id).map(|sid| Screencast {
                     cdp: running.cdp.clone(),
                     sid: sid.clone(),
+                    _front: None,
                 })
             })
         };
@@ -3330,6 +3550,7 @@ impl VaultBrowser {
 
     pub async fn screenshot(&self, tab_id: &str) -> Result<TabScreenshot> {
         let (cdp, sid) = self.session_for_target(tab_id).await?;
+        let _front = self.in_front(tab_id).await?;
         self.capture_shot(&cdp, &sid, tab_id).await
     }
 
@@ -3412,6 +3633,7 @@ impl VaultBrowser {
 
     pub async fn click(&self, tab_id: &str, req: ClickRequest) -> Result<TabScreenshot> {
         let (cdp, sid) = self.session_for_target(tab_id).await?;
+        let _front = self.in_front(tab_id).await?;
         let selector = req.selector.as_deref().filter(|s| !s.trim().is_empty());
         let (x, y) = if let Some(selector) = selector {
             let point = self
@@ -3463,6 +3685,7 @@ impl VaultBrowser {
 
     pub async fn type_text(&self, tab_id: &str, req: TypeRequest) -> Result<TabScreenshot> {
         let (cdp, sid) = self.session_for_target(tab_id).await?;
+        let _front = self.in_front(tab_id).await?;
         if let Some(selector) = req.selector.as_deref().filter(|s| !s.trim().is_empty()) {
             let focused = self
                 .with_control(
@@ -3505,6 +3728,7 @@ impl VaultBrowser {
         let mut guard = self.state.lock().await;
         if let Some(running) = guard.as_mut() {
             running.sessions.remove(tab_id);
+            running.in_front.remove(tab_id);
             let _ = running
                 .cdp
                 .send(None, "Target.closeTarget", json!({ "targetId": tab_id }))
@@ -3515,6 +3739,7 @@ impl VaultBrowser {
 
     pub async fn press(&self, tab_id: &str, key: &str) -> Result<TabScreenshot> {
         let (cdp, sid) = self.session_for_target(tab_id).await?;
+        let _front = self.in_front(tab_id).await?;
         let (key_name, code, vk, text) = key_info(key)?;
         let mut down = json!({
             "type": if text.is_some() { "keyDown" } else { "rawKeyDown" },
@@ -3549,6 +3774,7 @@ impl VaultBrowser {
             bail!("Expected a valid http:// or https:// URL");
         }
         let (cdp, sid) = self.session_for_target(tab_id).await?;
+        let _front = self.in_front(tab_id).await?;
         let mut events = cdp.subscribe();
         cdp.send(Some(&sid), "Page.navigate", json!({ "url": url }))
             .await?;
@@ -3572,6 +3798,7 @@ impl VaultBrowser {
         delta_y: f64,
     ) -> Result<TabScreenshot> {
         let (cdp, sid) = self.session_for_target(tab_id).await?;
+        let _front = self.in_front(tab_id).await?;
         cdp.send(
             Some(&sid),
             "Input.dispatchMouseEvent",
@@ -4044,7 +4271,10 @@ mod linux_launch_tests {
             package
         );
         std::fs::remove_file(&package)?;
-        assert_eq!(find_chromium(None, installed, Some(cache.clone()))?, browser);
+        assert_eq!(
+            find_chromium(None, installed, Some(cache.clone()))?,
+            browser
+        );
         std::fs::remove_file(&browser)?;
         let arm64 = cache.join("chromium-1259/chrome-linux-arm64/chrome");
         std::fs::create_dir_all(arm64.parent().unwrap())?;
@@ -4227,6 +4457,22 @@ mod sync_back_tests {
                 (site.clone(), entry)
             })
             .collect()
+    }
+
+    #[test]
+    fn hydration_checks_the_original_site_baseline_across_redirects() {
+        let origin = "https://mail.example.com";
+        let old = cookie(".example.com", "account", "before");
+        let fresh = cookie(".example.com", "account", "after");
+        let other = cookie("other.test", "account", "after");
+        let mut baseline = agreed(std::slice::from_ref(&old));
+        let guard = HydrationGuard::capture(&baseline);
+        assert!(guard.unchanged(origin, vec![old.clone(), other]));
+        assert!(!guard.unchanged(origin, vec![]));
+        baseline = agreed(std::slice::from_ref(&fresh));
+        assert!(!guard.unchanged(origin, vec![fresh.clone()]));
+        assert!(HydrationGuard::capture(&baseline).unchanged(origin, vec![fresh]));
+        assert!(!HydrationGuard::default().unchanged(origin, vec![old]));
     }
 
     fn deleted(plan: &SyncBackPlan) -> Vec<(String, String)> {
@@ -5051,6 +5297,58 @@ mod dbsc_tests {
         let done = event("Network.loadingFinished", json!({ "requestId": "r1" }));
         observe_dbsc(&done, &mut requests, true);
         assert!(requests.is_empty());
+    }
+
+    #[test]
+    fn google_bound_session_signals_are_scoped_to_the_response_origin() {
+        let mut requests = RequestUrls::new();
+        let expected = vec![seen("google.com", "headerObserved", None)];
+        let headers = json!({"sEc-SeSsIoN-gOoGlE-Registration-List": "fixture"});
+        let accounts = "https://accounts.google.com/login";
+        for hints in [false, true] {
+            let response = |url: &str| {
+                event(
+                    "Network.responseReceived",
+                    json!({
+                        "response": {"url": url, "headers": headers}
+                    }),
+                )
+            };
+            assert_eq!(
+                observe_dbsc(&response(accounts), &mut requests, hints),
+                expected
+            );
+            for url in [
+                "https://notgoogle.com/",
+                "https://google.com.example.org/",
+                "http://google.com/",
+            ] {
+                assert!(observe_dbsc(&response(url), &mut requests, hints).is_empty());
+            }
+            let redirected = event(
+                "Network.requestWillBeSent",
+                json!({
+                    "requestId": "request", "request": {"url": "https://mail.google.com/mail/"},
+                    "redirectResponse": {"url": accounts, "headers": headers}
+                }),
+            );
+            assert_eq!(observe_dbsc(&redirected, &mut requests, hints), expected);
+            let extra = event(
+                "Network.responseReceivedExtraInfo",
+                json!({
+                    "requestId": "request", "headers": {"Sec-Session-Google-Challenge": "fixture"}
+                }),
+            );
+            assert_eq!(observe_dbsc(&extra, &mut requests, hints), expected);
+            let next = event(
+                "Network.requestWillBeSent",
+                json!({
+                    "requestId": "request", "request": {"url": "https://example.org/"}
+                }),
+            );
+            observe_dbsc(&next, &mut requests, hints);
+            assert!(observe_dbsc(&extra, &mut requests, hints).is_empty());
+        }
     }
 
     #[test]

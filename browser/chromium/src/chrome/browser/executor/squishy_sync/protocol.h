@@ -20,6 +20,10 @@
 #include "net/cookies/canonical_cookie.h"
 #include "url/gurl.h"
 
+namespace net {
+class HttpResponseHeaders;
+}
+
 // The Squishy unified local protocol, version 1 (docs/unification-contract.md
 // in squishy): what the native client says to the local `sq` daemon over
 // GET /v1/client/ws. Tagged JSON envelopes ("tag"), additive capabilities.
@@ -70,6 +74,10 @@ bool IsValidVaultId(std::string_view id);
 std::string SiteKeyForHost(std::string_view host);
 std::string SiteKeyForOrigin(const url::Origin& origin);
 std::string SiteKeyForCookie(const net::CanonicalCookie& cookie);
+
+// Google uses these response headers alongside Chromium's standard DBSC events.
+bool IsGoogleBoundSessionResponse(const GURL& response_url,
+                                  const net::HttpResponseHeaders* headers);
 
 // The client socket of a configured daemon URL: http(s) maps to ws(s) and an
 // empty or "/" path becomes /v1/client/ws. When `token` is non-empty it is
@@ -143,6 +151,11 @@ struct SiteBundle {
   std::vector<OriginEntry> origins;
   base::ListValue opfs_manifests;
 };
+
+// A restore may replace origin storage only while the site still has exactly
+// the staged cookies. Expired entries need not be present.
+bool ApplyCookiesMatch(const base::ListValue& expected,
+                       const base::ListValue& actual);
 
 // Only scope hashes survive shutdown. On startup every saved session is
 // potentially missing until seen in a snapshot or a cookie change event.
