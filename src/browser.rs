@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
     process::Stdio,
     sync::{
-        Arc, RwLock,
+        Arc, RwLock, Weak,
         atomic::{AtomicU64, Ordering},
     },
     time::Duration,
@@ -440,6 +440,62 @@ impl CdpClient {
             }
         }
     }
+
+    /// Queues a command without waiting for its answer, ahead of any later [`send`](Self::send).
+    fn post(&self, method: &str, params: Value) {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let _ = self
+            .tx
+            .send(json!({ "id": id, "method": method, "params": params }).to_string());
+    }
+}
+
+/// While this lives, its tab draws, takes input and has focus as if it were in front. The active
+/// tab stays as it is, so a person or another agent can keep using it.
+///
+/// Behind another tab a page otherwise stops drawing, which blocks mouse input and screenshots,
+/// and it holds its focus events back until input arrives.
+struct InFront {
+    cdp: Arc<CdpClient>,
+    sid: String,
+}
+
+impl InFront {
+    async fn new(cdp: Arc<CdpClient>, target_id: &str) -> Result<Self> {
+        // Its own session: detaching undoes both settings, even when a request is cancelled.
+        let res = cdp
+            .send(
+                None,
+                "Target.attachToTarget",
+                json!({ "targetId": target_id, "flatten": true }),
+            )
+            .await?;
+        let sid = res["sessionId"]
+            .as_str()
+            .context("Missing sessionId from Target.attachToTarget")?
+            .to_string();
+        let front = Self { cdp, sid };
+        let sid = Some(front.sid.as_str());
+        let focus = json!({ "enabled": true });
+        front
+            .cdp
+            .send(sid, "Emulation.setFocusEmulationEnabled", focus)
+            .await?;
+        // Chromium draws a background tab only while something records it. The frames are unused.
+        let smallest = json!({ "format": "jpeg", "quality": 1, "maxWidth": 1, "maxHeight": 1 });
+        front
+            .cdp
+            .send(sid, "Page.startScreencast", smallest)
+            .await?;
+        Ok(front)
+    }
+}
+
+impl Drop for InFront {
+    fn drop(&mut self) {
+        self.cdp
+            .post("Target.detachFromTarget", json!({ "sessionId": self.sid }));
+    }
 }
 
 struct RunningBrowser {
@@ -449,6 +505,8 @@ struct RunningBrowser {
     cookies_failed: usize,
     chrome_path: String,
     sessions: HashMap<String, String>, // targetId -> sessionId
+    /// Shared per tab: ending one [`InFront`] would also take the focus from another.
+    in_front: HashMap<String, Arc<Mutex<Weak<InFront>>>>,
     /// Cookies this Chromium and the vault last agreed on (see [`CookieBaseline`]).
     cookie_baseline: CookieBaseline,
 }
@@ -1619,6 +1677,7 @@ impl RemoteInput {
 pub struct Screencast {
     cdp: Arc<CdpClient>,
     sid: String,
+    _front: Option<Arc<InFront>>,
 }
 
 fn screencast_params() -> Value {
@@ -2551,6 +2610,7 @@ impl VaultBrowser {
             cookies_failed: report.failed,
             chrome_path: chrome.display().to_string(),
             sessions,
+            in_front: HashMap::new(),
             cookie_baseline,
         });
         Ok(())
@@ -2661,11 +2721,32 @@ impl VaultBrowser {
         Ok((cdp, sid))
     }
 
-    /// Opens a blank tab and returns its id.
+    /// Lets `target_id` work as if it were the active tab until the result is dropped.
+    async fn in_front(&self, target_id: &str) -> Result<Arc<InFront>> {
+        let (cdp, slot) = {
+            let mut guard = self.state.lock().await;
+            let running = guard.as_mut().context("Browser closed")?;
+            let slot = running.in_front.entry(target_id.to_string()).or_default();
+            (running.cdp.clone(), slot.clone())
+        };
+        let mut slot = slot.lock().await;
+        if let Some(front) = slot.upgrade() {
+            return Ok(front);
+        }
+        let front = Arc::new(InFront::new(cdp, target_id).await?);
+        *slot = Arc::downgrade(&front);
+        Ok(front)
+    }
+
+    /// Opens a blank tab and returns its id. In a visible browser the person's tab stays active.
     pub async fn new_tab(&self) -> Result<String> {
         let cdp = self.get_cdp().await?;
         let created = cdp
-            .send(None, "Target.createTarget", json!({ "url": "about:blank" }))
+            .send(
+                None,
+                "Target.createTarget",
+                json!({ "url": "about:blank", "background": self.headed }),
+            )
             .await?;
         Ok(created
             .get("targetId")
@@ -3095,9 +3176,7 @@ impl VaultBrowser {
             }
         };
 
-        // A page that loads in a background tab may never draw, and the screenshot waits
-        // for it.
-        cdp.send(Some(&sid), "Page.bringToFront", json!({})).await?;
+        let _front = self.in_front(&target_id).await?;
         let mut events = cdp.subscribe();
         cdp.send(Some(&sid), "Page.navigate", json!({ "url": url }))
             .await?;
@@ -3386,8 +3465,13 @@ impl VaultBrowser {
     /// frame is never missed.
     pub async fn start_screencast(&self, tab_id: &str) -> Result<(Screencast, ScreencastFrames)> {
         let (cdp, sid) = self.session_for_target(tab_id).await?;
+        let front = self.in_front(tab_id).await?;
         let events = cdp.subscribe();
-        let cast = Screencast { cdp, sid };
+        let cast = Screencast {
+            cdp,
+            sid,
+            _front: Some(front),
+        };
         cast.restart().await?;
         Ok((cast.clone(), ScreencastFrames { cast, events }))
     }
@@ -3400,6 +3484,7 @@ impl VaultBrowser {
                 running.sessions.get(tab_id).map(|sid| Screencast {
                     cdp: running.cdp.clone(),
                     sid: sid.clone(),
+                    _front: None,
                 })
             })
         };
@@ -3465,6 +3550,7 @@ impl VaultBrowser {
 
     pub async fn screenshot(&self, tab_id: &str) -> Result<TabScreenshot> {
         let (cdp, sid) = self.session_for_target(tab_id).await?;
+        let _front = self.in_front(tab_id).await?;
         self.capture_shot(&cdp, &sid, tab_id).await
     }
 
@@ -3547,6 +3633,7 @@ impl VaultBrowser {
 
     pub async fn click(&self, tab_id: &str, req: ClickRequest) -> Result<TabScreenshot> {
         let (cdp, sid) = self.session_for_target(tab_id).await?;
+        let _front = self.in_front(tab_id).await?;
         let selector = req.selector.as_deref().filter(|s| !s.trim().is_empty());
         let (x, y) = if let Some(selector) = selector {
             let point = self
@@ -3598,10 +3685,8 @@ impl VaultBrowser {
 
     pub async fn type_text(&self, tab_id: &str, req: TypeRequest) -> Result<TabScreenshot> {
         let (cdp, sid) = self.session_for_target(tab_id).await?;
+        let _front = self.in_front(tab_id).await?;
         if let Some(selector) = req.selector.as_deref().filter(|s| !s.trim().is_empty()) {
-            // Behind another tab, a page holds its focus events back until input arrives, and
-            // one that moves the focus on would then take the text into another field.
-            cdp.send(Some(&sid), "Page.bringToFront", json!({})).await?;
             let focused = self
                 .with_control(
                     tab_id,
@@ -3643,6 +3728,7 @@ impl VaultBrowser {
         let mut guard = self.state.lock().await;
         if let Some(running) = guard.as_mut() {
             running.sessions.remove(tab_id);
+            running.in_front.remove(tab_id);
             let _ = running
                 .cdp
                 .send(None, "Target.closeTarget", json!({ "targetId": tab_id }))
@@ -3653,6 +3739,7 @@ impl VaultBrowser {
 
     pub async fn press(&self, tab_id: &str, key: &str) -> Result<TabScreenshot> {
         let (cdp, sid) = self.session_for_target(tab_id).await?;
+        let _front = self.in_front(tab_id).await?;
         let (key_name, code, vk, text) = key_info(key)?;
         let mut down = json!({
             "type": if text.is_some() { "keyDown" } else { "rawKeyDown" },
@@ -3687,9 +3774,7 @@ impl VaultBrowser {
             bail!("Expected a valid http:// or https:// URL");
         }
         let (cdp, sid) = self.session_for_target(tab_id).await?;
-        // A page that loads in a background tab may never draw, and the screenshot waits
-        // for it.
-        cdp.send(Some(&sid), "Page.bringToFront", json!({})).await?;
+        let _front = self.in_front(tab_id).await?;
         let mut events = cdp.subscribe();
         cdp.send(Some(&sid), "Page.navigate", json!({ "url": url }))
             .await?;
@@ -3713,6 +3798,7 @@ impl VaultBrowser {
         delta_y: f64,
     ) -> Result<TabScreenshot> {
         let (cdp, sid) = self.session_for_target(tab_id).await?;
+        let _front = self.in_front(tab_id).await?;
         cdp.send(
             Some(&sid),
             "Input.dispatchMouseEvent",
