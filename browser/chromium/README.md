@@ -111,6 +111,21 @@ Run `CHROME=/path/to/browser node browser/chromium/tools/e2e-layer-pictures.mjs`
 to check that rebuilt layers draw the same picture as the browser's own, and
 that unchanged layers and known fonts are not sent again.
 
+## Headless with the computer's own screen
+
+Add `--executor-headless-desktop` to `--headless` to run in the background
+as the same browser a person would open. The browser keeps its normal user agent
+and client hints. On macOS pages also see the computer's real displays, as they
+were when the browser started, instead of an 800×600 one.
+
+The rest of headless mode stays: windows, menus and file pickers never appear on
+screen, permission requests are denied, and the browser stays out of the Dock.
+Pages render at 60 frames per second.
+
+Run `CHROME=/path/to/browser node browser/chromium/tools/e2e-headless-desktop.mjs`
+on macOS to check the browser's identity, the displays it reports, and that no
+window reaches the screen.
+
 ## Source and patch origins
 
 Use a pristine tree at the version pinned in [chromium_version.txt](chromium_version.txt).

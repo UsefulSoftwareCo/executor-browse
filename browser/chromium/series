@@ -90,3 +90,4 @@ squishy-dbsc-linux.patch
 partition-proxies.patch
 squishy-mac-dock.patch
 layer-pictures.patch
+headless-desktop.patch

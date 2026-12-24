@@ -1,0 +1,71 @@
+diff --git a/components/embedder_support/user_agent_utils.cc b/components/embedder_support/user_agent_utils.cc
+--- a/components/embedder_support/user_agent_utils.cc
++++ b/components/embedder_support/user_agent_utils.cc
+@@ -215,7 +215,9 @@ const blink::UserAgentBrandList GetUserAgentBrandFullVersionListInternal(
+ // depending on the Reduce User-Agent reduction phase features.
+ std::string GetUserAgentInternal() {
+   std::string product = GetProductAndVersion();
+-  if (base::CommandLine::ForCurrentProcess()->HasSwitch(kHeadless)) {
++  const auto* command_line = base::CommandLine::ForCurrentProcess();
++  if (command_line->HasSwitch(kHeadless) &&
++      !command_line->HasSwitch("executor-headless-desktop")) {
+     product.insert(0, "Headless");
+   }
+ 
+diff --git a/ui/display/mac/screen_mac.mm b/ui/display/mac/screen_mac.mm
+--- a/ui/display/mac/screen_mac.mm
++++ b/ui/display/mac/screen_mac.mm
+@@ -610,6 +610,10 @@ void OnNSScreensMayHaveChanged() {
+       CHECK_DEREF(base::CommandLine::ForCurrentProcess());
+ 
+   if (command_line.HasSwitch(switches::kHeadless)) {
++    if (command_line.HasSwitch("executor-headless-desktop")) {
++      return new ScreenMacHeadless(
++          DisplaysFromDisplaysMac(BuildDisplaysFromQuartz()));
++    }
+     return new ScreenMacHeadless;
+   }
+ 
+diff --git a/ui/display/mac/screen_mac_headless.h b/ui/display/mac/screen_mac_headless.h
+--- a/ui/display/mac/screen_mac_headless.h
++++ b/ui/display/mac/screen_mac_headless.h
+@@ -5,6 +5,8 @@
+ #ifndef UI_DISPLAY_MAC_SCREEN_MAC_HEADLESS_H_
+ #define UI_DISPLAY_MAC_SCREEN_MAC_HEADLESS_H_
+ 
++#include <vector>
++
+ #include "ui/display/display.h"
+ #include "ui/display/headless/headless_screen_manager.h"
+ #include "ui/display/screen_base.h"
+@@ -16,7 +18,9 @@ namespace display {
+ class ScreenMacHeadless : public ScreenBase,
+                           public HeadlessScreenManager::Delegate {
+  public:
+-  ScreenMacHeadless();
++  // Executor: takes the computer's own displays, or creates virtual ones from
++  // --screen-info when there are none.
++  explicit ScreenMacHeadless(std::vector<Display> displays = {});
+ 
+   ScreenMacHeadless(const ScreenMacHeadless&) = delete;
+   ScreenMacHeadless& operator=(const ScreenMacHeadless&) = delete;
+diff --git a/ui/display/mac/screen_mac_headless.mm b/ui/display/mac/screen_mac_headless.mm
+--- a/ui/display/mac/screen_mac_headless.mm
++++ b/ui/display/mac/screen_mac_headless.mm
+@@ -46,8 +46,14 @@
+ 
+ }  // namespace
+ 
+-ScreenMacHeadless::ScreenMacHeadless() {
+-  CreateDisplayList();
++ScreenMacHeadless::ScreenMacHeadless(std::vector<Display> displays) {
++  if (displays.empty()) {
++    CreateDisplayList();
++  }
++  // The primary display is the one at the origin.
++  for (const Display& display : displays) {
++    ProcessDisplayChanged(display, display.bounds().origin().IsOrigin());
++  }
+ 
+   display::HeadlessScreenManager::Get()->SetDelegate(this);
+ }
