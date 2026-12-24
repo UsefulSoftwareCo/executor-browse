@@ -25,9 +25,7 @@ the application version separately.
   - `chrome/browser/executor/malleable_config/`: the `config.json` reader
     both use;
   - `chrome/browser/ui/views/executor/tab_targets.{h,cc}`: tab target ids
-    the sync client shares with the Executor domain;
-  - `third_party/blink/renderer/core/inspector/`: draw commands for remote
-    viewers.
+    the sync client shares with the Executor domain.
 - `tools/apply-and-verify.sh <vanilla src> [--dry-run] [--compare <tree>]`:
   applies `series` strictly (any offset, fuzz or reject stops the run), then
   copies `src/`. With `--compare`, every file the series and `src/` give must
@@ -58,39 +56,6 @@ the application version separately.
 To change native code, edit `src/` and rebuild. To change a hook,
 edit the patch, then rerun `tools/apply-and-verify.sh <vanilla> --dry-run`:
 every patch must still apply at `-F0`.
-
-## Draw commands for remote viewers
-
-Two commands let a DevTools client draw a page itself instead of receiving
-pictures or video. Enable `DOM` and `LayerTree` on the page, then call
-`LayerTree.captureExecutorLayers` after each `LayerTree.layerTreeDidChange`.
-It returns the layers in drawing order with their position, clips and opacity.
-Layers that changed since the last capture carry their draw commands as a
-serialized `SkPicture`. Its fonts and images are left out. Fetch each once with
-`LayerTree.getExecutorResource` and insert it at its offset.
-
-A client needs a Skia build that can read this Chromium's pictures, such as
-CanvasKit 0.42. Update both together.
-
-`unsupported` marks layers that commands cannot show, so the viewer can show
-those parts of the tab as video instead:
-
-- `content`: canvas, video, frames from other processes, and text in a font of
-  more than 32 MB.
-- `effect`: blurs, blend modes and fades.
-- `motion`: layers that a CSS animation or transition moves. They can be
-  anywhere their clips allow.
-
-Sizes, transforms and clips count in the units of `visualViewport` from
-`Page.getLayoutMetrics`. In a window these are pixels of the screen. Divide by
-`visualViewport.clientWidth / cssVisualViewport.clientWidth` to get CSS pixels.
-
-The commands work in sandboxed renderers and do nothing until called.
-Native code: [`executor_layer_pictures.cc`](src/third_party/blink/renderer/core/inspector/executor_layer_pictures.cc).
-
-Run `CHROME=/path/to/browser node browser/chromium/tools/e2e-layer-pictures.mjs`
-to check that rebuilt layers draw the same picture as the browser's own, and
-that unchanged layers and known fonts are not sent again.
 
 ## Headless with the computer's own screen
 
