@@ -25,7 +25,9 @@ the application version separately.
   - `chrome/browser/executor/malleable_config/`: the `config.json` reader
     both use;
   - `chrome/browser/ui/views/executor/tab_targets.{h,cc}`: tab target ids
-    the sync client shares with the Executor domain.
+    the sync client shares with the Executor domain;
+  - `third_party/blink/renderer/core/inspector/`: draw commands for remote
+    viewers.
 - `tools/apply-and-verify.sh <vanilla src> [--dry-run] [--compare <tree>]`:
   applies `series` strictly (any offset, fuzz or reject stops the run), then
   copies `src/`. With `--compare`, every file the series and `src/` give must
@@ -75,6 +77,32 @@ a fresh `checkpointId` and snapshots the first-party IndexedDB bucket under
 Run `CHROME=/path/to/browser node browser/chromium/tools/e2e-partition-proxies.mjs`
 against a packaged build to check proxy isolation, invalid mappings, and
 checkpoint validation in a temporary profile.
+
+## Draw commands for remote viewers
+
+Two commands let a DevTools client draw a page itself instead of receiving
+pictures or video. Enable `DOM` and `LayerTree` on the page, then call
+`LayerTree.captureExecutorLayers` after each `LayerTree.layerTreeDidChange`.
+It returns the layers in drawing order with their position, clips and opacity.
+Layers that changed since the last capture carry their draw commands as a
+serialized `SkPicture`. Its fonts and images are left out. Fetch each once with
+`LayerTree.getExecutorResource` and insert it at its offset.
+
+A client needs a Skia build that can read this Chromium's pictures, such as
+CanvasKit 0.42. Update both together.
+
+`unsupported` marks layers that commands cannot show: canvas, video, frames from
+other processes, blurs and blend modes. Animations that run only in the
+compositor report nothing until the page next updates. Show a video of the tab
+in these cases. Frames from other processes have their own DevTools target,
+which accepts the same commands.
+
+The commands work in sandboxed renderers and do nothing until called.
+Native code: [`executor_layer_pictures.cc`](src/third_party/blink/renderer/core/inspector/executor_layer_pictures.cc).
+
+Run `CHROME=/path/to/browser node browser/chromium/tools/e2e-layer-pictures.mjs`
+to check that rebuilt layers draw the same picture as the browser's own, and
+that unchanged layers and known fonts are not sent again.
 
 ## Source and patch origins
 
