@@ -16,8 +16,8 @@
 #include "cc/trees/effect_node.h"
 #include "cc/trees/layer_tree_host.h"
 #include "cc/trees/property_tree.h"
+#include "cc/trees/transform_node.h"
 #include "skia/ext/codec_utils.h"
-#include "third_party/blink/renderer/platform/wtf/hash_set.h"
 #include "third_party/skia/include/core/SkPicture.h"
 #include "third_party/skia/include/core/SkSerialProcs.h"
 #include "ui/gfx/geometry/mask_filter_info.h"
@@ -38,6 +38,19 @@ using protocol::LayerTree::ExecutorPicturePart;
 // Fonts can be far larger than the commands around them, so a marker stands in
 // for each while serializing. Nothing records the length of a font's bytes.
 constexpr std::string_view kFontMarker = "ExecutorFont";
+
+// Some systems have emoji and CJK fonts of more than 100 MB.
+constexpr size_t kMaxFontBytes = 32 * 1024 * 1024;
+
+bool IsTooLarge(const SkTypeface& font) {
+  Vector<SkFontTableTag> tags(font.countTables());
+  font.readTableTags(SkSpan<SkFontTableTag>(tags.data(), tags.size()));
+  size_t size = 0;
+  for (const SkFontTableTag tag : tags) {
+    size += font.getTableSize(tag);
+  }
+  return size > kMaxFontBytes;
+}
 
 base::span<const uint8_t> Bytes(const SkData& data) {
   // SAFETY: SkData holds `size()` bytes at `bytes()`.
@@ -75,12 +88,16 @@ std::unique_ptr<Array<ExecutorClip>> Clips(const cc::PropertyTrees& trees,
                                            const cc::Layer* layer) {
   auto clips = std::make_unique<Array<ExecutorClip>>();
   const auto& transforms = trees.transform_tree();
+  // A clip that moves on its own does not limit where something shows.
+  const auto moves = [&](int transform_id) {
+    return transforms.Node(transform_id).to_screen_is_potentially_animated;
+  };
   // The first two nodes are the root and the viewport, which the client's own
   // surface already clips to.
   for (int id = layer->clip_tree_index(); id > cc::kContentsRootPropertyNodeId;
        id = trees.clip_tree().Node(id).parent_id) {
     const cc::ClipNode& node = trees.clip_tree().Node(id);
-    if (node.AppliesLocalClip()) {
+    if (node.AppliesLocalClip() && !moves(node.transform_id)) {
       clips->emplace_back(
           Clip(node.clip, transforms.ToScreen(node.transform_id)));
     }
@@ -89,7 +106,8 @@ std::unique_ptr<Array<ExecutorClip>> Clips(const cc::PropertyTrees& trees,
        id > cc::kContentsRootPropertyNodeId;
        id = trees.effect_tree().Node(id).parent_id) {
     const cc::EffectNode& node = trees.effect_tree().Node(id);
-    if (!node.mask_filter_info.HasRoundedCorners()) {
+    if (!node.mask_filter_info.HasRoundedCorners() ||
+        moves(node.transform_id)) {
       continue;
     }
     const gfx::RRectF& rounded = node.mask_filter_info.rounded_corner_bounds();
@@ -109,7 +127,7 @@ std::unique_ptr<Array<ExecutorClip>> Clips(const cc::PropertyTrees& trees,
 }
 
 // Multiplies the opacity of every effect around the layer. Returns false when
-// one of them needs more than opacity, such as a blur or a blend mode.
+// one of them needs more than a fixed opacity, such as a blur or a fade.
 bool ReadEffects(const cc::PropertyTrees& trees,
                  const cc::Layer* layer,
                  double* opacity) {
@@ -120,7 +138,10 @@ bool ReadEffects(const cc::PropertyTrees& trees,
     *opacity *= node.opacity;
     simple &= node.filters.IsEmpty() && node.backdrop_filters.IsEmpty() &&
               node.blend_mode == SkBlendMode::kSrcOver &&
-              !node.mask_filter_info.HasGradientMask();
+              !node.mask_filter_info.HasGradientMask() &&
+              !node.has_potential_opacity_animation &&
+              !node.has_potential_filter_animation &&
+              !node.has_potential_backdrop_filter_animation;
   }
   return simple;
 }
@@ -133,6 +154,7 @@ struct ExecutorLayerPictures::Serialization {
  public:
   ExecutorLayerPictures& pictures;
   Used used;
+  bool too_large = false;
 };
 
 ExecutorLayerPictures::ExecutorLayerPictures() = default;
@@ -160,6 +182,12 @@ std::unique_ptr<Array<ExecutorLayer>> ExecutorLayerPictures::Capture(
     if (!simple) {
       item->setUnsupported(ExecutorLayer::UnsupportedEnum::Effect);
     }
+    const bool moves = trees.transform_tree()
+                           .Node(layer->transform_tree_index())
+                           .to_screen_is_potentially_animated;
+    if (moves) {
+      item->setUnsupported(ExecutorLayer::UnsupportedEnum::Motion);
+    }
     if (std::optional<Picture> picture = Serialize(layer)) {
       const auto previous = pictures_.find(layer->id());
       if (full || previous == pictures_.end() || previous->value != *picture) {
@@ -177,7 +205,7 @@ std::unique_ptr<Array<ExecutorLayer>> ExecutorLayerPictures::Capture(
                 .build());
       }
       current.insert(layer->id(), std::move(*picture));
-    } else {
+    } else if (!moves) {
       // Canvas, video and frames from other processes have no commands here.
       item->setUnsupported(ExecutorLayer::UnsupportedEnum::Content);
     }
@@ -214,7 +242,9 @@ std::optional<ExecutorLayerPictures::Picture> ExecutorLayerPictures::Serialize(
   procs.fTypefaceCtx = &context;
   procs.fTypefaceProc = [](SkTypeface* font, void* data) -> SkSerialReturnType {
     auto& to = *static_cast<Serialization*>(data);
-    return to.pictures.UseFont(font, to.used);
+    sk_sp<const SkData> marker = to.pictures.UseFont(font, to.used);
+    to.too_large |= to.pictures.large_fonts_.Contains(font->uniqueID());
+    return marker;
   };
   procs.fImageCtx = &context;
   procs.fImageProc = [](SkImage* image, void* data) -> SkSerialReturnType {
@@ -222,7 +252,7 @@ std::optional<ExecutorLayerPictures::Picture> ExecutorLayerPictures::Serialize(
     return to.pictures.UseImage(image, to.used);
   };
   const sk_sp<const SkData> serialized = commands->serialize(&procs);
-  if (!serialized) {
+  if (!serialized || context.too_large) {
     return std::nullopt;
   }
 
@@ -263,6 +293,9 @@ sk_sp<const SkData> ExecutorLayerPictures::UseFont(SkTypeface* font,
   const auto known = fonts_.insert(font->uniqueID(), last_resource_ + 1);
   if (known.is_new_entry) {
     resources_.insert(++last_resource_, Item{.font = sk_ref_sp(font)});
+    if (!large_fonts_.Contains(font->uniqueID()) && IsTooLarge(*font)) {
+      large_fonts_.insert(font->uniqueID());
+    }
   }
   const int id = known.stored_value->value;
   Vector<uint8_t> marker;

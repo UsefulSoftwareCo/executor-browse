@@ -91,11 +91,18 @@ serialized `SkPicture`. Its fonts and images are left out. Fetch each once with
 A client needs a Skia build that can read this Chromium's pictures, such as
 CanvasKit 0.42. Update both together.
 
-`unsupported` marks layers that commands cannot show: canvas, video, frames from
-other processes, blurs and blend modes. Animations that run only in the
-compositor report nothing until the page next updates. Show a video of the tab
-in these cases. Frames from other processes have their own DevTools target,
-which accepts the same commands.
+`unsupported` marks layers that commands cannot show, so the viewer can show
+those parts of the tab as video instead:
+
+- `content`: canvas, video, frames from other processes, and text in a font of
+  more than 32 MB.
+- `effect`: blurs, blend modes and fades.
+- `motion`: layers that a CSS animation or transition moves. They can be
+  anywhere their clips allow.
+
+Sizes, transforms and clips count in the units of `visualViewport` from
+`Page.getLayoutMetrics`. In a window these are pixels of the screen. Divide by
+`visualViewport.clientWidth / cssVisualViewport.clientWidth` to get CSS pixels.
 
 The commands work in sandboxed renderers and do nothing until called.
 Native code: [`executor_layer_pictures.cc`](src/third_party/blink/renderer/core/inspector/executor_layer_pictures.cc).

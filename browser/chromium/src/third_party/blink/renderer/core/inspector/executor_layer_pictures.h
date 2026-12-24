@@ -11,6 +11,7 @@
 
 #include "third_party/blink/renderer/core/inspector/protocol/layer_tree.h"
 #include "third_party/blink/renderer/platform/wtf/hash_map.h"
+#include "third_party/blink/renderer/platform/wtf/hash_set.h"
 #include "third_party/blink/renderer/platform/wtf/vector.h"
 #include "third_party/skia/include/core/SkData.h"
 #include "third_party/skia/include/core/SkImage.h"
@@ -71,6 +72,8 @@ class ExecutorLayerPictures {
   // Skia's unique ids to resource ids.
   HashMap<uint32_t, int> fonts_;
   HashMap<uint32_t, int> images_;
+  // Skia's unique ids of fonts that are too large to send.
+  HashSet<uint32_t> large_fonts_;
   // By layer id.
   HashMap<int, Picture> pictures_;
 };

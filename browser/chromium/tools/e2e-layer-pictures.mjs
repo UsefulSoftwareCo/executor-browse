@@ -22,12 +22,14 @@ try {
       #scroller { width: 200px; height: 100px; overflow: hidden; border-radius: 12px }
       #tall { height: 400px; background: linear-gradient(red, blue) }
       #faded { opacity: 0.5 }
+      #moving { animation: move 10s infinite; width: 40px; height: 40px; background: navy }
+      @keyframes move { to { transform: translateX(300px) } }
       #blurred { filter: blur(3px); width: 40px; height: 40px; background: green }
     </style>
     <p id="text" class="layer">First</p><img id="image" class="layer">
     <div id="scroller"><div id="tall" class="layer">Clipped</div></div>
     <div id="faded" class="layer">Faded</div>
-    <div id="blurred" class="layer"></div><canvas id="canvas" class="layer"></canvas>`);
+    <div id="moving"></div><div id="blurred" class="layer"></div><canvas id="canvas" class="layer"></canvas>`);
   await page.evaluate(async () => {
     const source = document.createElement("canvas");
     source.width = source.height = 32;
@@ -77,6 +79,7 @@ try {
   const first = await capture();
   assert.equal((await find(first, "faded")).opacity, 0.5);
   assert.equal((await find(first, "blurred")).unsupported, "effect");
+  assert.equal((await find(first, "moving")).unsupported, "motion");
   const canvas = await find(first, "canvas");
   assert.equal(canvas.unsupported, "content");
   assert.equal(canvas.picture, undefined);
