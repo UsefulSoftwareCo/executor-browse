@@ -12,7 +12,7 @@ the application version separately.
 ## Repository layout
 
 - `chromium_version.txt`: the Chromium version the stack applies to.
-- `series` lists 88 patches, applied in order with `patch -p1 -F0`.
+- `series` lists the patches, applied in order with `patch -p1 -F0`.
 - `patches/`: the patches. `squishy-shell.patch` and `squishy-sync.patch`
   hold only the hooks into Chromium's own files.
 - `src/`: Executor Browse's native sources, as plain files at their Chromium
@@ -56,6 +56,21 @@ the application version separately.
 To change native code, edit `src/` and rebuild. To change a hook,
 edit the patch, then rerun `tools/apply-and-verify.sh <vanilla> --dry-run`:
 every patch must still apply at `-F0`.
+
+## Headless with the computer's own screen
+
+Add `--executor-headless-desktop` to `--headless` to run in the background
+as the same browser a person would open. The browser keeps its normal user agent
+and client hints. On macOS pages also see the computer's real displays, as they
+were when the browser started, instead of an 800×600 one.
+
+The rest of headless mode stays: windows, menus and file pickers never appear on
+screen, permission requests are denied, and the browser stays out of the Dock.
+Pages render at 60 frames per second.
+
+Run `CHROME=/path/to/browser node browser/chromium/tools/e2e-headless-desktop.mjs`
+on macOS to check the browser's identity, the displays it reports, and that no
+window reaches the screen.
 
 ## Source and patch origins
 

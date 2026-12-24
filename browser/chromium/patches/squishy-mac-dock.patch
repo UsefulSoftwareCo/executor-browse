@@ -1,0 +1,35 @@
+--- a/chrome/app/app-Info.plist
++++ b/chrome/app/app-Info.plist
+@@ -215,6 +215,8 @@
+ 	<string>${CHROMIUM_MIN_SYSTEM_VERSION}</string>
+ 	<key>LSRequiresNativeExecution</key>
+ 	<true/>
++	<key>LSUIElement</key>
++	<true/>
+ 	<key>NSCameraReactionEffectGesturesEnabledDefault</key>
+ 	<false/>
+ 	<key>NSPrincipalClass</key>
+--- a/chrome/browser/chrome_browser_main_mac.mm
++++ b/chrome/browser/chrome_browser_main_mac.mm
+@@ -28,6 +28,7 @@
+ #include "chrome/browser/buildflags.h"
+ #import "chrome/browser/chrome_browser_application_mac.h"
+ #include "chrome/browser/first_run/first_run.h"
++#include "chrome/browser/headless/headless_mode_util.h"
+ #include "chrome/browser/mac/install_from_dmg.h"
+ #include "chrome/browser/mac/metrics.h"
+ #include "chrome/browser/ui/cocoa/main_menu_builder.h"
+@@ -154,6 +155,13 @@
+     return ret;
+   }
+ 
++  // LaunchServices reads LSUIElement before Chromium can inspect --headless.
++  // Only desktop launches should join the Dock and build a regular app menu.
++  if (!headless::IsHeadlessMode() &&
++      NSApp.activationPolicy == NSApplicationActivationPolicyAccessory) {
++    [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
++  }
++
+   // Create the app delegate by requesting the shared AppController.
+   CHECK_EQ(nil, NSApp.delegate);
+   AppController* app_controller = AppController.sharedController;
