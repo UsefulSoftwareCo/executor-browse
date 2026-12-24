@@ -3095,6 +3095,9 @@ impl VaultBrowser {
             }
         };
 
+        // A page that loads in a background tab may never draw, and the screenshot waits
+        // for it.
+        cdp.send(Some(&sid), "Page.bringToFront", json!({})).await?;
         let mut events = cdp.subscribe();
         cdp.send(Some(&sid), "Page.navigate", json!({ "url": url }))
             .await?;
@@ -3596,6 +3599,9 @@ impl VaultBrowser {
     pub async fn type_text(&self, tab_id: &str, req: TypeRequest) -> Result<TabScreenshot> {
         let (cdp, sid) = self.session_for_target(tab_id).await?;
         if let Some(selector) = req.selector.as_deref().filter(|s| !s.trim().is_empty()) {
+            // Behind another tab, a page holds its focus events back until input arrives, and
+            // one that moves the focus on would then take the text into another field.
+            cdp.send(Some(&sid), "Page.bringToFront", json!({})).await?;
             let focused = self
                 .with_control(
                     tab_id,
@@ -3681,6 +3687,9 @@ impl VaultBrowser {
             bail!("Expected a valid http:// or https:// URL");
         }
         let (cdp, sid) = self.session_for_target(tab_id).await?;
+        // A page that loads in a background tab may never draw, and the screenshot waits
+        // for it.
+        cdp.send(Some(&sid), "Page.bringToFront", json!({})).await?;
         let mut events = cdp.subscribe();
         cdp.send(Some(&sid), "Page.navigate", json!({ "url": url }))
             .await?;

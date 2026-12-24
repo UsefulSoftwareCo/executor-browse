@@ -3829,3 +3829,56 @@ async fn headless_snapshot_refs_follow_the_same_control_or_expire() -> Result<()
     stale(api.post(action, &edit).await.unwrap_err());
     daemon.stop_cleanly().await
 }
+
+#[tokio::test]
+async fn headless_urls_open_in_a_tab_behind_another() -> Result<()> {
+    let data = tempfile::tempdir()?;
+    let app = start_app().await?;
+    let daemon = Daemon::start(data.path()).await?;
+    let api = &daemon.api;
+    let first = api.open(&app.app_url(), None).await?;
+    let first = first["tabId"].as_str().context("first tab")?;
+    let action = "/v1/tools/browser_action";
+    for _ in 0..2 {
+        api.open(&app.app_url(), None).await?;
+        api.open(&app.app_url(), Some(first)).await?;
+        api.open(&app.app_url(), None).await?;
+        api.post(
+            action,
+            &json!({"target":"headless","tabId":first,"action":"navigate","url":app.app_url()}),
+        )
+        .await?;
+    }
+    daemon.stop_cleanly().await
+}
+
+#[tokio::test]
+async fn headless_typing_leaves_a_selected_value_alone() -> Result<()> {
+    let data = tempfile::tempdir()?;
+    let app = start_app().await?;
+    let daemon = Daemon::start(data.path()).await?;
+    let api = &daemon.api;
+    let opened = api.open(&app.app_url(), None).await?;
+    let tab = opened["tabId"].as_str().context("tabId")?;
+    api.open(&app.app_url(), None).await?;
+    api.eval(
+        tab,
+        r#"window.log = []; document.body.innerHTML = '<input id="a" value="kept">';
+        a.onfocus = () => a.select();
+        a.oninput = () => log.push('input');
+        a.onkeydown = (event) => log.push(event.key); true"#,
+    )
+    .await?;
+    let action = "/v1/tools/browser_action";
+    let mut enter = json!({"target":"headless","tabId":tab,"action":"type","selector":"#a","text":"","enter":true});
+    api.post(action, &enter).await?;
+    assert_eq!(api.eval(tab, "a.value").await?, "kept");
+    assert_eq!(api.eval(tab, "log.join()").await?, "Enter");
+    // Text does replace what is selected.
+    api.eval(tab, "a.blur(); log.length = 0; true").await?;
+    enter["text"] = json!("new");
+    api.post(action, &enter).await?;
+    assert_eq!(api.eval(tab, "a.value").await?, "new");
+    assert_eq!(api.eval(tab, "log.join()").await?, "input,Enter");
+    daemon.stop_cleanly().await
+}
