@@ -36,9 +36,9 @@ function cookieKey(c) {
   return `${dom}\n${c.path || "/"}\n${c.name}\n${pk}\n${Boolean(c.hostOnly)}`;
 }
 
-// Chrome saves cookies to disk about every 30 seconds. A crash or a system
-// shutdown can undo the last changes, while this extension's saved state keeps
-// them. Without a check, the difference looks like the user changed the site.
+// Chrome saves cookies to disk in batches, so after a crash its cookies can be
+// older than this extension's saved state. Without a check, the difference looks
+// like a change to the site.
 // A cookie of the extension's own settles it: its number goes up after every
 // saved site version, and Chrome saves cookies in order. If it comes back lower
 // than a version's number, Chrome lost cookies that version had. A missing mark
@@ -96,14 +96,10 @@ async function findRewound(s, newBrowser, watched) {
   if (s.mark && saved !== s.mark) await setMark(s);
 }
 
-// Return a site to the copy sq kept: add what Chrome lost and remove what came
-// back after it had been removed. Cookies changed since the browser started keep
-// their local state and sync as ordinary changes. Session cookies stay dropped,
-// as after any browser restart.
-//
-// If changes may have been missed, keep only cookies that match the copy exactly
-// and sync the rest as removed. Signing in again beats bringing back a session
-// that someone ended.
+// Return a site to the copy sq kept. Cookies changed since the browser started
+// keep their local state and sync as ordinary changes. Session cookies stay
+// dropped, as after any browser restart. If changes may have been missed, keep
+// only cookies that match the copy exactly and sync the rest as removed.
 async function restoreRewound(s, site, previous, msg, cookies) {
   for (let attempt = 1; ; attempt++) {
     const local = await siteCookies(s, site);

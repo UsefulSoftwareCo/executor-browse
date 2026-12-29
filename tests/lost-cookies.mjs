@@ -3,8 +3,7 @@ import test from "node:test";
 import { setTimeout } from "node:timers/promises";
 import { connect, enabled, MARK_HOST, settle, worker } from "./worker-fixture.mjs";
 
-// Chrome saves cookies about every 30 seconds. A crash or a system shutdown can bring
-// back an older cookie jar, while the extension's saved state is newer.
+// After a crash, Chrome's cookies can be older than the extension's saved state.
 const vaultId = "personal";
 const siteKey = "example.org";
 const later = Date.now() / 1000 + 3600;
@@ -13,7 +12,7 @@ const cookie = (name, value, extra = {}) => ({
   sameSite: "lax", session: false, storeId: "0", expirationDate: later, ...extra,
 });
 const session = { session: true, expirationDate: undefined };
-const pref = cookie("pref", "p"), login = cookie("login", "secret-login");
+const pref = cookie("pref", "p"), extra = cookie("extra", "e");
 const update = (epoch, cookies, nodeId = "peer") => ({
   tag: "SiteBundleUpdate", vaultId, siteKey, epoch, nodeId, cookies, origins: [], opfsManifests: [],
 });
@@ -75,52 +74,52 @@ async function reopen(jar, options, copy) {
   return { f, socket, early };
 }
 
-test("a new cookie Chrome lost comes back from the companion and is never removed elsewhere", async () => {
-  const { stored, before } = await synced([pref], [pref, login]);
-  const { f, socket, early } = await reopen([pref], { stored, mark: before }, [pref, login]);
+test("a site gets a cookie Chrome lost from the companion's copy", async () => {
+  const { stored, before } = await synced([pref], [pref, extra]);
+  const { f, socket, early } = await reopen([pref], { stored, mark: before }, [pref, extra]);
   assert.equal(early, 0);
   assert.deepEqual(pushes(socket), []);
-  assert.deepEqual(values(f.cookies), { login: "secret-login", pref: "p" });
+  assert.deepEqual(values(f.cookies), { extra: "e", pref: "p" });
   f.cookies.find((c) => c.name === "pref").value = "changed";
   await f.message({ type: "sync" });
-  assert.deepEqual(values(pushes(socket)[0].cookies), { login: "secret-login", pref: "changed" });
+  assert.deepEqual(values(pushes(socket)[0].cookies), { extra: "e", pref: "changed" });
 });
 
-test("a removed cookie stays removed when Chrome brings it back", async () => {
-  const { stored, before } = await synced([pref, login], [pref]);
-  const { f, socket, early } = await reopen([pref, login], { stored, mark: before }, [pref]);
+test("a site drops a cookie that the companion's copy does not have", async () => {
+  const { stored, before } = await synced([pref, extra], [pref]);
+  const { f, socket, early } = await reopen([pref, extra], { stored, mark: before }, [pref]);
   assert.equal(early, 0);
   assert.deepEqual(pushes(socket), []);
   assert.deepEqual(values(f.cookies), { pref: "p" });
 });
 
-test("a missing cookie still syncs as removed when Chrome lost nothing", async () => {
-  const { stored, after } = await synced([pref], [pref, login]);
+test("a missing cookie syncs as removed when Chrome lost nothing", async () => {
+  const { stored, after } = await synced([pref], [pref, extra]);
   const { socket } = await reopen([pref], { stored, mark: after });
   assert.deepEqual(values(pushes(socket)[0].cookies), { pref: "p" });
 });
 
-test("cookies cleared together with the mark are not brought back", async () => {
-  const { stored } = await synced([pref], [pref, login]);
-  const { f, socket } = await reopen([], { stored }, [pref, login]);
+test("a missing mark is not read as a loss", async () => {
+  const { stored } = await synced([pref], [pref, extra]);
+  const { f, socket } = await reopen([], { stored }, [pref, extra]);
   assert.deepEqual(values(f.cookies), {});
   assert.deepEqual(pushes(socket)[0].cookies, []);
 });
 
 test("changes made before the companion answers win over its copy", async () => {
-  const { stored, before } = await synced([pref], [pref, login, cookie("theme", "dark")]);
+  const { stored, before } = await synced([pref], [pref, extra, cookie("theme", "dark")]);
   const f = await browser([pref], { stored, mark: before });
   await settle();
   // Add and remove a cookie while the companion is unreachable, across a worker restart.
-  event(f, login, false);
-  event(f, login, true);
+  event(f, extra, false);
+  event(f, extra, true);
   f.cookies.find((c) => c.name === "pref").value = "mine";
   event(f, cookie("pref", "mine"), false);
   await saved(f);
   const g = await browser(f.cookies, { stored: f.stored, mark: f.mark.cookie, sessionStorage: f.session });
   const socket = await connect(g);
   assert.deepEqual(pushes(socket), []);
-  await socket.receive(update(2, [pref, login, cookie("theme", "dark")], "local"));
+  await socket.receive(update(2, [pref, extra, cookie("theme", "dark")], "local"));
   assert.deepEqual(values(g.cookies), { pref: "mine", theme: "dark" });
   await g.message({ type: "sync" });
   assert.deepEqual(values(pushes(socket)[0].cookies), { pref: "mine", theme: "dark" });
@@ -128,20 +127,19 @@ test("changes made before the companion answers win over its copy", async () => 
 
 test("session cookies end with the browser and stay on other devices", async () => {
   const sid = cookie("sid", "session-secret", session);
-  const { stored, before } = await synced([pref], [pref, login, sid]);
-  const { f, socket } = await reopen([pref], { stored, mark: before }, [pref, login, sid]);
-  assert.deepEqual(values(f.cookies), { login: "secret-login", pref: "p" });
+  const { stored, before } = await synced([pref], [pref, extra, sid]);
+  const { f, socket } = await reopen([pref], { stored, mark: before }, [pref, extra, sid]);
+  assert.deepEqual(values(f.cookies), { extra: "e", pref: "p" });
   assert.deepEqual(pushes(socket), []);
   f.cookies.find((c) => c.name === "pref").value = "changed";
   await f.message({ type: "sync" });
   assert.equal(pushes(socket)[0].preserveSessionCookies.length, 1);
 });
 
-// Nothing tells a change made while paused from one Chrome lost.
 test("resuming a paused profile keeps only cookies that match the companion's copy", async () => {
-  const removed = await synced([pref, login], [pref]);
-  const added = await synced([pref], [pref, login]);
-  for (const [{ stored, before }, jar, copy] of [[removed, [pref, login], [pref]], [added, [pref], [pref, login]]]) {
+  const removed = await synced([pref, extra], [pref]);
+  const added = await synced([pref], [pref, extra]);
+  for (const [{ stored, before }, jar, copy] of [[removed, [pref, extra], [pref]], [added, [pref], [pref, extra]]]) {
     const f = await browser(jar, { stored: { ...stored, paused: true }, mark: before });
     await settle();
     await f.message({ type: "pause", paused: false });
@@ -156,24 +154,24 @@ test("resuming a paused profile keeps only cookies that match the companion's co
   }
 });
 
-test("a site excluded across the restart never gets a removed cookie back", async () => {
-  const { stored, before } = await synced([pref], [pref, login]);
+test("a site excluded across the restart keeps only matching cookies", async () => {
+  const { stored, before } = await synced([pref], [pref, extra]);
   const f = await browser([pref], { stored: { ...stored, excludedSites: [siteKey] }, mark: before });
-  await (await connect(f)).receive(update(2, [pref, login], "local"));
+  await (await connect(f)).receive(update(2, [pref, extra], "local"));
   await f.message({ type: "excludeSite", host: siteKey, excluded: false });
   const socket = await connect(f);
-  await socket.receive(update(2, [pref, login], "local"));
+  await socket.receive(update(2, [pref, extra], "local"));
   assert.deepEqual(values(f.cookies), { pref: "p" });
 });
 
-test("pausing before the companion answers never brings back a cookie removed meanwhile", async () => {
-  const { stored, before } = await synced([pref], [pref, login]);
+test("pausing before the companion answers keeps only matching cookies", async () => {
+  const { stored, before } = await synced([pref], [pref, extra]);
   const f = await browser([pref], { stored, mark: before });
   await settle();
   await f.message({ type: "pause", paused: true });
   await f.message({ type: "pause", paused: false });
   const socket = await connect(f);
-  await socket.receive(update(2, [pref, login], "local"));
+  await socket.receive(update(2, [pref, extra], "local"));
   assert.deepEqual(values(f.cookies), { pref: "p" });
 });
 
@@ -186,7 +184,7 @@ test("a mark Chrome refuses once is set again with the next version", async () =
   await f.tick();
   assert.equal(f.mark.cookie, undefined);
   f.chrome.cookies.set = set;
-  f.cookies.push({ ...login });
+  f.cookies.push({ ...extra });
   await f.message({ type: "sync" });
   await ack(socket, pushes(socket)[1], 2);
   await f.tick();
