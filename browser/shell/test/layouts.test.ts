@@ -10,6 +10,7 @@ import { Msg } from "../src/model.ts";
 import { Bus } from "../src/bus.ts";
 import { tabMime } from "../src/layouts.ts";
 import {
+  askToLeave,
   contexts,
   autocompleteUpdate,
   googleMatch,
@@ -600,6 +601,9 @@ it.live(
 
         // A beforeunload dialog can defer removal indefinitely after the command returns.
         pending.resolve();
+        yield* TestHost.settle;
+        expect(root.all(Locator.className("tab-row"))).toHaveLength(1);
+        emit(askToLeave(blank.id));
         yield* TestHost.settle;
         expect(root.model()?.closing).toEqual([]);
         expect(root.model()?.activeSpaceId).toBe(contexts.work);

@@ -83,6 +83,11 @@ export const Model = S.Struct({
   /** Tabs asked to close that the bridge still lists, so a quick second ⌘W closes the next tab. */
   closing: S.Array(S.String),
   closingTarget: S.optional(S.String),
+  /**
+   * Closing tabs the host has answered for but still lists, while their pages run their unload
+   * handlers. They stay hidden until they go, their page asks to stay or it takes too long.
+   */
+  unloading: S.Array(S.Struct({ tabId: S.String, previousSplit: S.NullOr(Split), targetSpaceId: S.optional(S.String) })),
 });
 
 export type Model = typeof Model.Type;
@@ -138,6 +143,7 @@ export const Msg = UiSchema.TaggedEnum({
     previousSplit: S.NullOr(Split),
     targetSpaceId: S.optional(S.String),
   },
+  CloseHeld: { tabId: S.String },
   NewTab: { contextId: S.String },
   /** The create reply binds the pending editor session to an authoritative tab ID. */
   NewTabOpened: { opId: S.Int, tabId: S.String },

@@ -457,6 +457,38 @@ it("a closing tab's successor is the starting point of the next switch", () => {
   );
 });
 
+it("closing goes to the tab it asked for when the host picks another Space's tab", () => {
+  const other = { ...page(1), contextId: "other" };
+  const { step, model } = sequence([page(0), other, page(2)]);
+  step(Msg.CloseTab({ tabId: "0" }));
+  step(Msg.CloseFinished({ tabId: "0", previousSplit: null }));
+
+  const commands = step(
+    Msg.TabsChanged({ tabs: [{ ...other, index: 0, active: true }, { ...page(2), index: 1 }], revision: 1 }),
+  );
+
+  expect(model().activeSpaceId).toBe("default");
+  expect(commands).toContainEqual(expect.objectContaining({ name: "tabs.focus", args: { tabId: "2" } }));
+});
+
+it("choosing another tab while one is leaving wins over the tab the close asked for", () => {
+  const other = { ...page(3), contextId: "other" };
+
+  for (const chosen of [page(2), other]) {
+    const { step, model } = sequence([page(0), page(1), page(2), other]);
+    step(Msg.CloseTab({ tabId: "0" }));
+    step(Msg.CloseFinished({ tabId: "0", previousSplit: null }));
+    step(Msg.Focus({ tabId: chosen.id }));
+    step(Msg.SelectionEnded({ version: model().selectionVersion }));
+
+    const tabs = Array.map([page(1), page(2), other], (tab) => ({ ...tab, active: tab.id === chosen.id }));
+    const commands = step(Msg.TabsChanged({ tabs, revision: 1 }));
+    expect(commands).not.toContainEqual(expect.objectContaining({ name: "tabs.focus" }));
+    expect(model().activeSpaceId).toBe(chosen.contextId);
+    expect(Array.filter(model().tabs ?? [], (tab) => tab.active)).toMatchObject([{ id: chosen.id }]);
+  }
+});
+
 it("a background close cannot acknowledge the middle of a series of switches", () => {
   for (const keys of [
     ["tab2", "tab1", "tab3"],
