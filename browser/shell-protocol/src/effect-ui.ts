@@ -633,8 +633,33 @@ export const onHostingStatusChanged = on("hostingStatusChanged", guards.HostingS
 
 export const onAgentAccessChanged = on("agentAccessChanged", guards.AgentAccessChanged);
 
-export const onTabs = <Msg>(map: (tabs: readonly TabSnapshot[], revision?: number) => Msg) =>
-  on("tabs", guards.TabsChanged)((event) => map(event.tabs, event.revision));
+/** A link in a tab's page. */
+export interface PointedLink {
+  readonly tabId: string;
+  readonly url: string;
+}
+
+/**
+ * `link` is the one the pointer was on last, which a background click or the page menu opens. It
+ * comes with the strip because updating a model for every link the pointer crosses is wasteful.
+ */
+export const onTabs = <Msg>(
+  map: (tabs: readonly TabSnapshot[], revision?: number, link?: PointedLink) => Msg,
+) =>
+  Subscription.make(
+    "shell/tabs",
+    Stream.mapAccum(
+      events,
+      (): PointedLink | undefined => undefined,
+      (link, event): readonly [PointedLink | undefined, readonly Msg[]] => {
+        if (guards.TabTargetUrlChanged(event) && event.url !== "") {
+          return [{ tabId: event.tabId, url: event.url }, []];
+        }
+
+        return [link, guards.TabsChanged(event) ? [map(event.tabs, event.revision, link)] : []];
+      },
+    ),
+  );
 
 export const onAutocompleteUpdated = on("autocompleteUpdated", guards.AutocompleteUpdated);
 

@@ -85,6 +85,7 @@ const Msg = UiSchema.TaggedEnum({
   Close: {},
   Import: {},
   ShowSetup: { shown: S.Boolean },
+  CycleInOrder: { inOrder: S.Boolean },
   Review: { requestId: S.String },
   CloseReview: {},
   FocusRequests: {},
@@ -141,7 +142,7 @@ const Msg = UiSchema.TaggedEnum({
   Failed: { reason: S.String },
 });
 
-const Events = UiSchema.TaggedEnum({ Closed: {}, Import: {}, ShowSetup: { shown: S.Boolean } });
+const Events = UiSchema.TaggedEnum({ Closed: {}, Import: {}, ShowSetup: { shown: S.Boolean }, CycleInOrder: { inOrder: S.Boolean } });
 
 export const refreshAccess = Command.make("shell/RefreshAccess", {}, () => Shell.ListClients.invalidate());
 
@@ -1513,13 +1514,23 @@ function invitation(h: H, setup: Setup, pairing: typeof Pairing.Type) {
     );
 }
 
-function newTabs(h: H, setupShown: boolean) {
+function tabSettings(h: H, setupShown: boolean, cycleInOrder: boolean) {
   return h.section.children(
-    h.h3(icon(h, "plus"), "New Tabs"),
+    h.h3(icon(h, "plus"), "Tabs"),
     h.div
       .class("settings-row")
       .children(
-        h.b("Show setup shortcuts"),
+        h.b("Ctrl+Tab follows recent use"),
+        h.button
+          .attr("role", "switch")
+          .attr("aria-label", "Ctrl+Tab switches to the tabs used most recently")
+          .attr("aria-checked", cycleInOrder ? "false" : "true")
+          .on("click", Msg.CycleInOrder({ inOrder: !cycleInOrder })),
+      ),
+    h.div
+      .class("settings-row")
+      .children(
+        h.b("Show setup shortcuts on new tabs"),
         h.button
           .attr("role", "switch")
           .attr("aria-label", "Show setup shortcuts on new tabs")
@@ -1598,6 +1609,7 @@ const Settings = Html.component({
     previewSpaces: WorkspaceSpace.pipe(S.Array, S.optional),
     canImport: S.optionalKey(S.Boolean),
     setupShown: S.optional(S.Boolean),
+    cycleInOrder: S.optional(S.Boolean),
   }),
   restore: false,
   model: S.Struct({
@@ -1716,6 +1728,7 @@ const Settings = Html.component({
     Close: ($) => $.emit(Events.Closed()),
     Import: ($) => $.emit(Events.Import()),
     ShowSetup: ($, { shown }) => $.emit(Events.ShowSetup({ shown })),
+    CycleInOrder: ($, { inOrder }) => $.emit(Events.CycleInOrder({ inOrder })),
     RefreshAccess: ($) => $.run(refreshAccess.make().pipe(Command.asNoop)),
     CheckRequests: ($) =>
       $.evolve({ setup: { ...$.model.setup, checked: true } }).run(refreshAccess.make().pipe(Command.asNoop)),
@@ -2243,7 +2256,7 @@ const Settings = Html.component({
             m.section === "sync" && sync,
             m.section === "identities" &&
               (identityList || h.section(h.h3("Identities"), h.small("Identities unavailable"))),
-            m.section === "advanced" && h.props.setupShown !== undefined && newTabs(h, h.props.setupShown),
+            m.section === "advanced" && h.props.setupShown !== undefined && tabSettings(h, h.props.setupShown, h.props.cycleInOrder === true),
             m.section === "advanced" && customization(h, ui, m.dir, m.busy),
             status?.cookieEncryptionAvailable === false &&
               h.small

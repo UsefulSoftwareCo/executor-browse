@@ -129,7 +129,7 @@ it.live("Chrome's shortcuts walk tabs in the order they're shown, reopen, stop a
       ]);
 
       yield* Effect.forEach(
-        ["tab1", "tab3", "lastTab", "nextTab", "previousTab", "nextTabArrow", "tab8"],
+        ["tab1", "tab3", "lastTab", "nextTabArrow", "previousTabArrow", "nextTabPage", "tab8"],
         (id) =>
           Effect.gen(function* () {
             shortcut(id);

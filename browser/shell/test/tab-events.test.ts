@@ -328,7 +328,7 @@ it("shortcuts supersede a pending click and moving the chosen tab to another Spa
   expect(Option.getOrUndefined(confirmedClick.selecting)?.id).toBe("0");
   const acknowledged = Msg.TabsChanged({ tabs: strip, revision: 2 });
   expect(ShellApp.update(confirmedClick, acknowledged, props).model.selecting).toEqual(Option.none());
-  const next = ShellApp.update(clicked, Msg.Shortcut({ id: "nextTab" }), props);
+  const next = ShellApp.update(clicked, Msg.Shortcut({ id: "nextTabArrow" }), props);
   expect(next.commands).toContainEqual(expect.objectContaining({ name: "tabs.focus", args: { tabId: "9" } }));
   const moved = strip.with(8, { ...page(8), contextId: "other" });
   const changed = ShellApp.update(clicked, Msg.TabsChanged({ tabs: moved, revision: 2 }), props);
@@ -339,10 +339,10 @@ it("repeated tab shortcuts advance once per key even before the browser replies"
   let model: Model = { ...ShellApp.init(props).model, tabs: strip };
 
   for (const [shortcut, index] of [
-    ["nextTab", "1"],
-    ["nextTab", "2"],
+    ["nextTabPage", "1"],
+    ["nextTabArrow", "2"],
     ["nextTabArrow", "3"],
-    ["previousTab", "2"],
+    ["previousTabArrow", "2"],
   ] as const) {
     const step = ShellApp.update(model, Msg.Shortcut({ id: shortcut }), props);
     expect(step.commands).toContainEqual(

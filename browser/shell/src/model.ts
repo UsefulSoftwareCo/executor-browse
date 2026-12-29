@@ -80,6 +80,9 @@ export const Model = S.Struct({
       pending: S.String.pipe(S.Array, S.optionalKey),
     }),
   ),
+  tabUses: S.Record(S.String, S.Finite),
+  /** The tabs in the order Ctrl+Tab visits them while Ctrl stays down, the one it reached first. */
+  cycle: S.optional(S.Struct({ version: S.Int, order: S.Array(S.String) })),
   /** Tabs asked to close that the bridge still lists, so a quick second ⌘W closes the next tab. */
   closing: S.Array(S.String),
   closingTarget: S.optional(S.String),
@@ -104,6 +107,8 @@ export const Msg = UiSchema.TaggedEnum({
   CloseImport: {},
   ImportResult: { completed: S.Boolean },
   ShowSetup: { shown: S.Boolean },
+  CycleInOrder: { inOrder: S.Boolean },
+  CycleEnded: { version: S.Int },
   ImportExtension: { extensionId: S.String },
   HostingChanged: {},
   AgentAccessChanged: {},
@@ -124,7 +129,11 @@ export const Msg = UiSchema.TaggedEnum({
   SelectSpace: { contextId: S.String },
   RenameSpace: { id: S.String, label: S.String },
   DragSpace: { contextId: S.NullOr(S.String) },
-  TabsChanged: { tabs: S.Array(Shell.Tab), revision: S.optional(S.Finite) },
+  TabsChanged: {
+    tabs: S.Array(Shell.Tab),
+    revision: S.optional(S.Finite),
+    link: S.optional(S.Struct({ tabId: S.String, url: S.String })),
+  },
   TabUpdated: { tab: Shell.Tab, revision: S.optional(S.Finite) },
   ExtensionsChanged: { extensions: S.Array(Shell.Extension) },
   DownloadsChanged: {},

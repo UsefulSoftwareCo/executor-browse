@@ -778,11 +778,13 @@ export function browserView(h: H, m: Model, live: Live) {
                         m.preferences === "ready" && live.incognito === false
                           ? m.setupDismissed !== true
                           : undefined,
+                      cycleInOrder: m.cycleInOrder,
                     },
                     onEmit: {
                       Closed: () => Msg.CloseTab({ tabId: item.id }),
                       Import: () => Msg.OpenImport(),
                       ShowSetup: ({ shown }) => Msg.ShowSetup({ shown }),
+                      CycleInOrder: ({ inOrder }) => Msg.CycleInOrder({ inOrder }),
                     },
                   })
                 : blank
