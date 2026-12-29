@@ -10,12 +10,14 @@ export const enabled = () => ({
   daemonToken: "t+/=",
   vaultId: "personal",
 });
+export const MARK_HOST = "marker.executor-browse.invalid";
 export async function settle() {
   for (let n = 0; n < 5; n++) await setImmediate();
 }
 
 // Pass the previous worker's `session` to model a worker restart within one browser session.
-export async function worker(stored = {}, routes = {}, session = {}, onWake) {
+// `mark` is the extension's own cookie. Pass an older one to model cookies Chrome lost.
+export async function worker(stored = {}, routes = {}, session = {}, onWake, mark = {}) {
   const events = {},
     calls = [],
     sockets = [],
@@ -45,7 +47,7 @@ export async function worker(stored = {}, routes = {}, session = {}, onWake) {
     for (const key of names) result[key] = event(name + "." + key);
     for (const [key, fn] of Object.entries(methods))
       result[key] = async (...args) => {
-        calls.push([name + "." + key, ...args]);
+        if (!args[0]?.url?.includes(MARK_HOST)) calls.push([name + "." + key, ...args]);
         return structuredClone(await fn(...args));
       };
     return result;
@@ -118,7 +120,10 @@ export async function worker(stored = {}, routes = {}, session = {}, onWake) {
       "cookies",
       {
         getAll: () => cookies,
+        // The extension's own mark, kept apart so tests see only site cookies.
+        get: ({ url }) => (new URL(url).hostname === MARK_HOST ? mark.cookie : undefined),
         set: (c) => {
+          if (new URL(c.url).hostname === MARK_HOST) return (mark.cookie = c);
           cookies.push(c);
           return c;
         },
@@ -298,6 +303,7 @@ export async function worker(stored = {}, routes = {}, session = {}, onWake) {
     tabs,
     visits,
     cookies,
+    mark,
     folder,
     get popup() {
       return popup;

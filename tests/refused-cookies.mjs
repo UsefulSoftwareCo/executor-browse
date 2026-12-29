@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { connect, enabled, worker } from "./worker-fixture.mjs";
+import { connect, enabled, MARK_HOST, worker } from "./worker-fixture.mjs";
 
 const vaultId = "personal";
 const siteKey = "example.org";
@@ -31,7 +31,9 @@ async function chromeProfile({ stored, session, cookies = [], refuse }) {
     const at = f.cookies.findIndex((item) => same(item, c));
     return at < 0 ? null : f.cookies.splice(at, 1)[0];
   };
+  const setMark = f.chrome.cookies.set;
   f.chrome.cookies.set = async ({ url, ...c }) => {
+    if (new URL(url).hostname === MARK_HOST) return setMark({ url, ...c });
     const next = {
       ...c, domain: c.domain ?? new URL(url).hostname, hostOnly: !c.domain,
       session: c.expirationDate === undefined, storeId: "0",

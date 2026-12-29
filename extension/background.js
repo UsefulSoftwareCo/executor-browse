@@ -461,6 +461,7 @@ function stop() {
   revision++;
   chrome.cookies.onChanged.removeListener(onCookieChanged);
   const s = current;
+  if (s?.timers.has("mark")) setMark(s).catch(() => {});
   current = null;
   for (const [ctrl, timer] of controllers) {
     clearTimeout(timer);
@@ -501,7 +502,7 @@ async function lostLink(s) {
   await paint();
 }
 
-async function start(prepared, restoredAccess = false) {
+async function start(prepared, restoredAccess = false, workerStart = false) {
   if (!enabled() || current) return;
   const s = (current = {
     socket: null,
@@ -518,6 +519,8 @@ async function start(prepared, restoredAccess = false) {
     deferredBundles: new Map(),
     // The newest version per site the user chose not to restore.
     dismissed: new Map(),
+    mark: 0,
+    savedMark: 0,
     conflictRevision: 0,
     connectionError: "",
     failedSites: new Set(),
@@ -536,9 +539,12 @@ async function start(prepared, restoredAccess = false) {
   if (ids.length) await chrome.scripting.unregisterContentScripts({ ids });
   guard(s);
   try {
-    s.browserSession = await browserSession();
+    const session = await browserSession();
     guard(s);
+    s.browserSession = session.id;
     await loadState(s, prepared);
+    guard(s);
+    await findRewound(s, session.started, workerStart);
   } catch (e) {
     if (s !== current) return;
     stop();
@@ -1256,7 +1262,7 @@ const ready = (async () => {
   }
   await setToolbarPopup();
   if (enabled()) {
-    await start();
+    await start(undefined, false, true);
   } else {
     chrome.cookies.onChanged.removeListener(onCookieChanged);
     await chrome.alarms.clear(ALARM);
