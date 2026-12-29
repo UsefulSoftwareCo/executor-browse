@@ -12,7 +12,7 @@ target/debug/sq --help
 cargo test --locked --lib
 ```
 
-For a release binary, run `cargo build --release --locked --bin sq`. The [local installer](../install) also installs the build for your user. Browser packaging uses `target/release/sq` unless you select a binary with `SQ_BIN`.
+For a release binary, run `cargo build --release --locked --bin sq`. The [local installer](../install) also installs the build for your user. Browser packaging needs a build [stamped with the current version](../release/browser/README.md#prepare-a-release).
 
 ## How the pieces fit
 
@@ -58,6 +58,7 @@ For installer and site changes, use Bash and Python 3.11+ with `cryptography` 40
 python3 -B tests/auto-release.py
 python3 -B tests/release.py
 python3 -B tests/publish.py
+python3 -B tests/bundled-sq.py
 bash tests/bootstrap.sh
 python3 site/test-site.py
 node --test site/test-setup.mjs site/test-daylight.mjs site/test-browser-demo.mjs site/test-brand.mjs

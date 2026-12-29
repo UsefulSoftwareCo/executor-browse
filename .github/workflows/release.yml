@@ -95,6 +95,7 @@ jobs:
           persist-credentials: false
       - run: python3 tests/release.py
       - run: python3 tests/publish.py
+      - run: python3 tests/bundled-sq.py
       - run: bash tests/bootstrap.sh
       - uses: actions/download-artifact@v8
         with:
