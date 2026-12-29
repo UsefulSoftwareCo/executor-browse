@@ -27,6 +27,36 @@ const execute =
           : method + " failed: " + String(cause),
     });
 
+const openTabs = Effect.map(
+  execute("tabs.list")({ allWindows: true }),
+  (tabs) => new Set(Arr.map(tabs, (tab) => tab.id)),
+);
+
+/**
+ * A page, an agent or another window can close a tab at any moment. Acting on a tab that has
+ * already gone leaves nothing to do. Any other failure is still reported.
+ */
+const unlessGone =
+  <K extends "tabs.focus" | "tabs.reload" | "tabs.stop" | "tabs.setMuted" | "tabs.setPinned">(method: K) =>
+  (params: Params<K>) =>
+    Effect.catch(execute(method)(params), (reason) =>
+      Effect.flatMap(Effect.mapError(openTabs, () => reason), (open) =>
+        params.tabId === undefined || open.has(params.tabId) ? Effect.fail(reason) : Effect.void,
+      ),
+    );
+
+/** The host refuses the whole close when only `nextTabId` has gone, so ask again without it. */
+const closeTab = ({ tabId, nextTabId }: Params<"tabs.close">): Effect.Effect<void, string> =>
+  Effect.catch(execute("tabs.close")(nextTabId === undefined ? { tabId } : { tabId, nextTabId }), (reason) =>
+    Effect.flatMap(Effect.mapError(openTabs, () => reason), (open) => {
+      if (!open.has(tabId)) {
+        return Effect.void;
+      }
+
+      return nextTabId === undefined || open.has(nextTabId) ? Effect.fail(reason) : closeTab({ tabId });
+    }),
+  );
+
 function query<K extends Method>(method: K) {
   const spec = Methods[method];
 
@@ -451,20 +481,20 @@ export const layer = Layer.mergeAll(
   SiteSettings.layer,
   MoveBookmark.layer,
   RunCommand.layer,
-  ReloadTab.layer,
-  StopTab.layer,
+  ReloadTab.toLayer(unlessGone("tabs.reload")),
+  StopTab.toLayer(unlessGone("tabs.stop")),
   SetLayout.layer,
   FocusLayer.layer,
   CreateTab.layer,
-  CloseTab.layer,
-  FocusTab.layer,
+  CloseTab.toLayer(closeTab),
+  FocusTab.toLayer(unlessGone("tabs.focus")),
   MoveTab.layer,
   DuplicateTab.layer,
   Navigate.layer,
   NavAction.layer,
   GoToHistoryIndex.layer,
-  SetMuted.layer,
-  SetPinned.layer,
+  SetMuted.toLayer(unlessGone("tabs.setMuted")),
+  SetPinned.toLayer(unlessGone("tabs.setPinned")),
   SetZoom.layer,
   DiscardTab.layer,
   WakeTab.layer,

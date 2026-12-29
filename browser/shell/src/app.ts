@@ -147,6 +147,30 @@ function pendingAfterUpdate(model: Model, incoming: readonly Shell.Tab[]) {
   return { creating, closing, completed };
 }
 
+/**
+ * Chromium picks the next tab itself once a page with unload handlers has gone, and may pick one
+ * in another Space. Returns the tab the close asked for when that isn't the one now active.
+ */
+function missedTarget(model: Model, incoming: readonly Shell.Tab[], closing: readonly string[]) {
+  const target = model.closingTarget;
+  const before = Option.getOrUndefined(activeTab(model.tabs ?? []));
+  const now = Option.getOrUndefined(activeTab(incoming));
+  const has = (id: string) => Array.some(incoming, (tab) => tab.id === id);
+
+  return before !== undefined &&
+    Array.contains(model.closing, before.id) &&
+    !has(before.id) &&
+    target !== undefined &&
+    has(target) &&
+    !Array.contains(closing, target) &&
+    now?.id !== target &&
+    Array.some(model.tabs ?? [], (tab) => tab.id === now?.id) &&
+    !Array.contains(closing, now?.id ?? "") &&
+    Option.isNone(model.selecting)
+    ? target
+    : undefined;
+}
+
 function activationAfterUpdate(model: Model, incoming: readonly Shell.Tab[], before?: Shell.Tab) {
   const visible = openTabs(incoming, model);
   const now = Option.getOrUndefined(activeTab(visible));
@@ -303,6 +327,7 @@ const ShellAppRoot = Html.component({
       selectionVersion: 0,
       selecting: Option.none(),
       closing: [],
+      unloading: [],
     }).run(
       ...Array.map(shortcuts, (shortcut) => bridge(Shell.RegisterShortcut.make(shortcut))),
       post(Bus.cases.Ready.make({})),
@@ -371,6 +396,12 @@ const ShellAppRoot = Html.component({
           ),
         ),
       ),
+      ...Array.map(model.unloading, ({ tabId }) =>
+        Subscription.make("shell/unloading", tabId, () =>
+          Effect.sleep("2 seconds").pipe(Effect.as(Msg.CloseHeld({ tabId })), Stream.fromEffect),
+        ),
+      ),
+      model.closing.length > 0 && Shell.onDialog(({ tabId }) => Msg.CloseHeld({ tabId })),
       Shell.onTabs((changed, revision) => Msg.TabsChanged({ tabs: changed, revision })),
       Shell.onTabUpdated(({ tab, revision }) => Msg.TabUpdated({ tab, revision })),
       HtmlSubscription.shortcuts([
@@ -566,12 +597,16 @@ const ShellAppRoot = Html.component({
         : closed.run(bridge(Shell.Navigate.make({ tabId: box.tabId, url: absolute(url) })));
     };
 
+    /** A tab picked while others are still closing is the one to end up on. */
+    const afterClosing = (tabId: string) => (m.closing.length === 0 ? undefined : tabId);
+
     const focus = (tabId: string, claim = false) => {
       const leaving = m.omnibox.kind !== "idle";
 
       const next = {
         ...m,
         activeSpaceId: incognito ? defaultContextId : contextOf(tabId),
+        closingTarget: afterClosing(tabId),
         omnibox: leaving ? clearedOmnibox(m.omnibox) : m.omnibox,
         selecting: Option.filter(m.selecting, (selection) => selection.id === tabId),
       };
@@ -604,7 +639,13 @@ const ShellAppRoot = Html.component({
           : { id: tabId, from, pending: Array.append(prior.pending ?? [], prior.id) };
 
       const version = m.selectionVersion + 1;
-      const next = { ...m, selectionVersion: version, selecting: Option.some(selecting) };
+
+      const next = {
+        ...m,
+        selectionVersion: version,
+        selecting: Option.some(selecting),
+        closingTarget: afterClosing(tabId),
+      };
 
       return (m.omnibox.kind !== "idle" ? dismissOmnibox(next) : $.set(next)).run(
         Shell.FocusTab.make({ tabId }).pipe(
@@ -644,6 +685,7 @@ const ShellAppRoot = Html.component({
         splitDrag: null,
         pendingSplit: undefined,
         selecting: Option.none(),
+        closingTarget: undefined,
       };
 
       return (m.omnibox.kind === "idle" ? $.set(next) : dismissOmnibox(next)).run(...change);
@@ -697,6 +739,36 @@ const ShellAppRoot = Html.component({
         closing: [...next.closing, ...fresh],
         closingTarget: nextTabId ?? next.closingTarget,
       }).run(...closes);
+    };
+
+    /** Stops hiding a tab whose close is over, whether or not it went. */
+    const releaseClosing = (
+      { tabId, previousSplit, targetSpaceId }: Model["unloading"][number],
+      reason?: string,
+    ) => {
+      const closing = Array.filter(m.closing, (id) => id !== tabId);
+
+      const next = {
+        ...m,
+        closing,
+        closingTarget: closing.length === 0 ? undefined : m.closingTarget,
+        unloading: Array.filter(m.unloading, (item) => item.tabId !== tabId),
+      };
+
+      const visible = openTabs(listed, next);
+      const restored = Option.getOrUndefined(activeTab(visible));
+
+      if (restored !== undefined && Array.contains(m.closing, tabId)) {
+        if (restored.id === tabId && m.activeSpaceId === targetSpaceId) {
+          next.activeSpaceId = restored.contextId;
+        }
+
+        if (m.split === null && inSplit(previousSplit, tabId) && restored.contextId === next.activeSpaceId) {
+          next.split = splitAfterUpdate({ ...next, split: previousSplit }, visible, restored).split;
+        }
+      }
+
+      return reason === undefined ? next : $.set(next).run(notify(reason, true));
     };
 
     const nextFocus = (tabId: string) => {
@@ -946,29 +1018,19 @@ const ShellAppRoot = Html.component({
         ExitSplit: () => ({ ...m, split: null, splitDrag: null, pendingSplit: undefined }),
         Failed: ({ reason }) => $.run(notify(reason, true)),
         CloseFinished: ({ tabId, reason, previousSplit, targetSpaceId }) => {
-          // Chromium flushes a completed removal before replying. A beforeunload prompt
-          // can leave the tab live, in which case a later Leave gets its own snapshot.
-          const closing = Array.filter(m.closing, (id) => id !== tabId);
-          const next = { ...m, closing, closingTarget: closing.length === 0 ? undefined : m.closingTarget };
-          const visible = openTabs(listed, next);
-          const restored = Option.getOrUndefined(activeTab(visible));
+          const entry = { tabId, previousSplit, targetSpaceId };
 
-          if (restored !== undefined && Array.contains(m.closing, tabId)) {
-            if (restored.id === tabId && m.activeSpaceId === targetSpaceId) {
-              next.activeSpaceId = restored.contextId;
-            }
-
-            if (
-              m.split === null &&
-              inSplit(previousSplit, tabId) &&
-              restored.contextId === next.activeSpaceId
-            ) {
-              next.split = splitAfterUpdate({ ...next, split: previousSplit }, visible, restored).split;
-            }
-          }
-
-          return reason === undefined ? next : $.set(next).run(notify(reason, true));
+          // The host answers before a page with unload handlers has gone. Showing its row again
+          // until then would put it back under the pointer, ready to be closed twice.
+          return reason === undefined && Array.contains(m.closing, tabId)
+            ? { ...m, unloading: [...m.unloading, entry] }
+            : releaseClosing(entry, reason);
         },
+        CloseHeld: ({ tabId }) =>
+          Option.match(
+            Array.findFirst(m.unloading, (item) => item.tabId === tabId),
+            { onNone: () => m, onSome: (entry) => releaseClosing(entry) },
+          ),
         Received: ({ message }) =>
           Match.value(message).pipe(
             Match.tags({
@@ -1208,8 +1270,16 @@ const ShellAppRoot = Html.component({
             return m;
           }
 
-          const incoming = reconcileTabs(listed, event.tabs);
-          const { creating, closing, completed } = pendingAfterUpdate(m, incoming);
+          const { creating, closing, completed } = pendingAfterUpdate(m, event.tabs);
+          const missed = missedTarget(m, event.tabs, closing);
+
+          const incoming = reconcileTabs(
+            listed,
+            missed === undefined
+              ? event.tabs
+              : Array.map(event.tabs, (tab) => ({ ...tab, active: tab.id === missed })),
+          );
+
           const activation = activationAfterUpdate(m, incoming, active);
           const { visible, now, activated, revealPin } = activation;
           const { split, pendingSplit, focus } = splitAfterUpdate(m, visible, now);
@@ -1232,6 +1302,7 @@ const ShellAppRoot = Html.component({
             creating,
             closing,
             closingTarget: closing.length === 0 ? undefined : m.closingTarget,
+            unloading: Array.filter(m.unloading, ({ tabId }) => Array.contains(closing, tabId)),
           };
 
           const changed = leavesOmnibox(m.omnibox, tabs, incoming, activation, next.selecting)
@@ -1260,7 +1331,11 @@ const ShellAppRoot = Html.component({
                 )
               : sync;
 
-          return focus === undefined ? revealed : revealed.run(bridge(Shell.FocusTab.make({ tabId: focus })));
+          const focusing = focus ?? missed;
+
+          return focusing === undefined
+            ? revealed
+            : revealed.run(bridge(Shell.FocusTab.make({ tabId: focusing })));
         },
         TabUpdated: ({ tab, revision }) => {
           if (revision !== undefined && revision < m.tabsRevision) {

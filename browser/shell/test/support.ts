@@ -123,6 +123,10 @@ export function recordingBridge(native: NativeStubs = {}, downloads: readonly Sh
   return { bridge, calls, emit, install, listeners };
 }
 
+/** The host's prompt when a closing page asks whether to leave. */
+export const askToLeave = (tabId: string) =>
+  Shell.Event.cases.DialogRequested.make({ dialogId: "leave", tabId, kind: "beforeunload", message: "" });
+
 /** TestHost records the toast mount. Deliver the browser's transition completion only after dismissal. */
 export const finishToastExit = Effect.gen(function* () {
   const { host } = yield* TestHost.TestHost;
