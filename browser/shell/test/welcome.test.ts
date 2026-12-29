@@ -1,17 +1,20 @@
+// @vitest-environment happy-dom
+// @vitest-environment-options {"url": "http://shell.test/"}
 import { expect, it } from "@effect/vitest";
-import { Array } from "effect";
-import { HtmlScene } from "effect/ui/html/testing";
-import { Locator } from "effect/ui/testing";
-import type { Shell } from "@squishy/shell";
+import { Array, Effect, Layer } from "effect";
+import { HtmlScene, TestGlobalEvents, TestHtmlHost } from "effect/ui/html/testing";
+import { Locator, TestHost } from "effect/ui/testing";
+import { Shell } from "@squishy/shell";
 import { SpaceName } from "../src/space-name.ts";
 import { ShellApp } from "../src/app.ts";
 import { BrowserImport, BrowserImportEvents } from "../src/browser-import.ts";
-import { LoadWorkspace, SavePreferences } from "../src/persist.ts";
+import { LoadWorkspace, SavePreferences, WorkspaceClient, workspaceLayer } from "../src/persist.ts";
 import { defaults } from "../src/workspace.ts";
 import { Msg } from "../src/model.ts";
 import { watchBar } from "../src/new-tab.ts";
 import { shortcutLabel } from "../src/shortcuts.ts";
 import { settingsUrl } from "../src/tabs.ts";
+import { memoryBus, recordingBridge } from "./support.ts";
 
 const props = { viewport: { width: 1040, height: 720 }, origin: "squishy-shell://app", native: true };
 
@@ -108,7 +111,8 @@ it("first run offers one action per task without a second address field", () => 
   scene.expect(label("Bookmarks Bar")).toBeAbsent();
   scene.expect(label("Search or enter an address")).toBeAbsent();
   scene.expect(Locator.attr("type", "checkbox")).toBeAbsent();
-  scene.expect(Locator.inside(welcome, Locator.tag("button"))).toHaveCount(3);
+  scene.expect(Locator.inside(welcome, Locator.tag("li"))).toHaveCount(3);
+  scene.expect(label("Dismiss setup shortcuts")).toHaveCount(1);
   scene.expect(Locator.text("Import from another browser", { exact: true })).toHaveCount(1);
   scene.expect(Locator.text("Sync devices", { exact: true })).toHaveCount(1);
   scene.click(Locator.text("Connect an agent", { exact: true }));
@@ -200,25 +204,95 @@ it("only checks connected agents and paired devices, including offline peers", (
   expect(checked("Sync devices")).toBe(false);
 });
 
-it("replaces the Executor Browse mark with recent sites and collapses setup below them across tabs", () => {
+it("replaces the Executor Browse mark with recent sites and keeps setup open below them across tabs", () => {
   const other = { ...tab, id: "other", active: false, index: 1, url: visit.url };
   const regular = start(state, [tab, other]).loaded("history", []);
   const mark = Locator.className("new-tab-mark");
   regular.expect(mark).toHaveCount(1);
-  regular.expect(label("Dismiss setup")).toBeAbsent();
   regular.loaded("history", [visit]);
   regular.expect(mark).toBeAbsent();
   regular.expect(label("Example")).toHaveCount(1);
   regular.expect(Locator.text("Setup shortcuts", { exact: true })).toHaveCount(1);
-  expect(regular.get(welcome).tag).toBe("details");
-  expect(regular.get(welcome).attrs?.open).toBeUndefined();
+  regular.expect(Locator.tag("details")).toBeAbsent();
+  regular.expect(Locator.inside(welcome, Locator.tag("li"))).toHaveCount(3);
   regular.expect(welcome).toHaveCount(1);
-  regular.expect(label("Dismiss setup")).toBeAbsent();
   regular.loaded("history", []);
   regular.expect(mark).toHaveCount(1);
   regular.expect(Locator.className("top-sites")).toBeAbsent();
   regular.expect(welcome).toHaveCount(1);
 });
+
+it.live("dismissing setup lasts across tabs, windows and restarts until Settings brings it back", () =>
+  Effect.gen(function* () {
+    let prefs: unknown = null;
+
+    const { emit, install } = recordingBridge({
+      "window.setTrafficLights": () => undefined,
+      "shellStorage.loadPrefs": () => prefs,
+      "shellStorage.savePrefs": ({ prefs: saved }) => {
+        prefs = saved;
+        emit(Shell.Event.cases.ShellPrefsChanged.make({ prefs: saved, updatedAt: 1 }));
+
+        return { ok: true, updatedAt: 1 };
+      },
+      "spaces.list": () => ({ spaces: [] }),
+    });
+
+    yield* install;
+    const { layer } = yield* memoryBus;
+    yield* Effect.promise(() => Shell.invoke("tabs.create", { url: "about:blank" }));
+
+    const session = <A, E, R>(use: Effect.Effect<A, E, R>) =>
+      use.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            Shell.layer,
+            workspaceLayer.pipe(Layer.provideMerge(WorkspaceClient.forHost(true))),
+            layer,
+            TestGlobalEvents.layer,
+            TestHtmlHost.layer(),
+          ).pipe(Layer.provideMerge(TestHost.layer())),
+        ),
+      );
+
+    const window = Effect.tap(TestHost.mount(ShellApp, props), () => TestHost.settle);
+    const setting = label("Show setup shortcuts on new tabs");
+
+    yield* session(
+      Effect.gen(function* () {
+        const first = yield* window;
+        const second = yield* window;
+        expect(second.all(welcome)).toHaveLength(1);
+        Locator.fire(first.get(label("Dismiss setup shortcuts")), "click");
+        yield* TestHost.settle;
+        expect(first.all(welcome)).toHaveLength(0);
+        expect(second.all(welcome)).toHaveLength(0);
+        expect(prefs).toMatchObject({ setupDismissed: true });
+      }),
+    );
+
+    yield* session(
+      Effect.gen(function* () {
+        const restarted = yield* window;
+        expect(restarted.all(welcome)).toHaveLength(0);
+        restarted.send(Msg.OpenAgentSettings());
+        yield* TestHost.settle;
+        Locator.fire(restarted.get(Locator.text("All settings", { exact: true })), "click");
+        yield* TestHost.settle;
+        Locator.fire(restarted.get(Locator.text("Advanced", { exact: true })), "click");
+        yield* TestHost.settle;
+        expect(restarted.get(setting).attrs?.["aria-checked"]).toBe("false");
+        Locator.fire(restarted.get(setting), "click");
+        yield* TestHost.settle;
+        expect(restarted.get(setting).attrs?.["aria-checked"]).toBe("true");
+        expect(prefs).toMatchObject({ setupDismissed: false });
+        restarted.send(Msg.NewTab({ contextId: "default" }));
+        yield* TestHost.settle;
+        expect(restarted.all(welcome)).toHaveLength(1);
+      }),
+    );
+  }),
+);
 
 it("hides setup and personal history in Incognito", () => {
   const incognito = start({ ...state, incognito: true }).loaded("history", [visit]);
