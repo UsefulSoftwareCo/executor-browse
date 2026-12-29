@@ -12,6 +12,8 @@ pub mod transfer;
 
 #[cfg(not(target_os = "ios"))]
 pub mod browser;
+#[cfg(all(unix, not(target_os = "ios")))]
+mod leftover;
 #[cfg(not(target_os = "ios"))]
 pub mod mcp;
 #[cfg(not(target_os = "ios"))]
