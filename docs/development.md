@@ -12,7 +12,7 @@ target/debug/sq --help
 cargo test --locked --lib
 ```
 
-For a release binary, run `cargo build --release --locked --bin sq`. The [local installer](../install) also installs the build for your user. Browser packaging uses `target/release/sq` unless you select a binary with `SQ_BIN`.
+For a release binary, run `cargo build --release --locked --bin sq`. The [local installer](../install) also installs the build for your user. Browser packaging needs a build [stamped with the current version](../release/browser/README.md#prepare-a-release).
 
 ## How the pieces fit
 

@@ -38,9 +38,8 @@ def check(binary, expected):
         version = "another version"
     if version != expected:
         raise ValueError(
-            f"{binary} is {version}, but this checkout is sq {expected}. Build it here with "
-            f"`python3 release/sq/version.py --stamp {expected}` and `cargo build --release "
-            "--locked --bin sq`, or use the published build of that version."
+            f"{binary} is {version}, but this checkout is sq {expected}. Build that version as "
+            "release/browser/README.md describes, or use its published build."
         )
 
 

@@ -60,7 +60,10 @@ Push-Location browser\shell
 bun run build
 Pop-Location
 cargo test --locked --release --lib --bin sq
+$sq = python -B release\sq\version.py
+python -B release\sq\version.py --stamp $sq
 cargo build --locked --release --bin sq
+git checkout -- Cargo.toml Cargo.lock
 python -B browser\chromium\tools\test_package_windows.py
 ```
 

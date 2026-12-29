@@ -38,7 +38,17 @@ bun install --frozen-lockfile &&
   (cd browser/shell && bun run build)
 ```
 
-Packaging requires the compiled Rust `sq` sidecar (the unified daemon and CLI). Set `SQ_BIN=/path/to/sq` to package a specific binary, or run `cargo build --release` at the repository root to produce `target/release/sq`. Packaging fails without one, or with one that wasn’t built from this checkout’s `sq` version. Run `python3 release/sq/version.py` to see it. The app keeps this copy until its next release. The install guide checks for the bundled executable and the browser’s `browser_action` tool before offering terminal control.
+Packaging requires the compiled Rust `sq` sidecar (the unified daemon and CLI) in the version this checkout produces. The app keeps that copy until its next release, so packaging refuses any other. `Cargo.toml` holds only the start of the series. Stamp the version into a copy of the source and build there:
+
+```sh
+version=$(python3 release/sq/version.py)
+sq_source=$(mktemp -d)
+git archive HEAD | tar x -C "$sq_source"
+(cd "$sq_source" && python3 release/sq/version.py --stamp "$version" && cargo build --release --locked --bin sq)
+export SQ_BIN="$sq_source/target/release/sq"
+```
+
+The published build of the same version works too. Without `SQ_BIN`, packaging uses `target/release/sq`. The install guide checks for the bundled executable and the browser’s `browser_action` tool before offering terminal control.
 
 - Follow the [Sparkle guide](sparkle.md) for Apple silicon. Embed the update public key, sign and notarize the app and disk image, then generate the signed appcast from the staged downloads. Test a real upgrade and relaunch on a Mac.
 - Follow the [APT guide](apt.md) for Linux x86-64. Keep Debian packages outside the catalog input. Test the portable archive with `release/browser/test-linux-package.sh <archive>`. Verify signed upgrades and rollback.
