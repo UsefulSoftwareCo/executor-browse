@@ -103,6 +103,7 @@ export const Msg = UiSchema.TaggedEnum({
   OpenImport: {},
   CloseImport: {},
   ImportResult: { completed: S.Boolean },
+  ShowSetup: { shown: S.Boolean },
   ImportExtension: { extensionId: S.String },
   HostingChanged: {},
   AgentAccessChanged: {},

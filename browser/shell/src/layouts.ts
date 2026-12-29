@@ -774,10 +774,15 @@ export function browserView(h: H, m: Model, live: Live) {
                       openRevision: m.settingsOpen?.revision,
                       previewSpaces: m.native ? undefined : spaceList(live.tabs, m.spaces),
                       canImport: m.preferences === "ready" && live.incognito === false,
+                      setupShown:
+                        m.preferences === "ready" && live.incognito === false
+                          ? m.setupDismissed !== true
+                          : undefined,
                     },
                     onEmit: {
                       Closed: () => Msg.CloseTab({ tabId: item.id }),
                       Import: () => Msg.OpenImport(),
+                      ShowSetup: ({ shown }) => Msg.ShowSetup({ shown }),
                     },
                   })
                 : blank

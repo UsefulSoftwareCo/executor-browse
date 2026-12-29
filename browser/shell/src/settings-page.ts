@@ -84,6 +84,7 @@ const Msg = UiSchema.TaggedEnum({
   Navigate: { section: Section, reopen: S.optionalKey(S.Boolean) },
   Close: {},
   Import: {},
+  ShowSetup: { shown: S.Boolean },
   Review: { requestId: S.String },
   CloseReview: {},
   FocusRequests: {},
@@ -140,7 +141,7 @@ const Msg = UiSchema.TaggedEnum({
   Failed: { reason: S.String },
 });
 
-const Events = UiSchema.TaggedEnum({ Closed: {}, Import: {} });
+const Events = UiSchema.TaggedEnum({ Closed: {}, Import: {}, ShowSetup: { shown: S.Boolean } });
 
 export const refreshAccess = Command.make("shell/RefreshAccess", {}, () => Shell.ListClients.invalidate());
 
@@ -1512,6 +1513,22 @@ function invitation(h: H, setup: Setup, pairing: typeof Pairing.Type) {
     );
 }
 
+function newTabs(h: H, setupShown: boolean) {
+  return h.section.children(
+    h.h3(icon(h, "plus"), "New Tabs"),
+    h.div
+      .class("settings-row")
+      .children(
+        h.b("Show setup shortcuts"),
+        h.button
+          .attr("role", "switch")
+          .attr("aria-label", "Show setup shortcuts on new tabs")
+          .attr("aria-checked", setupShown ? "true" : "false")
+          .on("click", Msg.ShowSetup({ shown: !setupShown })),
+      ),
+  );
+}
+
 function customization(
   h: H,
   ui: AsyncResult.AsyncResult<Shell.UiSource, string>,
@@ -1580,6 +1597,7 @@ const Settings = Html.component({
     focusRequests: S.optionalKey(S.Boolean),
     previewSpaces: WorkspaceSpace.pipe(S.Array, S.optional),
     canImport: S.optionalKey(S.Boolean),
+    setupShown: S.optional(S.Boolean),
   }),
   restore: false,
   model: S.Struct({
@@ -1697,6 +1715,7 @@ const Settings = Html.component({
     CloseReview: ($) => $.evolve({ reviewId: null, error: "" }),
     Close: ($) => $.emit(Events.Closed()),
     Import: ($) => $.emit(Events.Import()),
+    ShowSetup: ($, { shown }) => $.emit(Events.ShowSetup({ shown })),
     RefreshAccess: ($) => $.run(refreshAccess.make().pipe(Command.asNoop)),
     CheckRequests: ($) =>
       $.evolve({ setup: { ...$.model.setup, checked: true } }).run(refreshAccess.make().pipe(Command.asNoop)),
@@ -2224,6 +2243,7 @@ const Settings = Html.component({
             m.section === "sync" && sync,
             m.section === "identities" &&
               (identityList || h.section(h.h3("Identities"), h.small("Identities unavailable"))),
+            m.section === "advanced" && h.props.setupShown !== undefined && newTabs(h, h.props.setupShown),
             m.section === "advanced" && customization(h, ui, m.dir, m.busy),
             status?.cookieEncryptionAvailable === false &&
               h.small

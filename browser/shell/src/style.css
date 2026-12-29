@@ -1248,6 +1248,7 @@ html.overlay-page body {
   margin-bottom: auto;
 }
 .welcome {
+  position: relative;
   flex: none;
   width: min(390px, 100%);
   margin: 16px auto auto;
@@ -1259,7 +1260,13 @@ html.overlay-page body {
   line-height: 1.25;
   letter-spacing: -0.035em;
   margin: 0 0 8px;
+  padding-inline: 34px;
   text-align: center;
+}
+.welcome-dismiss {
+  position: absolute;
+  top: 0;
+  right: 18px;
 }
 .welcome-hint {
   color: var(--muted);
@@ -1280,16 +1287,13 @@ html.overlay-page body {
   list-style: none;
   text-align: left;
 }
-.welcome-returning summary {
-  cursor: pointer;
-  text-align: center;
-  padding: 10px;
-  font-size: 14px;
+.welcome-returning h2 {
   color: var(--muted);
-}
-.welcome-returning summary:focus-visible {
-  outline: 2px solid var(--accent);
-  border-radius: 8px;
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 28px;
+  margin: 0 0 6px;
+  text-align: center;
 }
 .welcome-setup button:hover {
   background: var(--hover);
@@ -1341,6 +1345,9 @@ html.overlay-page body {
   .welcome {
     margin-top: 6px;
     padding: 0 6px 6px;
+  }
+  .welcome-dismiss {
+    right: 6px;
   }
   .welcome h1 {
     margin-bottom: 4px;

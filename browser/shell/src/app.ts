@@ -1369,6 +1369,7 @@ const ShellAppRoot = Html.component({
             ? customize({ completedSetup: [...steps, "import"] }).run(refreshed)
             : $.run(refreshed);
         },
+        ShowSetup: ({ shown }) => customize({ setupDismissed: !shown }),
         ImportExtension: ({ extensionId }) =>
           /^[a-p]{32}$/.test(extensionId)
             ? $.run(
