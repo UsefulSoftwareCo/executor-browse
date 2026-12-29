@@ -5,6 +5,7 @@ pub mod bundles;
 pub mod crypto;
 pub mod daemon;
 pub mod items;
+pub mod local_sites;
 pub mod p2p;
 pub mod protocol;
 pub mod sync;

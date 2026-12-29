@@ -447,6 +447,23 @@ base::expected<HttpCall, std::string> Translate(std::string_view method,
   if (method == "hosting.stop") {
     return Call("POST", "hosting/stop");
   }
+  if (method == "hosting.setLocalSites") {
+    base::DictValue body;
+    if (const base::Value* google = params.Find("google")) {
+      if (!google->is_bool()) {
+        return Fail("google must be boolean");
+      }
+      body.Set("google", google->GetBool());
+    }
+    if (const base::Value* sites = params.Find("sites")) {
+      if (!sites->is_list() ||
+          !std::ranges::all_of(sites->GetList(), &base::Value::is_string)) {
+        return Fail("sites must be a list of names");
+      }
+      body.Set("sites", sites->Clone());
+    }
+    return Call("POST", "hosting/local-sites", std::move(body));
+  }
   if (method == "hosting.pair") {
     base::DictValue body;
     if (!CopyVaultIds(params, body)) {
@@ -599,6 +616,15 @@ base::expected<base::DictValue, std::string> PublicReply(
         {"enabled", "running", "localBackendRunning", "transportReady",
          "cookieEncryptionAvailable", "repairRequired", "remoteOnline",
          "remoteRejected", "restoreRequired", "pairingActive", "irohOnline"});
+    if (const base::DictValue* local = response.FindDict("localSites")) {
+      result.Set("localSites",
+                 base::DictValue()
+                     .Set("google", local->FindBool("google").value_or(false))
+                     .Set("sites", CopyStrings(*local, "sites")));
+    }
+    if (response.contains("boundSites")) {
+      result.Set("boundSites", CopyStrings(response, "boundSites"));
+    }
     if (response.contains("pairedDevices")) {
       result.Set("pairedDevices",
                  CopyList(response, "pairedDevices", {"deviceId", "address"}));

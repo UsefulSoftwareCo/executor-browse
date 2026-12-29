@@ -105,6 +105,7 @@ inline constexpr const char* kProxiedMethods[] = {
     "hosting.getStatus",
     "hosting.setEnabled",
     "hosting.stop",
+    "hosting.setLocalSites",
     "hosting.pair",
     "hosting.connect",
     "hosting.disconnect",

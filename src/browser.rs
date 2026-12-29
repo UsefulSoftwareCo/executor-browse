@@ -963,6 +963,8 @@ fn valid_site_key(site: &str) -> Result<String> {
 struct ProtectedSites {
     observer: Option<(String, BrowserObserverRef)>,
     path: PathBuf,
+    /// Sites the person keeps on this device count as protected too.
+    store: Option<SyncStore>,
     state: Arc<RwLock<ProtectedState>>,
 }
 
@@ -980,6 +982,7 @@ impl ProtectedSites {
         let sites = Self {
             observer: None,
             path: profile_dir.join(PROTECTED_SITES_FILE),
+            store: None,
             state: Arc::default(),
         };
         // A damaged file is remembered (see `reload`), never read as an empty list.
@@ -987,6 +990,11 @@ impl ProtectedSites {
             eprintln!("[Executor Browse] {err:#}");
         }
         sites
+    }
+
+    fn with_store(mut self, store: SyncStore) -> Self {
+        self.store = Some(store);
+        self
     }
 
     fn notify_change(&self) {
@@ -1123,14 +1131,24 @@ impl ProtectedSites {
         if let Some(reason) = &state.damaged {
             bail!("{reason}. Sync of headless cookies is paused until it is fixed");
         }
-        Ok(state.sites.keys().cloned().collect())
+        let mut keys: BTreeSet<String> = state.sites.keys().cloned().collect();
+        if let Some(store) = &self.store {
+            keys.extend(store.local_sites().keys());
+        }
+        Ok(keys)
     }
 
     /// Whether `site` stays on this device. Every site does while the list is damaged.
     fn contains(&self, site: &str) -> bool {
         let state = self.state.read().expect("protected sites");
         state.damaged.is_some()
-            || valid_site_key(site).is_ok_and(|key| state.sites.contains_key(&key))
+            || valid_site_key(site).is_ok_and(|key| {
+                state.sites.contains_key(&key)
+                    || self
+                        .store
+                        .as_ref()
+                        .is_some_and(|s| s.local_sites().contains(&key))
+            })
     }
 
     /// Protects `site`, or upgrades its record. The first source is kept, the status only rises
@@ -2511,7 +2529,7 @@ impl VaultBrowser {
         Self {
             vault_id: vault_id.to_string(),
             state: Arc::new(Mutex::new(None)),
-            protected: ProtectedSites::open(&profile_dir),
+            protected: ProtectedSites::open(&profile_dir).with_store(store.clone()),
             profile_dir,
             store,
             headed,

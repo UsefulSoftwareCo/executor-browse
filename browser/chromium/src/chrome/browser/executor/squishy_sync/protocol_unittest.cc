@@ -548,7 +548,17 @@ TEST(SquishySyncProtocol, WelcomeAndSpaces) {
   EXPECT_EQ("node", welcome->node_id);
   ASSERT_EQ(1u, welcome->vault_ids.size());
   EXPECT_EQ("personal", welcome->vault_ids[0]);
+  EXPECT_TRUE(welcome->local_sites.empty());
   EXPECT_FALSE(ParseWelcome(Json(R"({"protocolVersion": 2, "nodeId": "n"})")));
+
+  // Only whole site keys count: a host or a typo must not protect less than
+  // it seems to.
+  welcome = ParseWelcome(Json(R"({
+    "tag": "Welcome", "protocolVersion": 1, "nodeId": "node",
+    "localSites": ["google.com", "google.co.uk", "mail.google.com", "", 7]})"));
+  ASSERT_TRUE(welcome);
+  EXPECT_EQ((std::set<std::string>{"google.co.uk", "google.com"}),
+            welcome->local_sites);
 
   // Space and context ids are the v4 UUIDs the vault mints.
   const std::string context = "0f8fad5b-d9cb-469f-a165-70867728950e";

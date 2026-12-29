@@ -5,7 +5,7 @@ import { Methods, Shell, ShellEvent, type Method, type Params, type ShellBridge 
 it("validates the method table, recursive bookmarks, geometry and event discriminants without a DOM", () => {
   Shell.registerShellElements();
   expect(Shell.isNativeShell()).toBe(false);
-  expect(Struct.keys(Methods)).toHaveLength(114);
+  expect(Struct.keys(Methods)).toHaveLength(115);
   expect(Struct.keys(Methods)).toContain("browserImport.list");
   expect(Struct.keys(Methods)).toContain("browserImport.inspect");
   expect(Struct.keys(Methods)).toContain("browserImport.run");

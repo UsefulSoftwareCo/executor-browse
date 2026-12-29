@@ -118,6 +118,10 @@ const Msg = UiSchema.TaggedEnum({
   Forget: {},
   Enable: { enabled: S.Boolean },
   Stop: {},
+  LocalSite: { value: S.String },
+  KeepGoogle: { keep: S.Boolean },
+  KeepSite: {},
+  SyncSite: { site: S.String },
   StopOptions: { open: S.Boolean },
   CopyDeviceId: { id: S.String },
   Setup: { open: S.Boolean },
@@ -1513,6 +1517,82 @@ function invitation(h: H, setup: Setup, pairing: typeof Pairing.Type) {
     );
 }
 
+/** The site a person means by a name or a pasted address. The companion reduces it to its domain. */
+function siteName(input: string) {
+  const value = Str.trim(input);
+  const url = URL.canParse(value) ? value : "https://" + value;
+  const host = URL.canParse(url) ? new URL(url).hostname : "";
+  return host.includes(".") ? host.replace(/^www\./, "") : undefined;
+}
+
+function localSites(h: H, status: Shell.HostingStatus, m: { readonly busy: boolean; readonly localSite: string }) {
+  const local = status.localSites;
+  if (local === undefined) return undefined;
+  const bound = Array.filter(
+    status.boundSites ?? [],
+    (site) => !local.sites.includes(site) && !(local.google && site === "google.com"),
+  );
+
+  return h.div.class("local-sites").children(
+    h.b("Keep on this device"),
+    h.small(
+      "Sign-ins and saved data for these sites don’t sync, so sign in once on each device. Bookmarks and history still sync.",
+    ),
+    h.div.class("settings-row").children(
+      h.div.children(
+        h.b("Google and YouTube"),
+        h.small(
+          local.google
+            ? "Google can end a sign-in that is shared between devices."
+            : "Your sign-in syncs to paired devices. Google can end a shared sign-in.",
+        ),
+      ),
+      h.button
+        .attr("role", "switch")
+        .attr("aria-label", "Keep Google and YouTube on this device")
+        .attr("aria-checked", local.google ? "true" : "false")
+        .disabled(m.busy)
+        .on("click", Msg.KeepGoogle({ keep: !local.google })),
+    ),
+    ...Array.map(local.sites, (site) =>
+      h.div
+        .key(site)
+        .class("settings-row")
+        .children(
+          h.b(site),
+          h.button
+            .disabled(m.busy)
+            .attr("aria-label", "Sync " + site + " again")
+            .on("click", Msg.SyncSite({ site }))
+            .children("Sync again"),
+        ),
+    ),
+    ...Array.map(bound, (site) =>
+      h.div
+        .key("bound-" + site)
+        .class("settings-row")
+        .children(
+          h.div.children(h.b(site), h.small("This site tied your sign-in to this device. It can’t sync.")),
+        ),
+    ),
+    h.div
+      .class("settings-form", "local-site-form")
+      .children(
+        h.input
+          .attr("aria-label", "Site to keep on this device")
+          .attr("placeholder", "example.com")
+          .attr("autocomplete", "off")
+          .attr("spellcheck", "false")
+          .value(m.localSite)
+          .on("input", ({ value }) => Msg.LocalSite({ value })),
+        h.button
+          .disabled(m.busy || siteName(m.localSite) === undefined)
+          .on("click", Msg.KeepSite())
+          .children("Keep here"),
+      ),
+  );
+}
+
 function newTabs(h: H, setupShown: boolean) {
   return h.section.children(
     h.h3(icon(h, "plus"), "New Tabs"),
@@ -1569,6 +1649,7 @@ const emptySection = {
   name: "",
   dir: "",
   vaultName: "",
+  localSite: "",
   pairVaultIds: [],
   tokenVaultIds: [],
   issued: null,
@@ -1606,6 +1687,7 @@ const Settings = Html.component({
     name: S.String,
     dir: S.String,
     vaultName: S.String,
+    localSite: S.String,
     pairVaultIds: S.Array(S.String),
     // Only an explicit choice of all current and future Identities sets null.
     tokenVaultIds: S.NullOr(S.Array(S.String)),
@@ -1997,6 +2079,41 @@ const Settings = Html.component({
         finish(Shell.SetHostingEnabled.make({ enabled }), null),
       ),
     Stop: ($) => $.evolve({ busy: true, stopOptions: false }).run(finish(Shell.StopHosting.make({}), null)),
+    LocalSite: ($, { value }) => $.evolve({ localSite: value }),
+    KeepGoogle: ($, { keep }) =>
+      $.model.busy
+        ? $.model
+        : $.evolve({ busy: true }).run(
+            finish(
+              Shell.SetLocalSites.make({ google: keep }),
+              keep ? "Google stays on this device" : "Google syncs again",
+            ),
+          ),
+    KeepSite: ($) => {
+      const site = siteName($.model.localSite);
+      const local = AsyncResult.isSuccess($.queries.hosting) ? $.queries.hosting.value.localSites : undefined;
+
+      return $.model.busy || site === undefined || local === undefined
+        ? $.model
+        : $.evolve({ busy: true, localSite: "" }).run(
+            finish(
+              Shell.SetLocalSites.make({ sites: Array.dedupe([...local.sites, site]) }),
+              site + " stays on this device",
+            ),
+          );
+    },
+    SyncSite: ($, { site }) => {
+      const local = AsyncResult.isSuccess($.queries.hosting) ? $.queries.hosting.value.localSites : undefined;
+
+      return $.model.busy || local === undefined
+        ? $.model
+        : $.evolve({ busy: true }).run(
+            finish(
+              Shell.SetLocalSites.make({ sites: Array.filter(local.sites, (s) => s !== site) }),
+              site + " syncs again",
+            ),
+          );
+    },
     Directory: ($, { value }) => $.evolve({ dir: value }),
     Apply: ($) =>
       $.evolve({ busy: true }).run(
@@ -2074,6 +2191,7 @@ const Settings = Html.component({
           ? [h.h3(icon(h, "sync"), "Sync"), h.small(host.waiting ? "Checking sync…" : "Sync unavailable")]
           : hosting(h, status, m, vaults),
         conflictsSection(h, conflicts, m.busy),
+        status !== undefined && localSites(h, status, m),
         !AsyncResult.isInitial(host) &&
           h.details
             .class("agent-help")

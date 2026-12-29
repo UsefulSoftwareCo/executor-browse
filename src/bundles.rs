@@ -1169,6 +1169,37 @@ fn load_conflict_bundle(tx: &Connection, keys: &VaultKeys, id: &str) -> Result<S
     keys.open_json(&conflict_purpose(id), &sealed)
 }
 
+/// Hands `visit` the native IndexedDB manifests of `site`'s saved version and conflicts.
+pub(crate) fn site_bundle_blobs(
+    tx: &Connection,
+    ctx: &Ctx,
+    vault: &str,
+    site: &str,
+    mut visit: impl FnMut(&Value),
+) -> Result<()> {
+    let keys = ctx.keys(vault)?;
+    let mut bundles: Vec<SiteBundle> = load_head(tx, &keys, vault, site)?
+        .map(|h| h.bundle)
+        .into_iter()
+        .collect();
+    let conflicts: Vec<String> = tx
+        .prepare(
+            "SELECT conflict_id FROM site_conflicts
+             WHERE vault_id = ?1 AND site_key = ?2 AND bundle_enc IS NOT NULL",
+        )?
+        .query_map(params![vault, site], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for id in conflicts {
+        bundles.push(load_conflict_bundle(tx, &keys, &id)?);
+    }
+    for origin in bundles.iter().flat_map(|b| &b.origins) {
+        if let Some(manifest) = &origin.native_indexed_db {
+            visit(manifest);
+        }
+    }
+    Ok(())
+}
+
 fn conflict_digest(
     db: &Connection,
     ctx: &Ctx,
@@ -1684,6 +1715,19 @@ pub(crate) fn commit_bundle_with(
     force: bool,
     restored: Option<Stamp>,
 ) -> Result<BundleOutcome> {
+    if crate::local_sites::stays_here(ctx, OP_SITE_BUNDLE, site) {
+        // Nothing is kept or sent. The browser still gets an answer, so an older one that does
+        // not know the site stays here never waits for it.
+        let base = base.map_or(0, |b| b.epoch);
+        return Ok(BundleOutcome {
+            vault_id: vault.to_string(),
+            site_key: site.to_string(),
+            epoch: base.max(crate::local_sites::seen_epoch(tx, vault, site)?) + 1,
+            node_id: ctx.node_id.clone(),
+            applied: true,
+            conflict_id: None,
+        });
+    }
     let keys = ctx.keys(vault)?;
     let bundle = bundle.normalized(site)?;
     let head = load_head(tx, &keys, vault, site)?;
@@ -1715,9 +1759,17 @@ pub(crate) fn commit_bundle_with(
     resolves.sort();
     resolves.dedup();
     let max_resolved = resolves.iter().map(|r| r.epoch).max().unwrap_or(0);
+    // No version is held, yet some are known: the site stayed on this device until now. Other
+    // devices moved on meanwhile, so go above them, or this sign-in would lose to one it has
+    // never seen. A first version still in transfer is not that case and decides as usual.
+    let max_seen = if head.is_none() && job_stamps(tx, vault, site)?.is_empty() {
+        crate::local_sites::seen_epoch(tx, vault, site)?
+    } else {
+        0
+    };
     let version = Version {
         stamp: Stamp {
-            epoch: base.epoch.max(max_own).max(max_resolved) + 1,
+            epoch: base.epoch.max(max_own).max(max_resolved).max(max_seen) + 1,
             node_id: ctx.node_id.clone(),
         },
         parent: base,

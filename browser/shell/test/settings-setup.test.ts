@@ -424,6 +424,68 @@ it.effect("hosting after disconnect requires reviewing saved data before restora
   }).pipe(Effect.provide(layer)),
 );
 
+it.effect("a person chooses which sites stay on this device", () =>
+  Effect.gen(function* () {
+    let localSites = { google: true, sites: ["bank.test"] };
+
+    const setLocalSites = vi.fn((change: { google?: boolean; sites?: readonly string[] }) => {
+      localSites = { ...localSites, ...change, sites: [...(change.sites ?? localSites.sites)] };
+      return { ok: true };
+    });
+
+    const bridge = recordingBridge({
+      "hosting.getStatus": () => ({
+        enabled: true,
+        running: true,
+        transportReady: true,
+        crashes: 0,
+        connectedDevices: [],
+        localSites,
+        boundSites: ["google.com", "vault.test"],
+      }),
+      "hosting.setLocalSites": setLocalSites,
+    });
+
+    yield* bridge.install;
+    const { page, click, enter } = yield* settings("sync");
+    const google = label("Keep Google and YouTube on this device");
+    expect(page.text()).toContain("sign in once on each device");
+    expect(page.text()).toContain("vault.test");
+    // The Google choice already covers it.
+    expect(page.text()).not.toContain("google.com");
+
+    yield* click(google);
+    expect(setLocalSites).toHaveBeenLastCalledWith({ google: false });
+    expect(page.text()).toContain("Your sign-in syncs to paired devices");
+
+    yield* enter("Site to keep on this device", "not a site");
+    expect(page.get(text("Keep here")).attrs?.disabled).toBeDefined();
+    yield* enter("Site to keep on this device", "https://www.shop.test/account?id=1");
+    yield* click(text("Keep here"));
+    expect(setLocalSites).toHaveBeenLastCalledWith({ sites: ["bank.test", "shop.test"] });
+    yield* click(label("Sync bank.test again"));
+    expect(setLocalSites).toHaveBeenLastCalledWith({ sites: ["shop.test"] });
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("the choice is hidden until the companion supports it", () =>
+  Effect.gen(function* () {
+    const bridge = recordingBridge({
+      "hosting.getStatus": () => ({
+        enabled: true,
+        running: true,
+        transportReady: true,
+        crashes: 0,
+        connectedDevices: [],
+      }),
+    });
+
+    yield* bridge.install;
+    const { page } = yield* settings("sync");
+    expect(page.text()).not.toContain("Keep on this device");
+  }).pipe(Effect.provide(layer)),
+);
+
 it.effect("saved peers can be revoked when offline and hosting is disabled", () =>
   Effect.gen(function* () {
     let pairedDevices = [

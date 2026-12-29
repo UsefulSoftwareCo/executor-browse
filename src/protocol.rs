@@ -755,6 +755,17 @@ impl Hub {
             .cloned()
     }
 
+    /// Sites whose sign-in a connected browser found tied to this device.
+    fn bound_sites(&self) -> std::collections::BTreeSet<String> {
+        self.clients
+            .lock()
+            .expect("clients")
+            .values()
+            .flat_map(|c| c.protected_sites.values())
+            .flat_map(|sites| sites.iter().cloned())
+            .collect()
+    }
+
     pub(crate) fn has_interactive_client(&self, vault: &str) -> bool {
         self.clients.lock().expect("clients").values().any(|c| {
             c.bound(vault) && matches!(c.info.client_kind.as_str(), "native" | "extension")
@@ -1013,6 +1024,7 @@ impl Hub {
             "acceptedCapabilities": c.info.capabilities,
             "boundVaultIds": c.info.vault_ids,
             "connId": c.info.conn_id,
+            "localSites": self.store.local_sites().keys(),
         }));
         let known: HashMap<(String, String), (u64, String)> = hello
             .site_heads
@@ -1249,6 +1261,18 @@ impl Hub {
                 let msg = json!({ "tag": "VaultsChanged", "vaults": vaults });
                 for c in self.all_clients() {
                     c.send(msg.clone());
+                }
+            }
+            StoreEvent::LocalSitesChanged { .. } => {
+                let msg = json!({
+                    "tag": "LocalSites",
+                    "sites": self.store.local_sites().keys(),
+                });
+                for c in self.all_clients() {
+                    if c.info.client_kind == "native" {
+                        c.send(msg.clone());
+                        c.send(json!({ "tag": "HostingStatusChanged" }));
+                    }
                 }
             }
             StoreEvent::PeersChanged => {
@@ -2236,6 +2260,8 @@ async fn hosting_status(State(state): State<AppState>) -> ApiResult<Json<Value>>
         "remoteOnline": live.iter().any(|p| p.connected),
         "nodeId": node_id,
         "irohOnline": online,
+        "localSites": state.store.local_sites(),
+        "boundSites": state.hub.bound_sites(),
     });
     if let Some(id) = pairing_code_id {
         status["pairingCodeId"] = json!(id);
@@ -2255,6 +2281,32 @@ async fn hosting_enabled(
 ) -> ApiResult<Json<Value>> {
     state.p2p.set_enabled(body.enabled).await.map_err(api_err)?;
     Ok(ok())
+}
+
+#[derive(Deserialize)]
+struct LocalSitesBody {
+    #[serde(default)]
+    google: Option<bool>,
+    #[serde(default)]
+    sites: Option<std::collections::BTreeSet<String>>,
+}
+
+/// Chooses the sites whose sign-in stays on this device. A missing field keeps its value.
+async fn hosting_local_sites(
+    State(state): State<AppState>,
+    Json(body): Json<LocalSitesBody>,
+) -> ApiResult<Json<Value>> {
+    let mut next = state.store.local_sites();
+    if let Some(google) = body.google {
+        next.google = google;
+    }
+    if let Some(sites) = body.sites {
+        next.sites = sites;
+    }
+    state.store.set_local_sites(next).await.map_err(api_err)?;
+    Ok(Json(
+        json!({ "ok": true, "localSites": state.store.local_sites() }),
+    ))
 }
 
 async fn hosting_stop(State(state): State<AppState>) -> Json<Value> {
@@ -4220,6 +4272,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/hosting/status", get(hosting_status))
         .route("/v1/hosting/enabled", post(hosting_enabled))
         .route("/v1/hosting/stop", post(hosting_stop))
+        .route("/v1/hosting/local-sites", post(hosting_local_sites))
         .route("/v1/hosting/pair", post(hosting_pair))
         .route("/v1/hosting/connect", post(hosting_connect))
         .route("/v1/hosting/disconnect", post(hosting_disconnect))

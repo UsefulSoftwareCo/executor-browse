@@ -41,6 +41,7 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 node scripts/conformance-oracle.mjs --bin target/debug/sq
 python3 tests/pairing.py target/debug/sq
+python3 tests/local-sites.py target/debug/sq
 ```
 
 The sync simulations open many databases and allow two seconds per case. On Linux they use memory in `/dev/shm`. On macOS, give them a memory disk. Otherwise the limit measures your disk and they can fail with `TooSlow`.

@@ -808,7 +808,21 @@ std::optional<Welcome> ParseWelcome(const base::DictValue& message) {
       }
     }
   }
+  welcome.local_sites = ParseSiteKeys(message.FindList("localSites"));
   return welcome;
+}
+
+std::set<std::string> ParseSiteKeys(const base::ListValue* list) {
+  std::set<std::string> sites;
+  if (list) {
+    for (const base::Value& site : *list) {
+      if (site.is_string() && !site.GetString().empty() &&
+          site.GetString() == SiteKeyForHost(site.GetString())) {
+        sites.insert(site.GetString());
+      }
+    }
+  }
+  return sites;
 }
 
 std::optional<SiteBundle> ParseSiteBundle(const base::DictValue& message) {

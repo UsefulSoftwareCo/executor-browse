@@ -241,6 +241,11 @@ enum Cmd {
         #[arg(long, default_value = "auto", value_parser = ["auto", "browser", "daemon"])]
         via: String,
     },
+    /// Sites whose sign-in and saved data never leave this device
+    LocalSites {
+        #[command(subcommand)]
+        action: Option<LocalSitesCmd>,
+    },
     /// Device-bound session (DBSC) support and the sites whose sessions stay on this device.
     Dbsc {
         #[command(subcommand)]
@@ -322,6 +327,21 @@ enum IdentityCmd {
     },
     /// Remove a context binding.
     Unbind { context_id: String },
+}
+
+#[derive(Subcommand)]
+enum LocalSitesCmd {
+    /// Show the sites that stay on this device.
+    List,
+    /// Choose whether Google and YouTube stay on this device or sync.
+    Google {
+        #[arg(value_parser = ["keep", "sync"])]
+        choice: String,
+    },
+    /// Keep a site's sign-in and saved data on this device, and erase the copy saved for sync.
+    Keep { site: String },
+    /// Let a site sync again.
+    Sync { site: String },
 }
 
 #[derive(Subcommand)]
@@ -1060,6 +1080,29 @@ async fn main() -> Result<()> {
         Cmd::Fetch { url, method, headers, body, via } => {
             let args = json!({ "url": url, "method": method, "headers": parse_headers(&headers)?, "body": body, "via": via });
             client.tool("browser_fetch", args, &route).await?
+        }
+        Cmd::LocalSites { action } => {
+            let current = client.get("/v1/hosting/status", &[]).await?;
+            let mut sites: Vec<String> =
+                serde_json::from_value(current["localSites"]["sites"].clone())
+                    .context("Update sq to keep sites on this device")?;
+            let body = match action.unwrap_or(LocalSitesCmd::List) {
+                LocalSitesCmd::List => {
+                    println!("{}", serde_json::to_string_pretty(&current["localSites"])?);
+                    return Ok(());
+                }
+                LocalSitesCmd::Google { choice } => json!({ "google": choice == "keep" }),
+                LocalSitesCmd::Keep { site } => {
+                    sites.push(site);
+                    json!({ "sites": sites })
+                }
+                LocalSitesCmd::Sync { site } => {
+                    let key = squishy::sync::site_key(&site).unwrap_or(site);
+                    sites.retain(|s| *s != key);
+                    json!({ "sites": sites })
+                }
+            };
+            client.post("/v1/hosting/local-sites", body).await?
         }
         Cmd::Dbsc { action } => match action.unwrap_or(DbscCmd::Status) {
             DbscCmd::Status => client.get("/v1/dbsc/sites", &identity_query(&identity)).await?,

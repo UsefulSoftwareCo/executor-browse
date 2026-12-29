@@ -78,6 +78,7 @@ jobs:
       - run: cargo test --locked --release --lib --bin sq --test install --test p2p_e2e
       - run: cargo build --locked --release --bin sq
       - run: python3 tests/pairing.py "$PWD/target/release/sq"
+      - run: python3 tests/local-sites.py "$PWD/target/release/sq"
       - run: test "$(target/release/sq --version)" = "sq $VERSION"
       - run: cp target/release/sq "${{ matrix.asset }}"
       - uses: actions/upload-artifact@v7
