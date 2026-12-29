@@ -1,7 +1,7 @@
 import { browserPages, shortcuts } from "./shortcuts.ts";
 import { refreshAccess, refreshHosting, refreshOnExpiry } from "./settings-page.ts";
 import { refreshImport } from "./import-service.ts";
-import { refreshBookmarks } from "./bookmarks.ts";
+import { barIsEmpty, refreshBookmarks } from "./bookmarks.ts";
 import {
   Array,
   Effect,
@@ -79,9 +79,9 @@ const bridge = <A, R>(command: Command.Unmatched<A, string, R, "Effect">) =>
 
 export { shortcuts };
 
-const overlayStage = (m: Model, tabs: readonly Shell.Tab[]) =>
+const overlayStage = (m: Model, tabs: readonly Shell.Tab[], barEmpty: boolean) =>
   Bus.cases.Stage.make({
-    rect: browserLayout(m, tabs).active,
+    rect: browserLayout(m, tabs, barEmpty).active,
     contextId: m.activeSpaceId,
     pendingTabId: Option.getOrUndefined(m.selecting)?.id,
   });
@@ -354,7 +354,7 @@ const ShellAppRoot = Html.component({
 
     const stage =
       model.sidebarDrag === null && model.splitDrag === null
-        ? [stageSubscription(overlayStage(model, tabs))]
+        ? [stageSubscription(overlayStage(model, tabs, barIsEmpty(queries.bookmarks)))]
         : [];
 
     return [
@@ -817,7 +817,11 @@ const ShellAppRoot = Html.component({
 
     const setBookmarksBar = (mode?: BookmarksBarMode) => {
       const blank = target !== undefined && isBlankUrl(target.url);
-      const shown = m.bookmarksBarMode === "always" || (blank && m.bookmarksBarMode === "new-tab");
+
+      // An empty bar isn't on screen, so toggling it asks to show it.
+      const shown =
+        !barIsEmpty($.queries.bookmarks) &&
+        (m.bookmarksBarMode === "always" || (blank && m.bookmarksBarMode === "new-tab"));
 
       return customize({ bookmarksBarMode: mode ?? (shown ? (blank ? "never" : "new-tab") : "always") });
     };
@@ -1056,7 +1060,7 @@ const ShellAppRoot = Html.component({
                     ? $.set(m)
                     : $.run(post(Bus.cases.Tabs.make({ tabs, revision: m.tabsRevision })));
 
-                const startup = initial.run(shareSpaces(m.spaces), post(overlayStage(m, tabs)));
+                const startup = initial.run(shareSpaces(m.spaces), post(overlayStage(m, tabs, barIsEmpty($.queries.bookmarks))));
 
                 return m.omnibox.kind !== "idle" && m.omnibox.anchor !== undefined
                   ? startup.run(post(omniboxMessage(m.omnibox)))
@@ -1607,6 +1611,7 @@ const ShellAppRoot = Html.component({
       ...windowInfo,
       history: AsyncResult.isSuccess(history) ? history.value : [],
       bookmarks: AsyncResult.isSuccess(bookmarks) ? bookmarks.value : [],
+      barEmpty: barIsEmpty(bookmarks),
       tabs: openTabs(m.tabs ?? [], m),
       extensions: toolbarExtensions(AsyncResult.isSuccess(extensions) ? extensions.value : [], m),
       pendingAgents: AsyncResult.isSuccess(access) ? access.value.pending.length : 0,

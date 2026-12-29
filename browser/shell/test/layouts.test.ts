@@ -660,6 +660,47 @@ it.live("omnibox selectionchange ignores the inline suffix and Backspace keeps m
   }),
 );
 
+it.live("the bookmarks bar takes no space until a page is saved and leaves with the last one", () =>
+  Effect.gen(function* () {
+    const { install } = recordingBridge();
+    yield* install;
+    const { layer, bus } = yield* memoryBus;
+    const page = yield* open("https://news.example/", "default");
+    yield* open("about:blank", "default");
+
+    yield* Effect.gen(function* () {
+      const root = yield* TestHost.mount(ShellApp, props());
+      yield* TestHost.settle;
+
+      const expectBar = (shown: boolean) => {
+        expect(root.all(label("Bookmarks Bar"))).toHaveLength(shown ? 1 : 0);
+        expect(root.get(Locator.className("new-tab")).attrs?.style).toContain(shown ? "top:70px" : "top:40px");
+      };
+
+      const refresh = bus.post(Bus.cases.BookmarksChanged.make({})).pipe(Effect.andThen(TestHost.settle));
+      expectBar(false);
+      const saved = yield* Effect.promise(() =>
+        Shell.invoke("bookmarks.create", { title: "News", url: page.url }),
+      );
+      yield* refresh;
+      expectBar(true);
+      expect(root.all(label("News"))).toHaveLength(1);
+      yield* Effect.promise(() => Shell.invoke("bookmarks.remove", { id: Option.getOrThrow(Option.fromNullishOr(saved)).id }));
+      yield* refresh;
+      expectBar(false);
+
+      // Nothing is on screen to hide, so the shortcut can only ask for the bar.
+      yield* bus.post(Bus.cases.ToggleBookmarksBar.make({}));
+      yield* TestHost.settle;
+      expect(root.model()?.bookmarksBarMode).toBe("always");
+      expectBar(false);
+      yield* Effect.promise(() => Shell.invoke("bookmarks.create", { title: "News", url: page.url }));
+      yield* refresh;
+      expectBar(true);
+    }).pipe(Effect.provide(services(layer)));
+  }),
+);
+
 it.live("one New Tab bar overflows, sends menus to Layer 2, and opens modified links in the background", () =>
   Effect.gen(function* () {
     const { install, emit, calls } = recordingBridge();
@@ -681,7 +722,6 @@ it.live("one New Tab bar overflows, sends menus to Layer 2, and opens modified l
 
       expect(root.model()?.bookmarksBarMode).toBe("new-tab");
       expect(root.all(label("Bookmarks Bar"))).toHaveLength(1);
-      expect(root.all(Locator.className("bookmark-hint"))).toHaveLength(0);
       root.send(Msg.BookmarkCapacity({ count: 1 }));
       yield* TestHost.settle;
       const overflow = root.get(label("More bookmarks"));

@@ -406,15 +406,15 @@ const verify = Effect.fn("verify")(
     const edges = yield* Effect.promise(() =>
       page.evaluate(() => {
         const rect = (selector) => document.querySelector(selector).getBoundingClientRect();
-        const bar = rect(".bookmark-bar");
         const stage = rect(".stage.new-tab");
         const sidebar = rect(".sidebar");
 
-        return [bar.top, bar.bottom, stage.top, bar.left, sidebar.right, stage.right, stage.bottom];
+        return [stage.top, stage.left, sidebar.right, stage.right, stage.bottom];
       }),
     );
 
-    assert.deepEqual(edges, [40, 70, 70, 220, 220, 1440, 900]);
+    // Nothing is saved, so the page starts right below the toolbar.
+    assert.deepEqual(edges, [40, 220, 220, 1440, 900]);
     yield* Effect.promise(() => page.screenshot({ animations: "disabled", path: "new-tab-dark.png" }));
     yield* Effect.promise(() => page.emulateMedia({ colorScheme: "light" }));
     yield* Effect.promise(() => page.screenshot({ animations: "disabled", path: "new-tab-light.png" }));
