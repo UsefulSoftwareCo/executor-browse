@@ -528,7 +528,7 @@ mod tests {
 
     #[test]
     fn the_profile_is_matched_exactly() {
-        let folders = [("/a b/p", 1), ("/a b/p 2", 2), ("/link", 1)];
+        let folders = [("/a b/p", 1), ("/a b/p 2", 2), ("/a b/p2", 3), ("/link", 1)];
         let stat = |path: &str| folders.iter().find(|f| f.0 == path).map(|f| (0, f.1));
         for (args, expected) in [
             ("chrome --user-data-dir=/a b/p about:blank", Some(true)),
@@ -538,6 +538,7 @@ mod tests {
             ("chrome --user-data-dir=/a b/p2", Some(false)),
             ("vim /a b/p", Some(false)),
             ("chrome --user-data-dir=./p", None),
+            ("chrome --user-data-dir=/a b/gone", None),
         ] {
             assert_eq!(on_profile(args, (0, 1), stat), expected, "{args}");
         }
@@ -608,5 +609,59 @@ mod tests {
         signal(&note.browser, Signal::KILL)?;
         tokio::time::timeout(Duration::from_secs(5), child.wait()).await??;
         Ok(())
+    }
+
+    /// A program with the given arguments that does nothing.
+    fn stand_in(args: &[String]) -> Result<tokio::process::Child> {
+        Ok(tokio::process::Command::new("/bin/sh")
+            .args(["-c", "while :; do sleep 0.2; done", "chrome"])
+            .args(args)
+            .kill_on_drop(true)
+            .spawn()?)
+    }
+
+    async fn identify(profile: &Path, child: &tokio::process::Child) -> Result<Id> {
+        let pid = child.id().context("pid")?;
+        let all = processes(profile).await?;
+        let process = all.into_iter().find(|p| p.id.pid == pid);
+        Ok(process.context("not running")?.id)
+    }
+
+    #[tokio::test]
+    async fn the_browser_of_another_running_sq_is_left_alone() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let on_it = format!("{PROFILE}{}", dir.path().display());
+        let (mut sq, mut browser) = (stand_in(&[])?, stand_in(&[on_it])?);
+        let note = Note {
+            sq: identify(dir.path(), &sq).await?,
+            browser: identify(dir.path(), &browser).await?,
+        };
+        fs::write(dir.path().join(NOTE), serde_json::to_vec(&note)?)?;
+        let begun = Instant::now();
+        let error = end(dir.path()).await.unwrap_err().to_string();
+        assert!(error.contains("Another sq"), "{error}");
+        assert!(begun.elapsed() >= CLOSE);
+        assert!(sq.try_wait()?.is_none() && browser.try_wait()?.is_none());
+        // Once that sq is gone, its browser is a leftover.
+        sq.kill().await?;
+        let (ended, _) = tokio::join!(end(dir.path()), browser.wait());
+        ended
+    }
+
+    #[tokio::test]
+    async fn helpers_without_their_browser_are_waited_for_and_never_ended() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let on_it = format!("{PROFILE}{}", dir.path().display());
+        let mut helper = stand_in(&["--type=utility".into(), on_it])?;
+        let begun = Instant::now();
+        let error = end(dir.path()).await.unwrap_err().to_string();
+        assert!(error.contains("is still using the profile"), "{error}");
+        assert!(begun.elapsed() >= CLOSE + KILL);
+        assert!(helper.try_wait()?.is_none());
+        let (ended, _) = tokio::join!(end(dir.path()), async {
+            sleep(Duration::from_secs(1)).await;
+            helper.kill().await
+        });
+        ended
     }
 }

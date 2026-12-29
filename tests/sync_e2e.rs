@@ -1648,6 +1648,30 @@ async fn a_browser_that_is_just_closing_is_waited_for() -> Result<()> {
     second.stop_cleanly().await
 }
 
+/// Without its note, the next sq could not tell that the browser is ours. So it must not stay.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_browser_that_cannot_be_noted_is_not_kept() -> Result<()> {
+    let data = tempfile::tempdir()?;
+    let app = start_app().await?;
+    let daemon = Daemon::start(data.path()).await?;
+    let note = data
+        .path()
+        .join("profiles")
+        .join(VAULT)
+        .join("sq-browser.json");
+    std::fs::create_dir_all(&note)?;
+    let opened = daemon.api.open(&app.app_url(), None).await;
+    ensure!(opened.is_err(), "it started without a note");
+    let left = descendants(daemon.pid);
+    let gone = wait_for_exit(&left, Duration::from_secs(5)).await;
+    signal(&left, "KILL");
+    ensure!(gone, "still running: {left:?}");
+    std::fs::remove_dir(&note)?;
+    daemon.api.open(&app.app_url(), None).await?;
+    daemon.stop_cleanly().await
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn offline_logout_is_not_undone_by_the_agent_browser_profile() -> Result<()> {
     let data = tempfile::tempdir()?;
