@@ -93,7 +93,9 @@ async function findRewound(s, newBrowser, watched) {
   }
   if (changed) await saveState(s);
   guard(s);
-  if (s.mark && saved !== s.mark) await setMark(s);
+  // Without a mark yet, set one now, so the first change after an update is covered.
+  s.mark ||= 1;
+  if (saved !== s.mark) await setMark(s);
 }
 
 // Return a site to the copy sq kept. Cookies changed since the browser started

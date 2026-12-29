@@ -175,19 +175,22 @@ test("pausing before the companion answers keeps only matching cookies", async (
   assert.deepEqual(values(f.cookies), { pref: "p" });
 });
 
-test("a mark Chrome refuses once is set again with the next version", async () => {
+test("a mark is set before the first change and again after Chrome refuses it once", async () => {
   const f = await browser([pref]);
+  await settle();
+  const first = Number(f.mark.cookie.value);
+  assert.ok(first > 0);
   const { set } = f.chrome.cookies;
   f.chrome.cookies.set = async () => { throw Error("Failed to parse or set cookie."); };
   const socket = await connect(f);
   await ack(socket, pushes(socket)[0], 1);
   await f.tick();
-  assert.equal(f.mark.cookie, undefined);
+  assert.equal(Number(f.mark.cookie.value), first);
   f.chrome.cookies.set = set;
   f.cookies.push({ ...extra });
   await f.message({ type: "sync" });
   await ack(socket, pushes(socket)[1], 2);
   await f.tick();
-  assert.ok(Number(f.mark.cookie.value) > 0);
+  assert.ok(Number(f.mark.cookie.value) > first);
   assert.equal((await f.message({ type: "status" })).error, "");
 });
