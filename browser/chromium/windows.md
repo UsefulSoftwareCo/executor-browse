@@ -60,7 +60,15 @@ Push-Location browser\shell
 bun run build
 Pop-Location
 cargo test --locked --release --lib --bin sq
-cargo build --locked --release --bin sq
+$sq = python -B release\sq\version.py
+$copy = Join-Path $env:TEMP "sq-$sq"
+$target = Join-Path $PWD 'target'
+git archive -o "$copy.zip" HEAD
+Expand-Archive -Force "$copy.zip" $copy
+Push-Location $copy
+python -B release\sq\version.py --stamp $sq
+cargo build --locked --release --bin sq --target-dir $target
+Pop-Location
 python -B browser\chromium\tools\test_package_windows.py
 ```
 

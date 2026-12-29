@@ -241,6 +241,8 @@ if __name__ == "__main__":
     signing.add_argument("--certificate", help="Sign with SignTool using this certificate thumbprint")
     signing.add_argument("--unsigned", action="store_true", help="Private test builds only")
     options = parser.parse_args()
+    release = Path(__file__).resolve().parents[3] / "release/sq/bundled.py"
+    subprocess.run([sys.executable, "-B", release, options.sidecar.absolute()], check=True)
     package(
         options.build.absolute(), options.output.absolute(),
         sidecar=options.sidecar, installer=options.installer and options.installer.absolute(),
