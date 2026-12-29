@@ -192,12 +192,19 @@ test("a clean tab applies a remote storage and cookie update with no popup click
 // The sync Chrome's alarm starts every minute. With `works` false, Chrome can't read cookies.
 async function scheduledSync(f, works = true) {
   const { getAll } = f.chrome.cookies;
-  if (!works) f.chrome.cookies.getAll = async () => { throw Error("Cookie store unavailable"); };
   const before = f.stored.lastSyncAt;
+  let refused = false;
+  if (!works) f.chrome.cookies.getAll = async () => {
+    refused = true;
+    throw Error("Cookie store unavailable");
+  };
   f.advance(1000);
   f.emit("alarm", { name: "squishy-sync" });
-  for (let n = 0; n < 10; n++) await settle();
-  assert.equal(f.stored.lastSyncAt !== before, works);
+  const finished = () => refused || f.stored.lastSyncAt !== before;
+  for (const until = Date.now() + 10000; !finished() && Date.now() < until;) await settle();
+  await settle();
+  assert.equal(finished(), true, "the sync ran");
+  assert.equal(refused, !works);
   f.chrome.cookies.getAll = getAll;
 }
 
