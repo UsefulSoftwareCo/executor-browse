@@ -891,6 +891,8 @@ struct EngineState {
     progress: watch::Sender<u64>,
     completions: mpsc::UnboundedSender<JobId>,
     completing: std::sync::Mutex<HashSet<JobId>>,
+    /// Counts finished [`P2pNode::on_local_sites_changed`] cancellations.
+    local_sites_changes: AtomicU64,
     foreground: std::sync::Mutex<HashMap<String, ForegroundLease>>,
     closes: std::sync::Mutex<HashMap<String, CloseHistory>>,
     lineage_asked: std::sync::Mutex<HashMap<(String, String), u64>>,
@@ -1440,6 +1442,7 @@ impl P2pNode {
                 progress: watch::channel(0).0,
                 completions,
                 completing: Default::default(),
+                local_sites_changes: Default::default(),
                 foreground: Default::default(),
                 closes: Default::default(),
                 lineage_asked: Default::default(),
@@ -1659,8 +1662,9 @@ impl P2pNode {
                     Ok(StoreEvent::PeersChanged)
                     | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                         bg.refresh_grants().await;
-                        bg.reconcile_transfers().await;
+                        bg.on_local_sites_changed().await;
                     }
+                    Ok(StoreEvent::LocalSitesChanged { .. }) => bg.on_local_sites_changed().await,
                     Ok(StoreEvent::VaultsChanged) => bg.reconcile_transfers().await,
                     Ok(_) => {}
                     Err(_) => break,
@@ -3763,6 +3767,19 @@ impl P2pNode {
     /// lineage, see [`Self::promote_newest`]), so there is nothing to retire here.
     fn handle_add(&self, id: &JobId, add: AddJob) {
         self.send_cancels(add.cancels);
+        let kept = {
+            let mut t = self.transfers.lock().expect("transfers");
+            let sites = self.store.local_sites();
+            t.pending(id)
+                .and_then(PendingOp::site_key)
+                .is_some_and(|site| sites.contains(site))
+                .then(|| t.cancel_job(id))
+        };
+        if let Some(cancels) = kept {
+            // The site was set to stay on this device after storage asked for these pages.
+            self.send_cancels(cancels);
+            return;
+        }
         if add.state == crate::transfer::JobState::Ready {
             self.enqueue_completion(id.clone());
         }
@@ -3904,6 +3921,25 @@ impl P2pNode {
             .expect("op asks")
             .retain(|id, _| vaults.contains(&id.vault_id));
         self.resume_jobs(None, false).await;
+    }
+
+    /// Storage dropped the transfers of sites that now stay on this device: stop fetching their
+    /// pages and remove the ones that arrived in the meantime.
+    async fn on_local_sites_changed(&self) {
+        self.reconcile_transfers().await;
+        // Pages accepted before this point and written after the sweep below see the new count.
+        self.engine
+            .local_sites_changes
+            .fetch_add(1, Ordering::SeqCst);
+        for vault in self.store.keyring().vault_ids() {
+            self.sweep_pages(vault).await;
+        }
+    }
+
+    async fn sweep_pages(&self, vault_id: String) {
+        if let Err(err) = self.store.collect_garbage_blocks_now(vault_id).await {
+            eprintln!("[sq:p2p] removing unused pages failed: {err:#}");
+        }
     }
 
     /// A vault was deleted: its transfers, manifest fetches and foreground lease end now.
@@ -4316,14 +4352,15 @@ impl P2pNode {
         }
         let now = self.engine.now();
         // Unsolicited pages are dropped without touching the disk.
-        let accepted: Vec<WireBlock> = {
+        let (accepted, sites_changes) = {
             let mut t = self.transfers.lock().expect("transfers");
             let accepted: Vec<WireBlock> = blocks
                 .into_iter()
                 .filter(|b| t.accepts_block(&vault_id, &b.hash))
                 .collect();
             t.counters_mut(&vault_id).pages_received += accepted.len() as u64;
-            accepted
+            let changes = self.engine.local_sites_changes.load(Ordering::SeqCst);
+            (accepted, changes)
         };
         let store_blocks = self.store.blocks().clone();
         let v = vault_id.clone();
@@ -4349,6 +4386,10 @@ impl P2pNode {
             })
             .await
             .unwrap_or_default();
+        if sites_changes != self.engine.local_sites_changes.load(Ordering::SeqCst) {
+            // Some of these pages may belong to a site that was just set to stay here.
+            self.sweep_pages(vault_id.clone()).await;
+        }
         let mut ready = Vec::new();
         let mut blocked: Vec<(JobId, &'static str)> = Vec::new();
         {

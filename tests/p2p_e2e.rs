@@ -2940,17 +2940,20 @@ mod wire_v2 {
             Ok(b.store().my_cursors(vaults()).await? == a.store().my_cursors(vaults()).await?)
         })
         .await?;
+        let blocks = dir.path().join("b/blocks").join(VAULT);
+        let pages = || std::fs::read_dir(&blocks).map_or(0, |d| d.count());
+        wait_for(Duration::from_secs(10), "the pages to be removed", || async {
+            Ok(pages() == 0)
+        })
+        .await?;
         // Long enough for pages and lists that were already asked for.
         sleep(Duration::from_secs(3)).await;
-        b.store().collect_garbage_blocks(VAULT.into()).await?;
         ensure!(head(b.store(), SITE).await?.is_none(), "the site was saved");
         ensure!(b.store().list_active_transfer_jobs(None).await?.is_empty());
         let db = rusqlite::Connection::open(dir.path().join("b/sync.sqlite3"))?;
         let lists: i64 = db.query_row("SELECT COUNT(*) FROM opfs_manifests", [], |r| r.get(0))?;
         ensure!(lists == 0, "{lists} lists of pages were kept");
-        let blocks = dir.path().join("b/blocks").join(VAULT);
-        let pages = std::fs::read_dir(blocks).map_or(0, |d| d.count());
-        ensure!(pages == 0, "{pages} pages were kept");
+        ensure!(pages() == 0, "{} pages were kept", pages());
         a.shutdown().await;
         b.shutdown().await;
         Ok(())

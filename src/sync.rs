@@ -3810,6 +3810,22 @@ impl SyncStore {
     /// lock hold that starts the sweep, so writers either reference their blocks first or touch
     /// them during the sweep. Returns `Ok(0)` if the vault is already being swept.
     pub async fn collect_garbage_blocks(&self, vault_id: String) -> Result<usize> {
+        Ok(self.try_collect_garbage_blocks(vault_id).await?.unwrap_or(0))
+    }
+
+    /// Like [`Self::collect_garbage_blocks`], but waits for a sweep that is already running and
+    /// then sweeps again: that one may have started before the blocks became garbage.
+    pub(crate) async fn collect_garbage_blocks_now(&self, vault_id: String) -> Result<usize> {
+        loop {
+            if let Some(removed) = self.try_collect_garbage_blocks(vault_id.clone()).await? {
+                return Ok(removed);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
+
+    /// `None` if the vault is already being swept.
+    async fn try_collect_garbage_blocks(&self, vault_id: String) -> Result<Option<usize>> {
         let vault = vault_id.clone();
         let plan = self
             .write(move |tx, ctx, _| {
@@ -3821,12 +3837,13 @@ impl SyncStore {
             })
             .await?;
         let Some((ticket, keep)) = plan else {
-            return Ok(0);
+            return Ok(None);
         };
         let blocks = self.ctx.blocks.clone();
         tokio::task::spawn_blocking(move || blocks.sweep(ticket, &keep))
             .await
             .map_err(|e| anyhow!("Block sweep task failed: {e}"))?
+            .map(Some)
     }
 
     pub async fn create_pair_ticket(

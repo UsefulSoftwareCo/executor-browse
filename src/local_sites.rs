@@ -170,7 +170,7 @@ impl SyncStore {
             self.sweep_idb_blobs(blobs, used).await?;
         }
         for vault in vaults {
-            self.collect_garbage_blocks(vault).await?;
+            self.collect_garbage_blocks_now(vault).await?;
         }
         Ok(released)
     }
