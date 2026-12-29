@@ -123,7 +123,7 @@ export async function worker(stored = {}, routes = {}, session = {}, onWake, mar
         // The extension's own mark, kept apart so tests see only site cookies.
         get: ({ url }) => (new URL(url).hostname === MARK_HOST ? mark.cookie : undefined),
         set: (c) => {
-          if (new URL(c.url).hostname === MARK_HOST) return (mark.cookie = c);
+          if (new URL(c.url).hostname === MARK_HOST) return mark.refuse ? null : (mark.cookie = c);
           cookies.push(c);
           return c;
         },

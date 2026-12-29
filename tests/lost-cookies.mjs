@@ -25,8 +25,8 @@ const event = (f, c, removed) =>
   f.emit("cookies.onChanged", { cookie: { storeId: "0", ...c }, removed, cause: "explicit" });
 
 // `jar` and `mark` are what Chrome had on disk when it started again.
-async function browser(jar, { stored = enabled(), mark, sessionStorage } = {}) {
-  const f = await worker(stored, {}, sessionStorage, undefined, mark && { cookie: { ...mark } });
+async function browser(jar, { stored = enabled(), mark, sessionStorage, refuseMark = false } = {}) {
+  const f = await worker(stored, {}, sessionStorage, undefined, { cookie: mark && { ...mark }, refuse: refuseMark });
   f.cookies.push(...jar.map((c) => ({ ...c })));
   const at = (c) => f.cookies.findIndex((item) => item.name === c.name);
   const setMark = f.chrome.cookies.set;
@@ -175,22 +175,29 @@ test("pausing before the companion answers keeps only matching cookies", async (
   assert.deepEqual(values(f.cookies), { pref: "p" });
 });
 
-test("a mark is set before the first change and again after Chrome refuses it once", async () => {
+test("a mark is set before the first change", async () => {
   const f = await browser([pref]);
   await settle();
-  const first = Number(f.mark.cookie.value);
-  assert.ok(first > 0);
-  const { set } = f.chrome.cookies;
-  f.chrome.cookies.set = async () => { throw Error("Failed to parse or set cookie."); };
-  const socket = await connect(f);
-  await ack(socket, pushes(socket)[0], 1);
-  await f.tick();
-  assert.equal(Number(f.mark.cookie.value), first);
-  f.chrome.cookies.set = set;
-  f.cookies.push({ ...extra });
-  await f.message({ type: "sync" });
-  await ack(socket, pushes(socket)[1], 2);
-  await f.tick();
-  assert.ok(Number(f.mark.cookie.value) > first);
-  assert.equal((await f.message({ type: "status" })).error, "");
+  assert.ok(Number(f.mark.cookie.value) > 0);
 });
+
+for (const first of [true, false]) {
+  test(`a mark Chrome refuses once is set again with the next version (${first ? "first" : "later"} mark)`, async () => {
+    const f = await browser([pref], { refuseMark: first });
+    await settle();
+    f.mark.refuse = true;
+    const before = Number(f.mark.cookie?.value ?? 0);
+    assert.equal(before > 0, !first);
+    const socket = await connect(f);
+    await ack(socket, pushes(socket)[0], 1);
+    await f.tick();
+    assert.equal(Number(f.mark.cookie?.value ?? 0), before);
+    f.mark.refuse = false;
+    f.cookies.push({ ...extra });
+    await f.message({ type: "sync" });
+    await ack(socket, pushes(socket)[1], 2);
+    await f.tick();
+    assert.ok(Number(f.mark.cookie.value) > before);
+    assert.equal((await f.message({ type: "status" })).error, "");
+  });
+}
