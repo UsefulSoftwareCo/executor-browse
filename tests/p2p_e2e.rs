@@ -1340,11 +1340,12 @@ async fn client_protected_sites_only_route_while_bound_and_attached() -> Result<
         .post(fetch, json!({"target":server.id,"url":url,"via":"daemon"}))
         .await?;
     // Tab commands route to the awake peer's attached extension client.
-    let call = server.post(open, json!({"url":url}));
+    let call = server.post(open, json!({"url":url,"active":false}));
     let respond = async {
         let (request, _) = ws_until(&mut client, "CommandRequest").await?;
         assert_eq!(request["method"], "browser_open_tab");
         assert_eq!(request["params"]["url"], url);
+        assert_eq!(request["params"]["active"], false);
         ws_send(
             &mut client,
             json!({"tag":"CommandResponse","requestId":request["requestId"],"ok":true,
