@@ -1,0 +1,26 @@
+{
+  "version": "1.78.2",
+  "id": "fkgkibajhfbepljeaefdnfnegdcjomkh",
+  "url": "https://github.com/gorhill/uBlock/releases/download/1.78.2/uBlock0_1.78.2.chromium.crx",
+  "sha256": "c72ff916ad89b734a95c9b958306a2433c70456dacc0665036939904e7815590",
+  "source": "https://github.com/gorhill/uBlock/tree/1.78.2",
+  "lists": [
+    "ublock-filters",
+    "ublock-badware",
+    "ublock-privacy",
+    "ublock-unbreak",
+    "ublock-quick-fixes",
+    "adguard-generic",
+    "easylist",
+    "adguard-spyware-url",
+    "easyprivacy",
+    "urlhaus-1",
+    "adguard-cookies",
+    "fanboy-cookiemonster",
+    "ublock-cookies-easylist",
+    "easylist-newsletters",
+    "easylist-notifications",
+    "ublock-annoyances",
+    "plowe-0"
+  ]
+}

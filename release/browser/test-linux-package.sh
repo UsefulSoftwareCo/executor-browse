@@ -21,7 +21,7 @@ find . -mindepth 1 -printf '%P\0' > "$work/files"
 while IFS= read -r -d '' path; do
   if [[ -d $path && ! -L $path ]]; then
     case "$path" in
-      locales|resources|resources/shell|resources/shell/*) continue ;;
+      locales|resources|resources/shell|resources/shell/*|resources/ublock) continue ;;
     esac
   fi
   [[ -f $path && ! -L $path ]] || { echo "Unexpected file type: $path" >&2; exit 1; }
@@ -32,6 +32,7 @@ while IFS= read -r -d '' path; do
     NOTICE|LICENSE|LICENSE.chromium|LICENSE.ungoogled-chromium|THIRD_PARTY_NOTICES.html|SHA256SUMS) ;;
     chrome|chrome-sandbox|chrome_crashpad_handler|executor-browse|malleable-browser|squishy) ;;
     sq|resources/shell/*) ;;
+    resources/ublock/ublock.crx|resources/ublock/ublock.json|resources/ublock/LICENSE.txt|resources/ublock/SOURCE.txt) ;;
     chrome_100_percent.pak|chrome_200_percent.pak|resources.pak|icudtl.dat|v8_context_snapshot.bin) ;;
     libEGL.so|libGLESv2.so|libvk_swiftshader.so|libvulkan.so.1|vk_swiftshader_icd.json|libqt[56]_shim.so) ;;
     locales/ar-XB*|locales/en-XA*) echo "Unexpected pseudolocale: $path" >&2; exit 1 ;;
@@ -53,12 +54,13 @@ if grep -qiF 'squishy' "$work/sq-help" "$work/sq-click"; then
   exit 1
 fi
 
-for file in resources/shell/index.html \
+for file in resources/shell/index.html resources/ublock/{ublock.crx,ublock.json,SOURCE.txt} \
             NOTICE chrome_{100,200}_percent.pak resources.pak icudtl.dat v8_context_snapshot.bin \
             libEGL.so libGLESv2.so libvk_swiftshader.so libvulkan.so.1 vk_swiftshader_icd.json; do
   [[ -s $file ]] || { echo "Missing runtime file: $file" >&2; exit 1; }
 done
 grep -qF 'MIT License' LICENSE
+grep -qF 'GNU GENERAL PUBLIC LICENSE' resources/ublock/LICENSE.txt
 grep -qF 'The Chromium Authors' LICENSE.chromium
 grep -qF 'The ungoogled-chromium Authors' LICENSE.ungoogled-chromium
 grep -qF '<div class="license">' THIRD_PARTY_NOTICES.html

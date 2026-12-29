@@ -21,6 +21,12 @@ class WindowsPackageTest(unittest.TestCase):
         self.write(self.root / "Cargo.toml", b'[package]\nversion = "1.2.3"')
         self.build = self.root / "src/out/Win"
         self.archive = self.root / "Executor Browse.zip"
+        blocker = patch(
+            "package_windows.ublock.stage",
+            lambda resources: self.write(resources / "ublock/ublock.crx"),
+        )
+        blocker.start()
+        self.addCleanup(blocker.stop)
         self.flags = self.build / "gen/tools/v8_context_snapshot/buildflags.h"
         self.write(
             self.flags, b"#define BUILDFLAG_INTERNAL_USE_V8_CONTEXT_SNAPSHOT() (1)\n"
@@ -114,6 +120,7 @@ class WindowsPackageTest(unittest.TestCase):
                     "resources/shell/assets/ui.css",
                     "resources/shell/mark.svg",
                     "resources/shell/licenses.md",
+                    "resources/ublock/ublock.crx",
                     "LICENSE",
                     "LICENSE.chromium",
                     "LICENSE.ungoogled-chromium",

@@ -7,6 +7,7 @@
 #include "base/command_line.h"
 #include "base/strings/string_util.h"
 #include "build/build_config.h"
+#include "chrome/browser/executor/bundled_ublock/bundled_ublock.h"
 #include "chrome/browser/executor/malleable_config/malleable_config.h"
 #include "chrome/browser/ui/views/squishy_shell/shell_assets.h"
 #include "chrome/browser/ui/views/squishy_shell/shell_storage_bridge.h"
@@ -61,6 +62,9 @@ void SquishyShellMainExtraParts::PostProfileInit(Profile* profile,
                                                    bool is_initial_profile) {
   if (profile && (is_initial_profile || controller_->ShouldReattach(profile))) {
     controller_->Init(profile);
+  }
+  if (profile) {
+    bundled_ublock::Start(profile);
   }
 }
 void SquishyShellMainExtraParts::PostMainMessageLoopRun() {

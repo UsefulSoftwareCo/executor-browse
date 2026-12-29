@@ -1,6 +1,6 @@
 #!/bin/bash
-# Package only the release build products: the bundled shell UI and the
-# compiled Rust `sq` sidecar. Never load either from a UI override.
+# Package only the release build products: the bundled shell UI, the compiled
+# Rust `sq` sidecar and the pinned uBlock Origin package. Never load either from a UI override.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd -P)
 resources=$1
@@ -19,4 +19,5 @@ python3 -B "$root/release/sq/bundled.py" "$sq_source"
   exit 1
 }
 python3 -B "$root/browser/chromium/tools/runtime_assets.py" "$resources"
+python3 -B "$root/browser/chromium/tools/ublock.py" "$resources"
 install -m 0755 "$sq_source" "$bin/sq"

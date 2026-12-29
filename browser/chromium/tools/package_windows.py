@@ -14,6 +14,7 @@ from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from runtime_assets import checked, runtime_files
+import ublock
 
 ROOT = Path(__file__).resolve().parents[3]
 PRODUCT = "Executor Browse"
@@ -177,10 +178,15 @@ def package(
     build, output, root=ROOT, *, sidecar, installer=None, installer_version=None, certificate=None
 ):
     files = runtime(build, sidecar, root)
-    package_files(
-        files, output, root, installer=installer, installer_version=installer_version,
-        certificate=certificate,
-    )
+    with tempfile.TemporaryDirectory() as temp:
+        resources = Path(temp).resolve()
+        ublock.stage(resources)
+        for path in sorted((resources / "ublock").iterdir()):
+            files[f"resources/ublock/{path.name}"] = checked(path)
+        package_files(
+            files, output, root, installer=installer, installer_version=installer_version,
+            certificate=certificate,
+        )
 
 
 def package_files(files, output, root, *, installer, installer_version, certificate):
