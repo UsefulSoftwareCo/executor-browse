@@ -3628,6 +3628,9 @@ const TAKEOVER_HTML: &str = r##"<!doctype html>
         img.src = 'data:image/jpeg;base64,' + msg.data;
       } else if (msg.type === 'url') {
         if (document.activeElement !== urlEl) urlEl.value = msg.url || '';
+      } else if (msg.type === 'dialog') {
+        // Let the last frame show before this window's own dialog covers it.
+        setTimeout(() => answer(msg.dialog), 50);
       } else if (msg.type === 'error') {
         setStatus(msg.message || 'Error', 'error');
       } else if (msg.type === 'finished') {
@@ -3641,6 +3644,19 @@ const TAKEOVER_HTML: &str = r##"<!doctype html>
       setStatus('Reconnecting…', 'error');
       setTimeout(connect, 1500);
     };
+  }
+  function answer(dialog) {
+    const text = 'The page says:\n\n' + (dialog.message || (dialog.type === 'beforeunload' ? 'Leave this page? Changes may not be saved.' : ''));
+    let reply = { accept: true };
+    if (dialog.type === 'prompt') {
+      const value = prompt(text, dialog.defaultText || '');
+      reply = { accept: value !== null, text: value || '' };
+    } else if (dialog.type === 'alert') {
+      alert(text);
+    } else {
+      reply = { accept: confirm(text) };
+    }
+    send(Object.assign({ type: 'dialog' }, reply));
   }
   function stop(text) {
     ended = true;
@@ -4071,6 +4087,9 @@ async fn run_takeover_view(
                 let msg = match frames.next(Duration::from_secs(3)).await {
                     ScreencastEvent::Frame(frame) => view_message("frame", json!(frame)),
                     ScreencastEvent::Navigated(url) => view_message("url", json!({ "url": url })),
+                    ScreencastEvent::Dialog(dialog) => {
+                        view_message("dialog", json!({ "dialog": dialog }))
+                    }
                     ScreencastEvent::Idle => {
                         idle = true;
                         continue;
