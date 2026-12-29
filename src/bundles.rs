@@ -4455,6 +4455,19 @@ mod tests {
         }
     }
 
+    /// Every case opens several databases. In memory the time limit per case measures sq and not
+    /// the disk. The same as in tests/sync_sim.rs.
+    fn sim_tmp_root() -> std::path::PathBuf {
+        if let Some(dir) = std::env::var_os("SQUISHY_SIM_TMP") {
+            return dir.into();
+        }
+        let shm = std::path::PathBuf::from("/dev/shm");
+        if shm.is_dir() && tempfile::tempdir_in(&shm).is_ok() {
+            return shm;
+        }
+        std::env::temp_dir()
+    }
+
     #[tear_pbt::test(runs = 40, failure_dir = "none")]
     fn bundle_dag_delivery_order_never_changes_the_outcome(case: DagCase) {
         let dag = build_dag(&case);
@@ -4471,7 +4484,7 @@ mod tests {
             .build()
             .unwrap();
         rt.block_on(async {
-            let dir = tempfile::tempdir().unwrap();
+            let dir = tempfile::tempdir_in(sim_tmp_root()).unwrap();
             for (k, order) in orders.iter().enumerate() {
                 let obs =
                     SyncStore::open(&dir.path().join(format!("obs{k}")), "obs".into()).unwrap();

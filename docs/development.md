@@ -43,6 +43,15 @@ node scripts/conformance-oracle.mjs --bin target/debug/sq
 python3 tests/pairing.py target/debug/sq
 ```
 
+The sync simulations open many databases and allow two seconds per case. On Linux they use memory in `/dev/shm`. On macOS, give them a memory disk. Otherwise the limit measures your disk and they can fail with `TooSlow`.
+
+```sh
+disk=$(hdiutil attach -nomount ram://1048576 | awk '{print $1}')
+diskutil erasevolume HFS+ sq-tests "$disk"
+SQUISHY_SIM_TMP=/Volumes/sq-tests cargo test --locked
+hdiutil detach "$disk"
+```
+
 For the shell and Chrome extension, use Bun and Node.js.
 
 ```sh
