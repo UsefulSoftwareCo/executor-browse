@@ -1222,7 +1222,7 @@ async function applyPending(s, origin, auto) {
     }
     if (!pending.recovery && restore.original && !restore.complete && !restore.rolledBack && restore.started) {
       holdBundle(s, s.pending.get(origin)?.msg || pending.msg);
-      s.pending.set(origin, { siteKey: pending.siteKey, data: restore.original, recovery: true, recoveryKey });
+      s.pending.set(origin, { siteKey: pending.siteKey, data: restore.original, recovery: true, recoveryKey, error: publicReason(e) });
     }
     // Local data is unchanged. Keep the update so the user can retry or dismiss it.
     // Retry automatically only after the site loads again, with a growing delay.
@@ -1334,7 +1334,7 @@ async function hydrationMessage(s, msg, sender) {
   guard(s);
   restore.complete = true;
   if (s.pending.get(origin) === restore.pending) s.pending.delete(origin);
-  error = "";
+  clearError(s);
   paint();
   return { ok: true };
 }

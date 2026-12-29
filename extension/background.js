@@ -334,6 +334,14 @@ function report(session, reason) {
   paint();
 }
 
+// An earlier error is over once a sync or a restore works. A failed restore is
+// not: its site still holds the update, so its reason stays until that is settled.
+// A site that only waits for a reload has no reason and keeps nothing here.
+function clearError(s) {
+  const unsettled = [...s.pending.values()].flatMap((item) => item.error || []);
+  if (!unsettled.includes(error)) error = unsettled[0] || "";
+}
+
 function cleanToken(raw) {
   const token = String(raw || "")
     .trim()
@@ -804,7 +812,7 @@ async function sync(s) {
     await itemTask(s, () => syncItems(s));
     await captureSites(s);
     guard(s);
-    if (!s.pending.size && !s.failedSites.size) error = "";
+    if (!s.failedSites.size) clearError(s);
     lastSyncAt = Date.now();
     await chrome.storage.local.set({ lastSyncAt });
   } finally {
