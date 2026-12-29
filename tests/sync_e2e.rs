@@ -3989,6 +3989,42 @@ async fn visible_browser_keeps_the_active_tab() -> Result<()> {
     daemon.stop_cleanly().await
 }
 
+#[tokio::test]
+async fn headless_snapshots_hide_private_fields() -> Result<()> {
+    let data = tempfile::tempdir()?;
+    let app = start_app().await?;
+    let daemon = Daemon::start(data.path()).await?;
+    let api = &daemon.api;
+    let opened = api.open(&app.app_url(), None).await?;
+    let tab = opened["tabId"].as_str().context("tabId")?;
+    api.eval(
+        tab,
+        r#"document.body.innerHTML = `
+            <input aria-label="user" value="ada" autocomplete="username">
+            <input aria-label="password" type="password" value="secret-1">
+            <input aria-label="empty" type="password">
+            <input aria-label="shown password" value="secret-2" autocomplete="section-a current-password">
+            <input aria-label="code" value="secret-3" autocomplete="one-time-code">
+            <input aria-label="card" value="secret-4" autocomplete="billing cc-number">
+            <textarea placeholder="backup code" autocomplete="one-time-code">secret-5</textarea>`; true"#,
+    )
+    .await?;
+    let body = json!({ "target": "headless", "tabId": tab });
+    let snapshot = api.post("/v1/tools/browser_snapshot", &body).await?;
+    assert!(!snapshot.to_string().contains("secret"), "{snapshot}");
+    let value = |name: &str| {
+        let elements = snapshot["elements"].as_array().unwrap();
+        let field = elements.iter().find(|el| el["name"] == name).unwrap();
+        field["value"].as_str().unwrap().to_string()
+    };
+    assert_eq!(value("user"), "ada");
+    assert_eq!(value("empty"), "");
+    for name in ["password", "shown password", "code", "card", "backup code"] {
+        assert_eq!(value(name), "••••", "{name}");
+    }
+    daemon.stop_cleanly().await
+}
+
 /// A dialog holds its page, so the caller learns about it at once and can answer it.
 #[tokio::test]
 async fn headless_dialogs_are_reported_and_answered() -> Result<()> {

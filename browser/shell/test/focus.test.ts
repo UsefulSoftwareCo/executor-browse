@@ -732,6 +732,69 @@ it.live("a tab that has already gone counts as closed, and a close that really f
   }),
 );
 
+it.live("moving a tab that is closing or has gone does nothing, and a move that really fails is reported", () =>
+  Effect.gen(function* () {
+    const live = new Set<string>();
+
+    const refuse = ({ tabId }: { readonly tabId: string }) =>
+      Promise.reject(new Error(live.has(tabId) ? "The tab could not be moved" : "No tab " + tabId));
+
+    const { calls, install } = recordingBridge({
+      ...native,
+      "tabs.close": () => undefined,
+      "tabs.move": refuse,
+      "tabs.moveToContext": refuse,
+      "tabs.list": (): readonly Shell.Tab[] => Array.filter(tabs, (tab) => live.has(tab.id)),
+    });
+
+    yield* install;
+    const { layer } = yield* memoryBus;
+
+    const tabs: readonly Shell.Tab[] = [
+      yield* open("https://a.test/", "default"),
+      yield* open("https://b.test/", "default", false),
+      yield* open("https://c.test/", "default", false),
+      yield* open("https://work.test/", contexts.work, false),
+    ];
+
+    const [a, b, c, work] = Array.map(tabs, (tab) => {
+      live.add(tab.id);
+
+      return tab.id;
+    });
+
+    yield* Effect.gen(function* () {
+      const root = yield* TestHost.mount(ShellApp, props);
+      yield* TestHost.settle;
+
+      const move = (tabId: string) =>
+        Effect.gen(function* () {
+          root.send(Msg.Reorder({ tabId, target: a, after: false }));
+          root.send(Msg.Reorder({ tabId, target: work, after: false }));
+          root.send(Msg.MoveTab({ tabId, contextId: contexts.work }));
+          yield* TestHost.settle;
+        });
+
+      const sent = () => [...paramsOf(calls, "tabs.move"), ...paramsOf(calls, "tabs.moveToContext")].length;
+      const errors = () => root.all(Locator.text(" failed: "));
+
+      // Moving a tab to another Space reopens its page there, which would undo the close.
+      root.send(Msg.CloseTab({ tabId: b }));
+      yield* move(b);
+      expect(sent()).toBe(0);
+
+      live.delete(c);
+      yield* move(c);
+      expect(sent()).toBe(3);
+      expect(errors()).toHaveLength(0);
+
+      live.add(c);
+      yield* move(c);
+      expect(errors().length).toBeGreaterThan(0);
+    }).pipe(Effect.provide(services(layer)));
+  }),
+);
+
 it.live("Stay cancels an optimistic switch to another Space", () =>
   Effect.gen(function* () {
     const pending = Promise.withResolvers<void>();

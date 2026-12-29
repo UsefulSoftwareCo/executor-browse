@@ -262,6 +262,9 @@ const SNAPSHOT_SCRIPT: &str = r#"
 ((first, limit) => {
   const refs = new Map();
   const interactiveSelector = 'a[href], button, input, textarea, select, [role="button"], [role="link"], [role="textbox"], [contenteditable="true"]';
+  // Show that a private field is filled, never what is in it.
+  const isPrivate = (el) => el.type === 'password' ||
+    /\b(current-password|new-password|one-time-code|cc-number|cc-csc|cc-exp(-month|-year)?)\b/i.test(el.getAttribute('autocomplete') || '');
   const els = [];
   const seen = new Set();
   for (const el of document.querySelectorAll(interactiveSelector)) {
@@ -273,8 +276,7 @@ const SNAPSHOT_SCRIPT: &str = r#"
     const label = (
       el.getAttribute('aria-label') ||
       Array.from(el.labels || [], label => label.innerText).join(' ').trim() ||
-      el.innerText ||
-      el.textContent ||
+      (isPrivate(el) ? '' : el.innerText || el.textContent) ||
       el.getAttribute('placeholder') ||
       el.getAttribute('title') ||
       el.getAttribute('name') ||
@@ -292,7 +294,8 @@ const SNAPSHOT_SCRIPT: &str = r#"
       type: el.getAttribute('type') || undefined,
       name: label,
       href: el.getAttribute('href') || undefined,
-      value: typeof el.value === 'string' ? el.value.slice(0, 100) : undefined,
+      value: typeof el.value !== 'string' ? undefined
+        : el.value && isPrivate(el) ? '••••' : el.value.slice(0, 100),
       x: Math.round(rect.x + rect.width / 2),
       y: Math.round(rect.y + rect.height / 2),
     });

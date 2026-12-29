@@ -101,6 +101,7 @@ pub fn tool_definitions() -> Value {
                 ("target", TARGET_PROP), ("strict", STRICT_PROP), ("peerTarget", PEER_TARGET_PROP),
                 ("tabId", r#"{ "type": "string", "description": "Reuse an existing tab" }"#),
                 ("forceHydrate", r#"{ "type": "boolean" }"#),
+                ("active", r#"{ "type": "boolean", "description": "false opens the tab behind the one the person is using. Then pass its tabId to every later command: without one, a command uses the tab in front. A page that only draws while visible may need true." }"#),
             ], &["url"]),
         },
         {

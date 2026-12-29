@@ -36,14 +36,17 @@ const openTabs = Effect.map(
  * A page, an agent or another window can close a tab at any moment. Acting on a tab that has
  * already gone leaves nothing to do. Any other failure is still reported.
  */
+const orGone = <A, B>(tabId: string | undefined, action: Effect.Effect<A, string>, gone: B) =>
+  Effect.catch(action, (reason): Effect.Effect<B, string> =>
+    Effect.flatMap(Effect.mapError(openTabs, () => reason), (open) =>
+      tabId === undefined || open.has(tabId) ? Effect.fail(reason) : Effect.succeed(gone),
+    ),
+  );
+
 const unlessGone =
   <K extends "tabs.focus" | "tabs.reload" | "tabs.stop" | "tabs.setMuted" | "tabs.setPinned">(method: K) =>
   (params: Params<K>) =>
-    Effect.catch(execute(method)(params), (reason) =>
-      Effect.flatMap(Effect.mapError(openTabs, () => reason), (open) =>
-        params.tabId === undefined || open.has(params.tabId) ? Effect.fail(reason) : Effect.void,
-      ),
-    );
+    orGone(params.tabId, execute(method)(params), undefined);
 
 /** The host refuses the whole close when only `nextTabId` has gone, so ask again without it. */
 const closeTab = ({ tabId, nextTabId }: Params<"tabs.close">): Effect.Effect<void, string> =>
@@ -227,7 +230,9 @@ export class MoveTab extends Command.Service<MoveTab>()("tabs.move", {
   invalidates: () => [Tabs],
   optimistic: ({ tabId, index }) => [Tabs.patch({}, (tabs) => reorder(tabs, tabId, index))],
 }) {
-  static readonly layer = this.toLayer(execute("tabs.move"));
+  static readonly layer = this.toLayer((params) =>
+    orGone(params.tabId, execute("tabs.move")(params), { index: params.index }),
+  );
 }
 
 /** `tabs` with `tabId` moved to `index` in strip order, clamped to the strip. */
@@ -273,7 +278,17 @@ export const StopFindInPage = command("tabs.stopFindInPage");
 
 export const CaptureThumbnail = command("tabs.captureThumbnail");
 
-export const MoveToContext = command("tabs.moveToContext", Tabs);
+/** Answers with the tab's replacement in the other context, or null when the tab had already gone. */
+export class MoveToContext extends Command.Service<MoveToContext>()("tabs.moveToContext", {
+  args: Methods["tabs.moveToContext"].args,
+  success: S.NullOr(Methods["tabs.moveToContext"].success),
+  error: S.String,
+  invalidates: () => [Tabs],
+}) {
+  static readonly layer = this.toLayer((params) =>
+    orGone(params.tabId, execute("tabs.moveToContext")(params), null),
+  );
+}
 
 export const DetachTab = command("tabs.detach", Tabs, Windows);
 
