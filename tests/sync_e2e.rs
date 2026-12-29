@@ -3988,3 +3988,156 @@ async fn visible_browser_keeps_the_active_tab() -> Result<()> {
     assert_eq!(active().await?, before, "a new tab became active");
     daemon.stop_cleanly().await
 }
+
+/// A dialog holds its page, so the caller learns about it at once and can answer it.
+#[tokio::test]
+async fn headless_dialogs_are_reported_and_answered() -> Result<()> {
+    let data = tempfile::tempdir()?;
+    let app = start_app().await?;
+    let daemon = Daemon::start(data.path()).await?;
+    let api = &daemon.api;
+    let opened = api.open(&app.app_url(), None).await?;
+    let tab = opened["tabId"].as_str().context("tabId")?;
+    let action = "/v1/tools/browser_action";
+    let act = |extra: Value| {
+        let mut body = json!({ "target": "headless", "tabId": tab });
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        async move { timeout(Duration::from_secs(8), api.post(action, &body)).await? }
+    };
+    api.eval(
+        tab,
+        r#"document.body.innerHTML = '<button id="b">b</button>'; window.log = [];
+        b.onclick = () => { log.push(confirm('Sure?')); log.push(prompt('Name?', 'Ada')); }; true"#,
+    )
+    .await?;
+    let refused = act(json!({ "action": "dialog", "accept": true })).await;
+    assert!(
+        refused
+            .unwrap_err()
+            .to_string()
+            .contains("No dialog is open")
+    );
+
+    let clicked = act(json!({ "action": "click", "selector": "#b" })).await?;
+    assert_eq!(
+        clicked["dialog"],
+        json!({ "type": "confirm", "message": "Sure?" })
+    );
+    // Nothing else reaches the page, and nothing waits for it.
+    let body = json!({ "target": "headless", "tabId": tab, "expression": "1" });
+    for tool in ["browser_eval", "browser_snapshot", "browser_screenshot"] {
+        let held = timeout(
+            Duration::from_secs(8),
+            api.post(&format!("/v1/tools/{tool}"), &body),
+        )
+        .await?;
+        let held = held.unwrap_err().to_string();
+        assert!(
+            held.contains("Sure?") && held.contains("409"),
+            "{tool}: {held}"
+        );
+    }
+    // Another tab keeps working.
+    let other = api.open(&app.app_url(), None).await?;
+    let other = other["tabId"].as_str().context("other tab")?;
+    assert_eq!(api.eval(other, "1 + 1").await?, 2);
+
+    let next = act(json!({ "action": "dialog", "accept": false })).await?;
+    assert_eq!(
+        next["dialog"],
+        json!({ "type": "prompt", "message": "Name?", "defaultText": "Ada" })
+    );
+    let done = act(json!({ "action": "dialog", "accept": true, "text": "Grace" })).await?;
+    assert!(done["dialog"].is_null(), "{done}");
+    assert_eq!(api.eval(tab, "log.join()").await?, "false,Grace");
+    daemon.stop_cleanly().await
+}
+
+/// The person at a live sign-in view answers the page's dialogs, also after reconnecting.
+#[tokio::test]
+async fn live_view_answers_dialogs() -> Result<()> {
+    let page = "<body style='height:100vh' onclick=\"location.href = '/done?' + confirm('Sure?')\">";
+    let routes = Router::new()
+        .route("/", get(move || async move { axum::response::Html(page) }))
+        .route("/done", get(|| async { "done" }))
+        .route(
+            "/greeting",
+            get(|| async { axum::response::Html("<script>alert('Hi')</script>hello") }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let site = format!("http://{}", listener.local_addr()?);
+    let server = tokio::spawn(async move { axum::serve(listener, routes).await });
+
+    let data = tempfile::tempdir()?;
+    let daemon = Daemon::start(data.path()).await?;
+    let started = daemon
+        .api
+        .post("/v1/takeover/start", &json!({ "url": format!("{site}/") }))
+        .await?;
+    let live = started["liveUrl"].as_str().context("liveUrl")?;
+    let (address, token) = live.split_once('#').context("token")?;
+    let socket = format!("{}/ws", address.replacen("http", "ws", 1));
+    let view = || async {
+        let (mut ws, _) = tokio_tungstenite::connect_async(&socket).await?;
+        ws_send(&mut ws, json!({ "type": "auth", "token": token })).await?;
+        anyhow::Ok(ws)
+    };
+    async fn until(ws: &mut Ws, kind: &str) -> Result<Value> {
+        loop {
+            let msg = ws_next(ws, Duration::from_secs(10))
+                .await?
+                .with_context(|| format!("the view never sent {kind}"))?;
+            if msg["type"] == kind {
+                return Ok(msg);
+            }
+        }
+    }
+    let mut first = view().await?;
+    until(&mut first, "frame").await?;
+    for event in ["down", "up"] {
+        let click = json!({ "type": "mouse", "event": event, "x": 200, "y": 200 });
+        ws_send(&mut first, click).await?;
+    }
+    let asked = until(&mut first, "dialog").await?;
+    assert_eq!(
+        asked["dialog"],
+        json!({ "type": "confirm", "message": "Sure?" })
+    );
+    // The view restarts an idle stream every few seconds. It has to outlast a slow answer.
+    assert!(ws_drain(&mut first, Duration::from_secs(5)).await?.is_empty());
+    drop(first);
+
+    let mut second = view().await?;
+    assert_eq!(until(&mut second, "dialog").await?["dialog"], asked["dialog"]);
+    ws_send(&mut second, json!({ "type": "dialog", "accept": true })).await?;
+    let moved = until(&mut second, "url").await?;
+    assert_eq!(moved["url"], format!("{site}/done?true"));
+    until(&mut second, "frame").await?;
+    drop(second);
+    let finish = format!("{address}/finish");
+    let ended = reqwest::Client::new().post(finish).header("x-takeover-token", token);
+    ensure!(ended.send().await?.status().is_success());
+
+    // Here the page asks before anyone has watched it.
+    let started = daemon
+        .api
+        .post(
+            "/v1/takeover/start",
+            &json!({ "url": format!("{site}/greeting") }),
+        )
+        .await?;
+    let live = started["liveUrl"].as_str().context("liveUrl")?;
+    let (address, token) = live.split_once('#').context("token")?;
+    let socket = format!("{}/ws", address.replacen("http", "ws", 1));
+    let (mut cold, _) = tokio_tungstenite::connect_async(socket).await?;
+    ws_send(&mut cold, json!({ "type": "auth", "token": token })).await?;
+    assert_eq!(until(&mut cold, "dialog").await?["dialog"]["message"], "Hi");
+    ws_send(&mut cold, json!({ "type": "dialog", "accept": true })).await?;
+    let first = ws_next(&mut cold, Duration::from_millis(2500)).await?;
+    assert_eq!(first.context("no picture after the answer")?["type"], "frame");
+    drop(cold);
+    server.abort();
+    daemon.stop_cleanly().await
+}

@@ -134,9 +134,9 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "browser_action",
-            "description": "Interact with a tab: click (selector or x,y), type (text, optional selector), press (key), navigate (url) or scroll (x,y,deltaX,deltaY).",
+            "description": "Interact with a tab: click (selector or x,y), type (text, optional selector), press (key), navigate (url), scroll (x,y,deltaX,deltaY) or, in the headless browser, answer an open dialog (accept, text).",
             "inputSchema": schema(&[
-                ("action", r#"{ "type": "string", "enum": ["click", "type", "press", "navigate", "scroll"] }"#),
+                ("action", r#"{ "type": "string", "enum": ["click", "type", "press", "navigate", "scroll", "dialog"] }"#),
                 ("selector", r#"{ "type": "string", "description": "CSS selector or a ref from the latest headless snapshot of this tab, such as @e1" }"#),
                 ("x", r#"{ "type": "number" }"#),
                 ("y", r#"{ "type": "number" }"#),
@@ -146,6 +146,7 @@ pub fn tool_definitions() -> Value {
                 ("key", r#"{ "type": "string" }"#),
                 ("url", r#"{ "type": "string" }"#),
                 ("enter", r#"{ "type": "boolean" }"#),
+                ("accept", r#"{ "type": "boolean", "description": "For dialog: true accepts it, false dismisses it. Pass text to fill in a prompt." }"#),
                 ("tabId", TAB_PROP), ("identity", IDENTITY_PROP), ("vault", VAULT_PROP), ("target", TARGET_PROP),
                 ("strict", STRICT_PROP), ("peerTarget", PEER_TARGET_PROP),
             ], &["action"]),
@@ -1255,6 +1256,13 @@ async fn headless(state: &AppState, vb: &VaultBrowser, name: &str, args: &Value)
                         num("deltaY").unwrap_or(600.0),
                     )
                     .await?
+                }
+                "dialog" => {
+                    let accept = args["accept"]
+                        .as_bool()
+                        .ok_or_else(|| bad_request("Set accept to true or false"))?;
+                    vb.answer_dialog(&tab, accept, args["text"].as_str())
+                        .await?
                 }
                 other => bail!(bad_request(format!("Unknown action '{other}'"))),
             };

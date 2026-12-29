@@ -212,6 +212,16 @@ enum Cmd {
         #[arg(long)]
         enter: bool,
     },
+    /// Answer the alert, confirm or prompt that holds a headless tab.
+    Dialog {
+        #[arg(value_parser = ["accept", "dismiss"])]
+        answer: String,
+        /// Text for a prompt.
+        #[arg(long)]
+        text: Option<String>,
+        #[arg(long)]
+        tab: Option<String>,
+    },
     /// Close a tab.
     CloseTab { tab_id: String },
     /// HTTP request with the identity's session (redirects are not followed).
@@ -1038,6 +1048,10 @@ async fn main() -> Result<()> {
                     &route,
                 )
                 .await?
+        }
+        Cmd::Dialog { answer, text, tab } => {
+            let args = json!({ "action": "dialog", "accept": answer == "accept", "text": text, "tabId": tab });
+            client.tool("browser_action", args, &route).await?
         }
         Cmd::CloseTab { tab_id } => client.tool("browser_close_tab", json!({ "tabId": tab_id }), &route).await?,
         Cmd::Fetch { url, method, headers, body, via } => {

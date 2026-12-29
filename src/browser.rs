@@ -18,7 +18,7 @@ use serde_json::{Map, Value, json};
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
     process::{Child, Command},
-    sync::{Mutex, OwnedRwLockReadGuard, OwnedRwLockWriteGuard, broadcast, mpsc, oneshot},
+    sync::{Mutex, OwnedRwLockReadGuard, OwnedRwLockWriteGuard, broadcast, mpsc, oneshot, watch},
     time::timeout,
 };
 use tokio_tungstenite::{
@@ -28,8 +28,8 @@ use tokio_tungstenite::{
 
 use crate::sync::{
     CookieDelete, CookieKey, PartitionKey, Source, StoreEvent, SyncStore, SyncedCookie,
-    bad_request, domain_scoped, http_err, normalize_origin, now_ms, site_key, site_key_for_host,
-    valid_http_url,
+    bad_request, conflict, domain_scoped, http_err, normalize_origin, now_ms, site_key,
+    site_key_for_host, valid_http_url,
 };
 
 const SYNTHETIC_HTML_B64: &str = "PCFET0NUWVBFIGh0bWw+PGh0bWw+PGhlYWQ+PG1ldGEgY2hhcnNldD0idXRmLTgiPjwvaGVhZD48Ym9keT48L2JvZHk+PC9odG1sPg==";
@@ -315,8 +315,47 @@ struct CdpEvent {
     params: Value,
 }
 
+/// A JavaScript dialog that holds its page until someone answers it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageDialog {
+    /// `alert`, `confirm`, `prompt` or `beforeunload`.
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub message: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub default_text: String,
+}
+
+impl PageDialog {
+    fn from_event(params: &Value) -> Self {
+        let text = |key: &str| params[key].as_str().unwrap_or_default().to_string();
+        Self {
+            kind: text("type"),
+            message: text("message"),
+            default_text: text("defaultPrompt"),
+        }
+    }
+}
+
+impl std::fmt::Display for PageDialog {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "This tab is waiting on a {} dialog: \"{}\". Accept or dismiss it with browser_action \"dialog\" (sq dialog accept or sq dialog dismiss), then try again.",
+            self.kind, self.message
+        )
+    }
+}
+
+impl std::error::Error for PageDialog {}
+
+/// Open dialogs by page session.
+type Dialogs = watch::Sender<HashMap<String, PageDialog>>;
+
 struct CdpClient {
     tx: mpsc::UnboundedSender<String>,
+    dialogs: Arc<Dialogs>,
     pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value>>>>>,
     events: broadcast::Sender<CdpEvent>,
     next_id: AtomicU64,
@@ -338,6 +377,9 @@ impl CdpClient {
             Arc::new(Mutex::new(HashMap::new()));
         // Network events from every attached tab share this channel with DBSC and load waiters.
         let (events, _) = broadcast::channel(4096);
+
+        let dialogs: Arc<Dialogs> = Arc::new(watch::channel(HashMap::new()).0);
+        let dialogs_reader = dialogs.clone();
 
         let writer = tokio::spawn(async move {
             while let Some(msg) = rx.recv().await {
@@ -382,6 +424,27 @@ impl CdpClient {
                         method: method.to_string(),
                         params: val.get("params").cloned().unwrap_or(Value::Null),
                     };
+                    if event.method == "Target.detachedFromTarget" {
+                        // The tab closed or crashed, and took its dialog with it.
+                        if let Some(sid) = event.params["sessionId"].as_str() {
+                            dialogs_reader.send_if_modified(|open| open.remove(sid).is_some());
+                        }
+                    } else if let Some(sid) = &event.session_id {
+                        match event.method.as_str() {
+                            "Page.javascriptDialogOpening" => {
+                                let dialog = PageDialog::from_event(&event.params);
+                                dialogs_reader.send_modify(|open| {
+                                    open.insert(sid.clone(), dialog);
+                                });
+                            }
+                            "Page.javascriptDialogClosed" => {
+                                dialogs_reader.send_modify(|open| {
+                                    open.remove(sid);
+                                });
+                            }
+                            _ => {}
+                        }
+                    }
                     // Process DBSC before waking cookie readers. A lagging broadcast consumer
                     // could miss a registration or see it after sync-back already exported it.
                     for seen in observe_dbsc(&event, &mut requests, header_hints) {
@@ -402,6 +465,7 @@ impl CdpClient {
 
         Ok(Self {
             tx,
+            dialogs,
             pending,
             events,
             next_id: AtomicU64::new(1),
@@ -415,6 +479,8 @@ impl CdpClient {
     }
 
     async fn send(&self, session_id: Option<&str>, method: &str, params: Value) -> Result<Value> {
+        // The page can't answer while its dialog is open, except to the dialog itself.
+        let sid = session_id.filter(|_| method != "Page.handleJavaScriptDialog");
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (done_tx, done_rx) = oneshot::channel();
         self.pending.lock().await.insert(id, done_tx);
@@ -431,13 +497,50 @@ impl CdpClient {
         self.tx
             .send(payload.to_string())
             .map_err(|_| anyhow!("CDP socket closed"))?;
-        match timeout(Duration::from_secs(30), done_rx).await {
+        let blocked = async {
+            match sid {
+                Some(sid) => self.next_dialog(sid).await,
+                None => std::future::pending().await,
+            }
+        };
+        let answer = tokio::select! {
+            biased;
+            answer = timeout(Duration::from_secs(30), done_rx) => answer,
+            dialog = blocked => {
+                self.pending.lock().await.remove(&id);
+                return Err(dialog.into());
+            }
+        };
+        match answer {
             Ok(Ok(res)) => res,
             Ok(Err(_)) => Err(anyhow!("CDP response channel dropped for {method}")),
             Err(_) => {
                 self.pending.lock().await.remove(&id);
                 Err(anyhow!("CDP call {method} timed out"))
             }
+        }
+    }
+
+    fn dialog(&self, sid: &str) -> Option<PageDialog> {
+        self.dialogs.borrow().get(sid).cloned()
+    }
+
+    /// Its closing event can arrive after the answer's reply, or never if its page is gone.
+    fn forget_dialog(&self, sid: &str) {
+        self.dialogs.send_if_modified(|open| open.remove(sid).is_some());
+    }
+
+    /// Waits until a dialog holds the page.
+    async fn next_dialog(&self, sid: &str) -> PageDialog {
+        let mut dialogs = self.dialogs.subscribe();
+        let dialog = dialogs
+            .wait_for(|open| open.contains_key(sid))
+            .await
+            .ok()
+            .map(|open| open[sid].clone());
+        match dialog {
+            Some(dialog) => dialog,
+            None => std::future::pending().await,
         }
     }
 
@@ -1572,6 +1675,12 @@ pub enum RemoteInput {
     Navigate {
         url: String,
     },
+    /// Answers the page's dialog. `text` fills in a prompt.
+    Dialog {
+        accept: bool,
+        #[serde(default)]
+        text: Option<String>,
+    },
 }
 
 impl RemoteInput {
@@ -1668,6 +1777,10 @@ impl RemoteInput {
                 );
                 ("Page.navigate", json!({ "url": url.trim() }))
             }
+            RemoteInput::Dialog { accept, text } => (
+                "Page.handleJavaScriptDialog",
+                json!({ "accept": accept, "promptText": text.as_deref().unwrap_or_default() }),
+            ),
         })
     }
 }
@@ -1677,7 +1790,9 @@ impl RemoteInput {
 pub struct Screencast {
     cdp: Arc<CdpClient>,
     sid: String,
-    _front: Option<Arc<InFront>>,
+    tab_id: String,
+    /// Missing while a dialog has held the page since before the viewer came.
+    front: Arc<Mutex<Option<Arc<InFront>>>>,
 }
 
 fn screencast_params() -> Value {
@@ -1692,20 +1807,45 @@ fn screencast_params() -> Value {
 impl Screencast {
     pub async fn input(&self, input: &RemoteInput) -> Result<()> {
         let (method, params) = input.command()?;
-        self.cdp.send(Some(&self.sid), method, params).await?;
+        if matches!(input, RemoteInput::Dialog { .. }) {
+            self.cdp.forget_dialog(&self.sid);
+        }
+        match self.cdp.send(Some(&self.sid), method, params).await {
+            // The viewer hears about the dialog from the frame stream.
+            Err(err) if err.is::<PageDialog>() => return Ok(()),
+            result => result?,
+        };
+        if matches!(input, RemoteInput::Dialog { .. }) {
+            self.restart().await?;
+        }
         Ok(())
     }
 
     /// Asks for a fresh frame stream. Chromium sends a frame at once, even for an idle page.
     pub async fn restart(&self) -> Result<()> {
+        if self.cdp.dialog(&self.sid).is_some() {
+            return Ok(()); // Nothing is drawn until the dialog is answered.
+        }
+        let mut front = self.front.lock().await;
+        if front.is_none() {
+            *front = tokio::select! {
+                made = InFront::new(self.cdp.clone(), &self.tab_id) => Some(Arc::new(made?)),
+                _ = self.cdp.next_dialog(&self.sid) => return Ok(()),
+            };
+        }
+        drop(front);
         let _ = self
             .cdp
             .send(Some(&self.sid), "Page.stopScreencast", json!({}))
             .await;
-        self.cdp
+        match self
+            .cdp
             .send(Some(&self.sid), "Page.startScreencast", screencast_params())
-            .await?;
-        Ok(())
+            .await
+        {
+            Err(err) if !err.is::<PageDialog>() => Err(err),
+            _ => Ok(()),
+        }
     }
 
     pub async fn stop(&self) {
@@ -1729,6 +1869,8 @@ pub enum ScreencastEvent {
     Frame(ScreencastFrame),
     /// The tab's main frame moved to this URL.
     Navigated(String),
+    /// The page waits for an answer to this dialog.
+    Dialog(PageDialog),
     /// Nothing arrived in time. A frame lost to a lagging channel was never acknowledged, which
     /// stalls the stream, so callers restart it.
     Idle,
@@ -1739,17 +1881,27 @@ pub enum ScreencastEvent {
 pub struct ScreencastFrames {
     cast: Screencast,
     events: broadcast::Receiver<CdpEvent>,
+    fresh: bool,
 }
 
 impl ScreencastFrames {
     pub async fn next(&mut self, wait: Duration) -> ScreencastEvent {
         let sid = self.cast.sid.clone();
+        // A viewer can connect while a dialog is already open.
+        if std::mem::take(&mut self.fresh)
+            && let Some(dialog) = self.cast.cdp.dialog(&sid)
+        {
+            return ScreencastEvent::Dialog(dialog);
+        }
         let next = timeout(wait, async {
             loop {
                 match self.events.recv().await {
                     Ok(ev) if ev.session_id.as_deref() == Some(sid.as_str()) => {
                         match ev.method.as_str() {
                             "Page.screencastFrame" => return Some(ev.params),
+                            "Page.javascriptDialogOpening" => {
+                                return Some(json!({ "dialog": ev.params }));
+                            }
                             "Page.frameNavigated"
                                 if ev.params.pointer("/frame/parentId").is_none() =>
                             {
@@ -1771,6 +1923,9 @@ impl ScreencastFrames {
             Ok(None) => return ScreencastEvent::Closed,
             Ok(Some(params)) => params,
         };
+        if let Some(dialog) = params.get("dialog") {
+            return ScreencastEvent::Dialog(PageDialog::from_event(dialog));
+        }
         if let Some(url) = params.get("navigated") {
             return ScreencastEvent::Navigated(url.as_str().unwrap_or_default().to_string());
         }
@@ -1985,7 +2140,11 @@ pub struct OpenTabResult {
     pub title: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hydrated: Option<HydrationInfo>,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub image: String,
+    /// The page opened this dialog. It needs an answer before the tab can do anything else.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dialog: Option<PageDialog>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -1994,7 +2153,26 @@ pub struct TabScreenshot {
     pub tab_id: String,
     pub url: String,
     pub title: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub image: String,
+    /// The page opened this dialog. It needs an answer before the tab can do anything else.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dialog: Option<PageDialog>,
+}
+
+impl TabScreenshot {
+    /// A page that opened a dialog can't draw, so its result reports the dialog instead.
+    fn or_dialog(result: Result<Self>, tab_id: &str) -> Result<Self> {
+        result.or_else(|err| {
+            Ok(Self {
+                tab_id: tab_id.to_string(),
+                url: String::new(),
+                title: String::new(),
+                image: String::new(),
+                dialog: Some(err.downcast::<PageDialog>()?),
+            })
+        })
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -2708,7 +2886,16 @@ impl VaultBrowser {
         Ok(guard.as_ref().unwrap().cdp.clone())
     }
 
+    /// The tab's session, unless a dialog already holds the page.
     async fn session_for_target(&self, target_id: &str) -> Result<(Arc<CdpClient>, String)> {
+        let (cdp, sid) = self.any_session_for_target(target_id).await?;
+        if let Some(dialog) = cdp.dialog(&sid) {
+            bail!(conflict(dialog.to_string()));
+        }
+        Ok((cdp, sid))
+    }
+
+    async fn any_session_for_target(&self, target_id: &str) -> Result<(Arc<CdpClient>, String)> {
         let mut guard = self.state.lock().await;
         self.launch_locked(&mut guard).await?;
         let running = guard.as_mut().unwrap();
@@ -2723,17 +2910,24 @@ impl VaultBrowser {
 
     /// Lets `target_id` work as if it were the active tab until the result is dropped.
     async fn in_front(&self, target_id: &str) -> Result<Arc<InFront>> {
-        let (cdp, slot) = {
+        let (cdp, slot, page) = {
             let mut guard = self.state.lock().await;
             let running = guard.as_mut().context("Browser closed")?;
+            let page = running.sessions.get(target_id).cloned();
             let slot = running.in_front.entry(target_id.to_string()).or_default();
-            (running.cdp.clone(), slot.clone())
+            (running.cdp.clone(), slot.clone(), page)
         };
         let mut slot = slot.lock().await;
         if let Some(front) = slot.upgrade() {
             return Ok(front);
         }
-        let front = Arc::new(InFront::new(cdp, target_id).await?);
+        // This uses a session of its own, which a dialog on the page holds up too.
+        let front = tokio::select! {
+            front = InFront::new(cdp.clone(), target_id) => Arc::new(front?),
+            dialog = cdp.next_dialog(page.as_deref().unwrap_or_default()) => {
+                return Err(dialog.into());
+            }
+        };
         *slot = Arc::downgrade(&front);
         Ok(front)
     }
@@ -3147,8 +3341,30 @@ impl VaultBrowser {
             Some(id) if !id.trim().is_empty() => id.to_string(),
             _ => self.new_tab().await?,
         };
+        match self.open_in(url, &origin, &target_id, hydration).await {
+            Ok(opened) => Ok(opened),
+            Err(err) => {
+                let shot = TabScreenshot::or_dialog(Err(err), &target_id)?;
+                Ok(OpenTabResult {
+                    tab_id: shot.tab_id,
+                    url: url.to_string(),
+                    title: shot.title,
+                    hydrated: None,
+                    image: shot.image,
+                    dialog: shot.dialog,
+                })
+            }
+        }
+    }
 
-        let (cdp, sid) = self.session_for_target(&target_id).await?;
+    async fn open_in(
+        &self,
+        url: &str,
+        origin: &str,
+        target_id: &str,
+        hydration: Hydration,
+    ) -> Result<OpenTabResult> {
+        let (cdp, sid) = self.session_for_target(target_id).await?;
         let guard = if hydration == Hydration::Skip {
             HydrationGuard::default()
         } else {
@@ -3162,7 +3378,7 @@ impl VaultBrowser {
                 .hydrate_origin(
                     &cdp,
                     Some(&sid),
-                    &origin,
+                    origin,
                     hydration == Hydration::Force,
                     &guard,
                 )
@@ -3176,7 +3392,7 @@ impl VaultBrowser {
             }
         };
 
-        let _front = self.in_front(&target_id).await?;
+        let _front = self.in_front(target_id).await?;
         let mut events = cdp.subscribe();
         cdp.send(Some(&sid), "Page.navigate", json!({ "url": url }))
             .await?;
@@ -3230,13 +3446,14 @@ impl VaultBrowser {
             tokio::time::sleep(Duration::from_millis(450)).await;
         }
 
-        let shot = self.capture_shot(&cdp, &sid, &target_id).await?;
+        let shot = self.capture_shot(&cdp, &sid, target_id).await?;
         Ok(OpenTabResult {
             tab_id: shot.tab_id,
             url: shot.url,
             title: shot.title,
             hydrated,
             image: shot.image,
+            dialog: None,
         })
     }
 
@@ -3464,16 +3681,29 @@ impl VaultBrowser {
     /// Streams `tab_id` as JPEG frames for a live view. Subscribe-then-start means the first
     /// frame is never missed.
     pub async fn start_screencast(&self, tab_id: &str) -> Result<(Screencast, ScreencastFrames)> {
-        let (cdp, sid) = self.session_for_target(tab_id).await?;
-        let front = self.in_front(tab_id).await?;
+        let (cdp, sid) = self.any_session_for_target(tab_id).await?;
+        let front = match self.in_front(tab_id).await {
+            Ok(front) => Some(front),
+            // The viewer answers the dialog first.
+            Err(err) if err.is::<PageDialog>() => None,
+            Err(err) => return Err(err),
+        };
         let events = cdp.subscribe();
         let cast = Screencast {
             cdp,
             sid,
-            _front: Some(front),
+            tab_id: tab_id.to_string(),
+            front: Arc::new(Mutex::new(front)),
         };
         cast.restart().await?;
-        Ok((cast.clone(), ScreencastFrames { cast, events }))
+        Ok((
+            cast.clone(),
+            ScreencastFrames {
+                cast,
+                events,
+                fresh: true,
+            },
+        ))
     }
 
     /// Stops `tab_id`'s screencast if Chromium is running. Never launches it.
@@ -3484,7 +3714,8 @@ impl VaultBrowser {
                 running.sessions.get(tab_id).map(|sid| Screencast {
                     cdp: running.cdp.clone(),
                     sid: sid.clone(),
-                    _front: None,
+                    tab_id: tab_id.to_string(),
+                    front: Arc::default(),
                 })
             })
         };
@@ -3545,6 +3776,7 @@ impl VaultBrowser {
             url,
             title,
             image,
+            dialog: None,
         })
     }
 
@@ -3632,6 +3864,10 @@ impl VaultBrowser {
     }
 
     pub async fn click(&self, tab_id: &str, req: ClickRequest) -> Result<TabScreenshot> {
+        TabScreenshot::or_dialog(self.do_click(tab_id, req).await, tab_id)
+    }
+
+    async fn do_click(&self, tab_id: &str, req: ClickRequest) -> Result<TabScreenshot> {
         let (cdp, sid) = self.session_for_target(tab_id).await?;
         let _front = self.in_front(tab_id).await?;
         let selector = req.selector.as_deref().filter(|s| !s.trim().is_empty());
@@ -3684,6 +3920,10 @@ impl VaultBrowser {
     }
 
     pub async fn type_text(&self, tab_id: &str, req: TypeRequest) -> Result<TabScreenshot> {
+        TabScreenshot::or_dialog(self.do_type_text(tab_id, req).await, tab_id)
+    }
+
+    async fn do_type_text(&self, tab_id: &str, req: TypeRequest) -> Result<TabScreenshot> {
         let (cdp, sid) = self.session_for_target(tab_id).await?;
         let _front = self.in_front(tab_id).await?;
         if let Some(selector) = req.selector.as_deref().filter(|s| !s.trim().is_empty()) {
@@ -3724,10 +3964,40 @@ impl VaultBrowser {
         self.capture_shot(&cdp, &sid, tab_id).await
     }
 
+    /// Answers the dialog that holds a tab. `text` fills in a prompt.
+    pub async fn answer_dialog(
+        &self,
+        tab_id: &str,
+        accept: bool,
+        text: Option<&str>,
+    ) -> Result<TabScreenshot> {
+        let (cdp, sid) = self.any_session_for_target(tab_id).await?;
+        let dialog = cdp
+            .dialog(&sid)
+            .ok_or_else(|| bad_request("No dialog is open in this tab"))?;
+        let text = text.unwrap_or(&dialog.default_text);
+        // Forget it now, so the next one stands out.
+        cdp.forget_dialog(&sid);
+        cdp.send(
+            Some(&sid),
+            "Page.handleJavaScriptDialog",
+            json!({ "accept": accept, "promptText": text }),
+        )
+        .await?;
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        let shot = async {
+            let _front = self.in_front(tab_id).await?;
+            self.capture_shot(&cdp, &sid, tab_id).await
+        };
+        TabScreenshot::or_dialog(shot.await, tab_id)
+    }
+
     pub async fn close_tab(&self, tab_id: &str) -> Result<()> {
         let mut guard = self.state.lock().await;
         if let Some(running) = guard.as_mut() {
-            running.sessions.remove(tab_id);
+            if let Some(sid) = running.sessions.remove(tab_id) {
+                running.cdp.forget_dialog(&sid);
+            }
             running.in_front.remove(tab_id);
             let _ = running
                 .cdp
@@ -3738,6 +4008,10 @@ impl VaultBrowser {
     }
 
     pub async fn press(&self, tab_id: &str, key: &str) -> Result<TabScreenshot> {
+        TabScreenshot::or_dialog(self.do_press(tab_id, key).await, tab_id)
+    }
+
+    async fn do_press(&self, tab_id: &str, key: &str) -> Result<TabScreenshot> {
         let (cdp, sid) = self.session_for_target(tab_id).await?;
         let _front = self.in_front(tab_id).await?;
         let (key_name, code, vk, text) = key_info(key)?;
@@ -3770,6 +4044,10 @@ impl VaultBrowser {
     }
 
     pub async fn navigate(&self, tab_id: &str, url: &str) -> Result<TabScreenshot> {
+        TabScreenshot::or_dialog(self.do_navigate(tab_id, url).await, tab_id)
+    }
+
+    async fn do_navigate(&self, tab_id: &str, url: &str) -> Result<TabScreenshot> {
         if !crate::sync::valid_http_url(url) {
             bail!("Expected a valid http:// or https:// URL");
         }
@@ -3797,16 +4075,16 @@ impl VaultBrowser {
         delta_x: f64,
         delta_y: f64,
     ) -> Result<TabScreenshot> {
-        let (cdp, sid) = self.session_for_target(tab_id).await?;
-        let _front = self.in_front(tab_id).await?;
-        cdp.send(
-            Some(&sid),
-            "Input.dispatchMouseEvent",
-            json!({ "type": "mouseWheel", "x": x, "y": y, "deltaX": delta_x, "deltaY": delta_y }),
-        )
-        .await?;
-        tokio::time::sleep(Duration::from_millis(350)).await;
-        self.capture_shot(&cdp, &sid, tab_id).await
+        let shot = async {
+            let (cdp, sid) = self.session_for_target(tab_id).await?;
+            let _front = self.in_front(tab_id).await?;
+            let wheel = json!({ "type": "mouseWheel", "x": x, "y": y, "deltaX": delta_x, "deltaY": delta_y });
+            cdp.send(Some(&sid), "Input.dispatchMouseEvent", wheel)
+                .await?;
+            tokio::time::sleep(Duration::from_millis(350)).await;
+            self.capture_shot(&cdp, &sid, tab_id).await
+        };
+        TabScreenshot::or_dialog(shot.await, tab_id)
     }
 }
 
