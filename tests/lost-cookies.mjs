@@ -137,12 +137,59 @@ test("session cookies end with the browser and stay on other devices", async () 
   assert.equal(pushes(socket)[0].preserveSessionCookies.length, 1);
 });
 
-test("a profile paused across the restart never restores a cookie", async () => {
+// Nothing tells a change made while paused from one Chrome lost.
+test("resuming a paused profile keeps only cookies that match the companion's copy", async () => {
+  const removed = await synced([pref, login], [pref]);
+  const added = await synced([pref], [pref, login]);
+  for (const [{ stored, before }, jar, copy] of [[removed, [pref, login], [pref]], [added, [pref], [pref, login]]]) {
+    const f = await browser(jar, { stored: { ...stored, paused: true }, mark: before });
+    await settle();
+    await f.message({ type: "pause", paused: false });
+    const socket = await connect(f);
+    assert.deepEqual(pushes(socket), []);
+    await socket.receive(update(2, copy, "local"));
+    await f.tick();
+    await f.message({ type: "sync" });
+    assert.deepEqual(values(f.cookies), { pref: "p" });
+    for (const push of pushes(socket)) assert.deepEqual(values(push.cookies), { pref: "p" });
+    assert.equal(pushes(socket).length, copy.length - 1);
+  }
+});
+
+test("a site excluded across the restart never gets a removed cookie back", async () => {
   const { stored, before } = await synced([pref], [pref, login]);
-  const f = await browser([pref], { stored: { ...stored, paused: true }, mark: before });
+  const f = await browser([pref], { stored: { ...stored, excludedSites: [siteKey] }, mark: before });
+  await (await connect(f)).receive(update(2, [pref, login], "local"));
+  await f.message({ type: "excludeSite", host: siteKey, excluded: false });
+  const socket = await connect(f);
+  await socket.receive(update(2, [pref, login], "local"));
+  assert.deepEqual(values(f.cookies), { pref: "p" });
+});
+
+test("pausing before the companion answers never brings back a cookie removed meanwhile", async () => {
+  const { stored, before } = await synced([pref], [pref, login]);
+  const f = await browser([pref], { stored, mark: before });
   await settle();
+  await f.message({ type: "pause", paused: true });
   await f.message({ type: "pause", paused: false });
   const socket = await connect(f);
   await socket.receive(update(2, [pref, login], "local"));
   assert.deepEqual(values(f.cookies), { pref: "p" });
+});
+
+test("a mark Chrome refuses once is set again with the next version", async () => {
+  const f = await browser([pref]);
+  const { set } = f.chrome.cookies;
+  f.chrome.cookies.set = async () => { throw Error("Failed to parse or set cookie."); };
+  const socket = await connect(f);
+  await ack(socket, pushes(socket)[0], 1);
+  await f.tick();
+  assert.equal(f.mark.cookie, undefined);
+  f.chrome.cookies.set = set;
+  f.cookies.push({ ...login });
+  await f.message({ type: "sync" });
+  await ack(socket, pushes(socket)[1], 2);
+  await f.tick();
+  assert.ok(Number(f.mark.cookie.value) > 0);
+  assert.equal((await f.message({ type: "status" })).error, "");
 });

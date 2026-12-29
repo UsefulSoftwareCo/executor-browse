@@ -520,6 +520,7 @@ async function start(prepared, restoredAccess = false, workerStart = false) {
     // The newest version per site the user chose not to restore.
     dismissed: new Map(),
     mark: 0,
+    savedMark: 0,
     conflictRevision: 0,
     connectionError: "",
     failedSites: new Set(),
@@ -543,9 +544,7 @@ async function start(prepared, restoredAccess = false, workerStart = false) {
     s.browserSession = session.id;
     await loadState(s, prepared);
     guard(s);
-    // Changes made while paused are not seen, so resuming cannot tell them from
-    // cookies Chrome lost. Only the start of a new browser session looks for those.
-    await findRewound(s, workerStart && session.started);
+    await findRewound(s, session.started, workerStart);
   } catch (e) {
     if (s !== current) return;
     stop();
