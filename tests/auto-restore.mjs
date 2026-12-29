@@ -252,6 +252,32 @@ for (const [name, mode] of [["was undone", "rollback"], ["needs recovery", "inte
   });
 }
 
+test("restoring one site never hides that another site's restore failed", async () => {
+  let mode = "rollback";
+  const { f, socket, b } = await linked({ hydrate: () => mode });
+  const second = "https://app.second.test";
+  b.open(8, origin + "/");
+  b.open(9, second + "/", { active: true });
+  await socket.receive(bundle());
+  await f.tick();
+  await socket.receive({
+    ...bundle(), siteKey: "second.test", cookies: [],
+    origins: [{ origin: second, localStorage: { theme: "remote" }, indexedDb: [], opfsComplete: true }],
+  });
+  await f.tick();
+  assert.deepEqual(Object.keys((await status(f)).failedRestores).sort(), [origin, second].sort());
+
+  mode = "ok";
+  assert.equal((await f.message({ type: "applyPendingOrigin", origin: second })).ok, true);
+  for (const check of [async () => {}, () => scheduledSync(f)]) {
+    await check();
+    const state = await status(f);
+    assert.deepEqual(Object.keys(state.failedRestores), [origin]);
+    assert.equal(state.error, state.failedRestores[origin]);
+    assert.equal(f.badge, "!");
+  }
+});
+
 test("a background tab of the origin is restored when it is the only open one", async () => {
   const { f, socket, b } = await linked();
   b.open(4, "https://news.test/", { active: true });

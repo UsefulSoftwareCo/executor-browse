@@ -1334,7 +1334,7 @@ async function hydrationMessage(s, msg, sender) {
   guard(s);
   restore.complete = true;
   if (s.pending.get(origin) === restore.pending) s.pending.delete(origin);
-  error = "";
+  clearError(s);
   paint();
   return { ok: true };
 }
