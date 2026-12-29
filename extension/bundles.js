@@ -104,6 +104,42 @@ function sameCookie(a, b) {
   );
 }
 
+// Chrome can refuse to store a cookie that another device still holds, such as
+// one saved before Chrome tightened its rules. Its message can name the cookie,
+// so only this category leaves the function. Losing access to the site is not
+// about one cookie and still fails the whole update.
+function cookieRejection(e) {
+  const message = String(e?.message ?? "");
+  if (/host permission/i.test(message)) return null;
+  return /partitionKey|hasCrossSiteAncestor|topLevelSite/i.test(message) ? "partition" : "other";
+}
+
+// The saved copy of a refused cookie, if it still belongs in this site's data.
+function heldCookies(version) {
+  const now = Date.now() / 1000;
+  return (version?.skipped || []).filter(({ cookie }) =>
+    !policy.blocksSharedData(cookie) &&
+    (cookie.session || !Number.isFinite(cookie.expirationDate) || cookie.expirationDate > now));
+}
+
+// Every upload replaces the whole site on the other devices. Send refused
+// cookies back unchanged, so this device's gap never signs another device out.
+// A local cookie with the same key wins once it differs from the one left behind.
+async function withHeldCookies(version, cookies) {
+  const held = heldCookies(version);
+  if (!held.length) return { cookies, skipped: undefined };
+  const local = new Map(cookies.map((c) => [cookieKey(c), c]));
+  const skipped = [];
+  for (const item of held) {
+    const key = cookieKey(item.cookie);
+    const mine = local.get(key);
+    if ((mine && (await digest(mine))) !== item.kept) continue;
+    local.set(key, item.cookie);
+    skipped.push(item);
+  }
+  return { cookies: [...local.values()], skipped: skipped.length ? skipped : undefined };
+}
+
 async function onCookieChanged(change) {
   const generation = revision;
   await ready;
@@ -587,11 +623,12 @@ async function submitBundle(s, site, { cookies, tabs }, force, reconciling, hand
   }
   await requireSiteAccess(s, site);
   const markers = [...await cookieMarkers(s, cookies), ...dropped];
+  const upload = await withHeldCookies(base, cookies);
   if (socket !== s.socket) throw new PublicError("Connection changed during capture. Sync again.");
   if (!preserveOrigins && cycle && s.captures.get(site) !== cycle) return obsolete();
   // Cookie-only pushes have no capture cycle. A DBSC signal may also have
   // protected a third-party partition while we were hashing this snapshot.
-  if (handoff?.expired || policy.blocksHost(site) || cookies.some(policy.blocksSharedData) ||
+  if (handoff?.expired || policy.blocksHost(site) || upload.cookies.some(policy.blocksSharedData) ||
       dropped.some(policy.blocksSharedData)) return outcome();
   const requestId = crypto.randomUUID();
   scoped(s, {
@@ -602,13 +639,13 @@ async function submitBundle(s, site, { cookies, tabs }, force, reconciling, hand
     siteKey: site,
     baseEpoch: base?.epoch || 0,
     baseNodeId: base?.nodeId || "",
-    cookies,
+    cookies: upload.cookies,
     origins,
     opfsManifests,
   });
   const captured = preserveOrigins ? base?.origins || [] : [...tabs.keys()];
   const files = preserveOrigins ? base?.files : opfsManifests;
-  pending.push({ requestId, preserveOrigins, warning, version: { hash, markers, storageHash, origins: captured, files } });
+  pending.push({ requestId, preserveOrigins, warning, version: { hash, markers, storageHash, origins: captured, files, skipped: upload.skipped } });
   s.sentBundles.set(site, pending);
   return outcome(preserveOrigins ? "preserved" : "complete", true);
 }
@@ -736,9 +773,10 @@ function requireExpectedCookies(existing, expected) {
   return matched;
 }
 
+// Returns the cookies Chrome refused. The rest of the site is applied without them.
 async function replaceCookies(s, site, cookies, expected) {
   const all = (await readAllCookies(s)).filter((c) => siteKeyForHost(c.domain) === site);
-  if (policy.blocksHost(site)) return;
+  if (policy.blocksHost(site)) return [];
   const existing = all.filter((c) => !policy.blocksSharedData(c));
   const expectedByKey = requireExpectedCookies(existing, expected);
   const nowSec = Date.now() / 1000;
@@ -770,6 +808,7 @@ async function replaceCookies(s, site, cookies, expected) {
     }
   }
   const rollback = [];
+  const skipped = [];
   const candidates = [...all, ...next.values()];
   function ambiguous(c) {
     const host = c.domain.replace(/^\./, "");
@@ -792,7 +831,17 @@ async function replaceCookies(s, site, cookies, expected) {
       const { url, name, partitionKey } = details;
       if (!(await chrome.cookies.remove({ url, name, partitionKey })))
         throw new PublicError("Chrome did not remove a cookie.");
-    } else if (!(await chrome.cookies.set(details))) throw new PublicError("Chrome rejected a cookie.");
+    } else {
+      let reason = "other";
+      try {
+        if (await chrome.cookies.set(details)) return;
+      } catch (e) {
+        reason = cookieRejection(e);
+        if (!reason) throw new PublicError("Check Executor Browse’s site access in Chrome before syncing " + site + ".");
+      }
+      s.echo.delete(key);
+      return reason;
+    }
   }
   try {
     const expired = new Set();
@@ -808,9 +857,11 @@ async function replaceCookies(s, site, cookies, expected) {
     for (const [key, c] of next) {
       if (sameCookie(old.get(key), c)) continue;
       guard(s);
-      await write(c, false);
-      rollback.push(() => write(old.get(key) || c, !old.has(key)));
+      const reason = await write(c, false);
+      if (reason) skipped.push({ cookie: c, reason, kept: old.has(key) ? await digest(old.get(key)) : undefined });
+      else rollback.push(() => write(old.get(key) || c, !old.has(key)));
     }
+    return skipped;
   } catch (e) {
     for (const revert of rollback.reverse()) await revert();
     throw e;
@@ -921,12 +972,12 @@ async function stageBundle(s, msg) {
       s.versions.set(siteKey, { epoch, nodeId, markers, receiving: true });
       await saveState(s);
     }
-    await replaceCookies(s, siteKey, cookies, JSON.stringify(local));
+    const skipped = await replaceCookies(s, siteKey, cookies, JSON.stringify(local));
     if (policy.blocksHost(siteKey)) return;
     const actual = await siteCookies(s, siteKey);
     const hash = await digest([actual, [], []]);
     s.versions.set(siteKey, {
-      epoch, nodeId, hash, markers: await cookieMarkers(s, actual), origins: [],
+      epoch, nodeId, hash, markers: await cookieMarkers(s, actual), origins: [], skipped,
     });
     await saveState(s);
   } else {
@@ -1135,7 +1186,7 @@ async function hydrationMessage(s, msg, sender) {
     // origin will be responsible for the final cookie commit.
     requireExpectedCookies(await siteCookies(s, bundle.siteKey), restore.pending.expectedCookies);
   } else if (bundle) {
-    await replaceCookies(s, bundle.siteKey, bundle.cookies, restore.pending.expectedCookies);
+    const skipped = await replaceCookies(s, bundle.siteKey, bundle.cookies, restore.pending.expectedCookies);
     guard(s);
     if (restore.cancelled) throw new PublicError("Restore cancelled.");
     s.versions.set(bundle.siteKey, {
@@ -1145,6 +1196,7 @@ async function hydrationMessage(s, msg, sender) {
       storageHash: await storageDigest(bundle.origins, bundle.opfsManifests),
       files: bundle.opfsManifests,
       origins: bundle.origins.map((o) => o.origin),
+      skipped,
     });
     await saveState(s);
   }

@@ -268,6 +268,21 @@ async function allowBoundSite(siteKey) {
   return status();
 }
 
+// Sites synced without a cookie Chrome refused. This is read from the saved
+// site data, so a notice ends with the next version, the cookie's expiry or an
+// exclusion. It names the site and the reason, never the cookie.
+function cookieNotices() {
+  return [...(current?.versions || [])].flatMap(([siteKey, version]) => {
+    const held = heldCookies(version);
+    if (!held.length) return [];
+    const cookies = held.length === 1 ? "one cookie" : held.length + " cookies";
+    const reason = held.every((item) => item.reason === "partition")
+      ? " because of how the other device stored " + (held.length === 1 ? "it" : "them")
+      : "";
+    return "Chrome didn’t accept " + cookies + " for " + siteKey + reason + ". The rest of the site’s cookies are up to date.";
+  });
+}
+
 function status() {
   const { consented, paused, vaultId } = config;
   const recoveryOrigin = current && [...current.pending].find(([, item]) => item.recovery)?.[0];
@@ -287,6 +302,7 @@ function status() {
     boundSites: consented ? boundSites : [],
     pendingTakeovers: pendingTakeovers(),
     conflicts: [...conflicts.values()],
+    cookieNotices: cookieNotices(),
     recoveryOrigin,
     captureWarnings: [...(current?.captureWarnings || [])]
       .filter(([, warning]) => !warning.dismissed && allowed(warning.issue.origin))
