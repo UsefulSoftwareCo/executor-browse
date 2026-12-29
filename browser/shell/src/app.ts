@@ -1486,8 +1486,8 @@ const ShellAppRoot = Html.component({
             ),
           ),
         Reorder: ({ tabId, target, after }) => {
-          const moving = Array.findFirst(listed, (tab) => tab.id === tabId);
-          const anchor = Array.findFirst(listed, (tab) => tab.id === target);
+          const moving = Array.findFirst(tabs, (tab) => tab.id === tabId);
+          const anchor = Array.findFirst(tabs, (tab) => tab.id === target);
 
           if (
             Option.isNone(moving) ||
@@ -1505,7 +1505,8 @@ const ShellAppRoot = Html.component({
             : $.set(joined).run(
                 Shell.MoveToContext.make({ tabId, contextId: anchor.value.contextId }).pipe(
                   Command.match({
-                    onSuccess: (moved) => Msg.Place({ tabId: moved.id, target, after }),
+                    onSuccess: (moved) =>
+                      moved === null ? Component.noop : Msg.Place({ tabId: moved.id, target, after }),
                     onFailure: (reason) => Msg.Failed({ reason }),
                   }),
                 ),
@@ -1583,8 +1584,8 @@ const ShellAppRoot = Html.component({
         Mute: ({ tabId, muted }) => $.run(bridge(Shell.SetMuted.make({ tabId, muted }))),
 
         MoveTab: ({ tabId, contextId }) =>
-          incognito
-            ? m
+          incognito || Array.contains(m.closing, tabId)
+            ? { ...m, dropSpaceId: null }
             : $.set({ ...m, dropSpaceId: null }).run(bridge(Shell.MoveToContext.make({ tabId, contextId }))),
         ResetZoom: ({ tabId }) => $.run(bridge(Shell.SetZoom.make({ tabId, zoomFactor: 1 }))),
         TabMenu: ({ tabId, x, y }) => $.run(tabMenu(tabId, x, y)),
