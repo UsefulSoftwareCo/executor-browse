@@ -6,12 +6,12 @@ import socket
 
 
 class ClientSocket:
-    """Minimal stdlib RFC 6455 client for `/v1/client/ws` (unfragmented text frames only)."""
+    """Minimal stdlib RFC 6455 client (text frames only)."""
 
-    def __init__(self, port, token):
+    def __init__(self, port, token="", path="/v1/client/ws"):
         self.sock = socket.create_connection(("127.0.0.1", int(port)), timeout=10)
         key = base64.b64encode(os.urandom(16)).decode()
-        self.sock.sendall((f"GET /v1/client/ws HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+        self.sock.sendall((f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
                            f"Authorization: Bearer {token}\r\nUpgrade: websocket\r\n"
                            f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\n"
                            "Sec-WebSocket-Version: 13\r\n\r\n").encode())
@@ -43,7 +43,9 @@ class ClientSocket:
         out, self.buf = self.buf[:n], self.buf[n:]
         return out
 
-    def until(self, tag):
+    def receive(self):
+        """The next text message."""
+        message = b""
         while True:
             b0, b1 = self.read(2)
             n = b1 & 0x7F
@@ -51,11 +53,17 @@ class ClientSocket:
                 n = int.from_bytes(self.read(2 if n == 126 else 8), "big")
             payload, opcode = self.read(n), b0 & 0x0F
             assert opcode != 8, "WebSocket closed"
-            if opcode == 1:
-                msg = json.loads(payload)
-                assert msg.get("tag") != "Error", msg
-                if msg.get("tag") == tag:
-                    return msg
+            if opcode in (0, 1):
+                message += payload
+                if b0 & 0x80:
+                    return json.loads(message)
+
+    def until(self, tag):
+        while True:
+            msg = self.receive()
+            assert msg.get("tag") != "Error", msg
+            if msg.get("tag") == tag:
+                return msg
 
     def close(self):
         self.sock.close()
