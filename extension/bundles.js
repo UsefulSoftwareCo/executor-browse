@@ -36,11 +36,100 @@ function cookieKey(c) {
   return `${dom}\n${c.path || "/"}\n${c.name}\n${pk}\n${Boolean(c.hostOnly)}`;
 }
 
+// Chrome saves cookies to disk about every 30 seconds. A crash or a system
+// shutdown can undo the last changes, while this extension's saved state keeps
+// them. Without a check, the difference looks like the user changed the site.
+// A cookie of the extension's own settles it: its number goes up after every
+// saved site version, and Chrome saves cookies in order. If it comes back lower
+// than a version's number, Chrome lost cookies that version had. A missing mark
+// proves nothing, since clearing all cookies also removes it.
+const MARK_HOST = "marker.executor-browse.invalid";
+const MARK = { url: "https://" + MARK_HOST + "/", name: "seq" };
+
+// The number for a version whose cookies were just read. The cookie is set
+// later, so it can never be saved ahead of the cookies it vouches for.
+function nextMark(s) {
+  if (s.unmarked) return undefined;
+  if (!s.timers.has("mark")) {
+    s.mark++;
+    schedule(s, "mark", 250, () => setMark(s));
+  }
+  return s.mark;
+}
+
+// Without its cookie, a number would later read as a loss that never happened.
+async function setMark(s) {
+  const expirationDate = Date.now() / 1000 + 34560000;
+  const saved = await chrome.cookies
+    .set({ ...MARK, value: String(s.mark), secure: true, httpOnly: true, expirationDate })
+    .catch(() => null);
+  if (saved || s !== current) return;
+  s.unmarked = true;
+  for (const version of s.versions.values()) delete version.mark;
+  await saveState(s);
+}
+
+// Only a new browser session can start with an older cookie jar.
+async function findRewound(s, newBrowser) {
+  const saved = Number((await chrome.cookies.get(MARK).catch(() => null))?.value);
+  guard(s);
+  const versions = [...s.versions.values()];
+  s.mark = Math.max(0, saved || 0, ...versions.map((v) => v.mark || 0));
+  if (newBrowser && saved) {
+    const rewound = versions.filter((v) => v.mark > saved && !v.rewound);
+    // Cookies the user or a site changes from now on are real changes.
+    for (const version of rewound) version.rewound = [];
+    if (rewound.length) await saveState(s);
+    guard(s);
+  }
+  if (s.mark && saved !== s.mark) await setMark(s);
+}
+
+// Return a site to the copy sq kept: add what Chrome lost and remove what came
+// back after it had been removed. Cookies changed since the browser started keep their local state and sync as ordinary changes. Session
+// cookies stay dropped, as after any browser restart.
+async function restoreRewound(s, site, previous, msg, cookies) {
+  for (let attempt = 1; ; attempt++) {
+    const local = await siteCookies(s, site);
+    const byKey = new Map(local.map((c) => [cookieKey(c), c]));
+    const touched = new Set(previous.rewound);
+    const target = new Map(local.filter((c) => touched.has(cookieKey(c))).map((c) => [cookieKey(c), c]));
+    const dropped = [];
+    for (const c of cookies) {
+      const key = cookieKey(c);
+      if (touched.has(key)) continue;
+      if (c.session && !byKey.has(key)) dropped.push(c);
+      else target.set(key, c);
+    }
+    let skipped;
+    try {
+      skipped = await replaceCookies(s, site, [...target.values()], JSON.stringify(local));
+    } catch (e) {
+      if (!(e instanceof RestoreCookiesChanged) || attempt === 3) throw e;
+      continue;
+    }
+    if (policy.blocksHost(site)) return previous;
+    const actual = (await siteCookies(s, site)).filter((c) => !touched.has(cookieKey(c)));
+    const absent = await cookieMarkers(s, [...dropped, ...cookies.filter((c) => touched.has(cookieKey(c)))].map(mapCookie));
+    for (const marker of absent.slice(0, dropped.length)) marker.browserSession = undefined;
+    const newer = msg.epoch > previous.epoch || (msg.epoch === previous.epoch && msg.nodeId > previous.nodeId);
+    const { epoch, nodeId } = newer ? previous : msg;
+    const version = {
+      ...previous, epoch, nodeId, hash: undefined, markers: [...await cookieMarkers(s, actual), ...absent],
+      skipped, mark: nextMark(s), rewound: undefined,
+    };
+    s.versions.set(site, version);
+    await saveState(s);
+    if (touched.size) schedule(s, "site:" + site, 400, () => flushSite(s, site, false));
+    return version;
+  }
+}
+
 async function readAllCookies(session) {
   const seen = new Map();
   const addList = (list) => {
     for (const c of list || []) {
-      if (c.storeId && c.storeId !== "0") continue;
+      if ((c.storeId && c.storeId !== "0") || c.domain === MARK_HOST) continue;
       const mapped = mapCookie(c);
       seen.set(cookieKey(mapped), mapped);
     }
@@ -146,7 +235,7 @@ async function onCookieChanged(change) {
   const s = current;
   if (!s || generation !== revision) return;
   const c = change.cookie;
-  if (!c || c.storeId !== "0" || policy.blocksSharedData(c) || change.cause === "overwrite") return;
+  if (!c || c.storeId !== "0" || c.domain === MARK_HOST || policy.blocksSharedData(c) || change.cause === "overwrite") return;
   const key = cookieKey(c);
   const echo = s.echo.get(key);
   if (echo && echo.deleted === change.removed && (echo.deleted || echo.value === c.value)) {
@@ -154,6 +243,11 @@ async function onCookieChanged(change) {
     return;
   }
   const site = siteKeyForHost(c.domain);
+  const rewound = s.versions.get(site)?.rewound;
+  if (rewound && !rewound.includes(key)) {
+    rewound.push(key);
+    saveState(s).catch((e) => report(s, e));
+  }
   if (!change.removed || (c.session && ["explicit", "expired_overwrite"].includes(change.cause))) {
     siteTask(s, site, () => recordSessionChange(s, site, c, change.removed));
   }
@@ -286,10 +380,10 @@ async function flushSite(s, site, force = true, retry, handoff) {
 // a random ID there. All cookie fingerprints stay inside the encrypted sync record.
 async function browserSession() {
   const saved = (await chrome.storage.session.get("browserSession")).browserSession;
-  if (saved) return saved;
+  if (saved) return { id: saved, started: false };
   const id = crypto.randomUUID();
   await chrome.storage.session.set({ browserSession: id });
-  return id;
+  return { id, started: true };
 }
 
 async function cookieMarkers(s, cookies) {
@@ -521,6 +615,7 @@ async function submitBundle(s, site, { cookies, tabs }, force, reconciling, hand
   // The worker can restart before sq replays a staged update. A background
   // rotation must not publish on the older local stamp in that interval.
   if (!tabs.size && base?.awaitingWinner && !s.failedSites.has(site)) return outcome();
+  if (base?.rewound) return outcome();
   if (base?.receiving && !(await changedCookies(s, base, cookies))) return outcome();
   if (policy.blocksHost(site)) return outcome();
   const partial = cookies.length < (base?.markers?.length || 0) &&
@@ -624,6 +719,7 @@ async function submitBundle(s, site, { cookies, tabs }, force, reconciling, hand
   await requireSiteAccess(s, site);
   const markers = [...await cookieMarkers(s, cookies), ...dropped];
   const upload = await withHeldCookies(base, cookies);
+  const mark = nextMark(s);
   if (socket !== s.socket) throw new PublicError("Connection changed during capture. Sync again.");
   if (!preserveOrigins && cycle && s.captures.get(site) !== cycle) return obsolete();
   // Cookie-only pushes have no capture cycle. A DBSC signal may also have
@@ -645,7 +741,7 @@ async function submitBundle(s, site, { cookies, tabs }, force, reconciling, hand
   });
   const captured = preserveOrigins ? base?.origins || [] : [...tabs.keys()];
   const files = preserveOrigins ? base?.files : opfsManifests;
-  pending.push({ requestId, preserveOrigins, warning, version: { hash, markers, storageHash, origins: captured, files, skipped: upload.skipped } });
+  pending.push({ requestId, preserveOrigins, warning, version: { hash, markers, storageHash, origins: captured, files, skipped: upload.skipped, mark } });
   s.sentBundles.set(site, pending);
   return outcome(preserveOrigins ? "preserved" : "complete", true);
 }
@@ -906,7 +1002,12 @@ async function stageBundle(s, msg) {
   }
   const skipped = s.dismissed.get(siteKey);
   if (skipped && (skipped.epoch > epoch || (skipped.epoch === epoch && skipped.nodeId >= nodeId))) return;
-  const previous = s.versions.get(siteKey);
+  let previous = s.versions.get(siteKey);
+  if (previous?.rewound) {
+    await requireSiteAccess(s, siteKey);
+    previous = await restoreRewound(s, siteKey, previous, msg, cookies);
+    if (policy.blocksHost(siteKey)) return;
+  }
   if (previous) {
     const same = previous.epoch === epoch && previous.nodeId === nodeId;
     if (same && !previous.receiving) {
@@ -977,7 +1078,7 @@ async function stageBundle(s, msg) {
     const actual = await siteCookies(s, siteKey);
     const hash = await digest([actual, [], []]);
     s.versions.set(siteKey, {
-      epoch, nodeId, hash, markers: await cookieMarkers(s, actual), origins: [], skipped,
+      epoch, nodeId, hash, markers: await cookieMarkers(s, actual), origins: [], skipped, mark: nextMark(s),
     });
     await saveState(s);
   } else {
@@ -1197,6 +1298,7 @@ async function hydrationMessage(s, msg, sender) {
       files: bundle.opfsManifests,
       origins: bundle.origins.map((o) => o.origin),
       skipped,
+      mark: nextMark(s),
     });
     await saveState(s);
   }
