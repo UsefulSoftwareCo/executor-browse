@@ -39,11 +39,15 @@ struct Process {
     parent: u32,
     /// The arguments joined by spaces.
     args: String,
-    /// Whether it runs on the profile in question.
-    uses: bool,
+    /// Whether it runs on the profile in question. `None` if its folder cannot be found.
+    on_profile: Option<bool>,
 }
 
 impl Process {
+    fn uses(&self) -> bool {
+        self.on_profile == Some(true)
+    }
+
     fn is_helper(&self) -> bool {
         self.args.contains(" --type=")
     }
@@ -91,7 +95,7 @@ fn find(
 ) -> Result<Found> {
     let running = |id: &Id| processes.iter().any(|p| p.id == *id);
     if let Some(note) = note
-        && processes.iter().any(|p| p.id == note.browser && p.uses)
+        && processes.iter().any(|p| p.id == note.browser && p.uses())
     {
         ensure!(
             note.sq.pid == me || !running(&note.sq),
@@ -112,7 +116,7 @@ fn find(
     {
         family.insert(child.id.pid);
         // A browser can start other programs, such as one that opens a download.
-        if child.uses || child.is_helper() {
+        if child.uses() || child.is_helper() {
             known.insert(child.id.clone());
         }
     }
@@ -120,7 +124,7 @@ fn find(
     for process in processes {
         if known.contains(&process.id) {
             found.ours.push(process.id.clone());
-        } else if process.uses {
+        } else if process.uses() {
             ensure!(
                 process.is_helper(),
                 "Another program (process {}) is using the browser profile {}. Close it, then try again.",
@@ -223,9 +227,11 @@ fn remove_locks(profile: &Path, processes: &[Process]) -> Result<()> {
         && host == rustix::system::uname().nodename().to_string_lossy()
         && let Some(holder) = processes.iter().find(|p| p.id.pid.to_string() == pid)
     {
-        // Nothing seems to use the profile, so the number usually belongs to another program now.
+        // Nothing seems to use the profile. So the number belongs to another program now, or this
+        // is a copy of a folder whose browser is running. Stop only if that is not clear.
+        let named = format!("{PROFILE}{}", profile.display());
         ensure!(
-            !holder.args.contains(PROFILE),
+            holder.on_profile.is_some() && !holder.args.contains(&named),
             "The browser profile {} is locked by process {pid}. Close it, then try again.",
             profile.display()
         );
@@ -236,9 +242,15 @@ fn remove_locks(profile: &Path, processes: &[Process]) -> Result<()> {
     Ok(())
 }
 
-/// Whether a command line names the folder `profile`, given as device and inode.
-fn uses(args: &str, profile: (u64, u64), stat: impl Fn(&str) -> Option<(u64, u64)>) -> bool {
-    args.match_indices(PROFILE).any(|(at, _)| {
+/// Whether a command line names the folder `profile`, given as device and inode. `None` if it
+/// names a folder that `stat` does not find.
+fn on_profile(
+    args: &str,
+    profile: (u64, u64),
+    stat: impl Fn(&str) -> Option<(u64, u64)>,
+) -> Option<bool> {
+    let mut on_it = Some(false);
+    for (at, _) in args.match_indices(PROFILE) {
         let rest = &args[at + PROFILE.len()..];
         // Paths can contain spaces, so try every place where the argument could end. The longest
         // folder that exists is the right one: "personal 2" also starts with "personal".
@@ -246,8 +258,13 @@ fn uses(args: &str, profile: (u64, u64), stat: impl Fn(&str) -> Option<(u64, u64
             .match_indices(' ')
             .map(|(end, _)| end)
             .chain([rest.len()]);
-        ends.rev().find_map(|end| stat(&rest[..end])) == Some(profile)
-    })
+        match ends.rev().find_map(|end| stat(&rest[..end])) {
+            Some(folder) if folder == profile => return Some(true),
+            Some(_) => {}
+            None => on_it = None,
+        }
+    }
+    on_it
 }
 
 fn identity(path: impl AsRef<Path>) -> std::io::Result<(u64, u64)> {
@@ -338,12 +355,12 @@ async fn processes(profile: &Path) -> Result<Vec<Process>> {
         };
         // An ended process that nobody has collected yet has no arguments.
         if !args.is_empty() {
-            let uses = uses(&args, profile, stat);
+            let on_profile = on_profile(&args, profile, stat);
             found.push(Process {
                 id: Id { pid, started },
                 parent,
                 args,
-                uses,
+                on_profile,
             });
         }
     }
@@ -368,7 +385,7 @@ async fn processes(profile: &Path) -> Result<Vec<Process>> {
     );
     let mut processes = parse_ps(&String::from_utf8_lossy(&output.stdout));
     for process in &mut processes {
-        process.uses = uses(&process.args, profile, |path| identity(path).ok());
+        process.on_profile = on_profile(&process.args, profile, |path| identity(path).ok());
     }
     Ok(processes)
 }
@@ -391,7 +408,7 @@ fn parse_ps(output: &str) -> Vec<Process> {
             id,
             parent,
             args,
-            uses: false,
+            on_profile: Some(false),
         })
     };
     output.lines().filter_map(parse).collect()
@@ -415,7 +432,7 @@ mod tests {
             id: id(pid),
             parent,
             args: args.into(),
-            uses: args.contains("=/p"),
+            on_profile: Some(args.contains("=/p")),
         }
     }
 
@@ -514,14 +531,15 @@ mod tests {
         let folders = [("/a b/p", 1), ("/a b/p 2", 2), ("/link", 1)];
         let stat = |path: &str| folders.iter().find(|f| f.0 == path).map(|f| (0, f.1));
         for (args, expected) in [
-            ("chrome --user-data-dir=/a b/p about:blank", true),
-            ("chrome --user-data-dir=/a b/p", true),
-            ("chrome --user-data-dir=/link --x", true),
-            ("chrome --user-data-dir=/a b/p 2 about:blank", false),
-            ("chrome --user-data-dir=/a b/p2", false),
-            ("vim /a b/p", false),
+            ("chrome --user-data-dir=/a b/p about:blank", Some(true)),
+            ("chrome --user-data-dir=/a b/p", Some(true)),
+            ("chrome --user-data-dir=/link --x", Some(true)),
+            ("chrome --user-data-dir=/a b/p 2 about:blank", Some(false)),
+            ("chrome --user-data-dir=/a b/p2", Some(false)),
+            ("vim /a b/p", Some(false)),
+            ("chrome --user-data-dir=./p", None),
         ] {
-            assert_eq!(uses(args, (0, 1), stat), expected, "{args}");
+            assert_eq!(on_profile(args, (0, 1), stat), expected, "{args}");
         }
     }
 
@@ -552,12 +570,17 @@ mod tests {
             .nodename()
             .to_string_lossy()
             .into_owned();
-        let holder = process(77, 1, "/chrome --user-data-dir=./relative");
+        let mut holder = process(77, 1, "/chrome --user-data-dir=./relative");
+        holder.on_profile = None;
         std::os::unix::fs::symlink(format!("{host}-77"), &lock)?;
         assert!(remove_locks(dir.path(), std::slice::from_ref(&holder)).is_err());
         assert!(lock.symlink_metadata().is_ok());
-        remove_locks(dir.path(), &[process(77, 1, "/usr/bin/other")])?;
-        assert!(lock.symlink_metadata().is_err());
+        // Another program has the number now, or the folder is a copy of one that is in use.
+        for args in ["/usr/bin/other", "/chrome --user-data-dir=/original"] {
+            remove_locks(dir.path(), &[process(77, 1, args)])?;
+            assert!(lock.symlink_metadata().is_err());
+            std::os::unix::fs::symlink(format!("{host}-77"), &lock)?;
+        }
         Ok(())
     }
 
