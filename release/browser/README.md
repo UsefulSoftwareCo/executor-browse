@@ -48,7 +48,7 @@ git archive HEAD | tar x -C "$sq_source"
 export SQ_BIN="$sq_source/target/release/sq"
 ```
 
-The published build of the same version works too. Without `SQ_BIN`, packaging uses `target/release/sq`. The install guide checks for the bundled executable and the browser’s `browser_action` tool before offering terminal control.
+The published build of the same version works too: set `SQ_BIN=/path/to/sq`. Without `SQ_BIN`, packaging uses `target/release/sq`. The install guide checks for the bundled executable and the browser’s `browser_action` tool before offering terminal control.
 
 - Follow the [Sparkle guide](sparkle.md) for Apple silicon. Embed the update public key, sign and notarize the app and disk image, then generate the signed appcast from the staged downloads. Test a real upgrade and relaunch on a Mac.
 - Follow the [APT guide](apt.md) for Linux x86-64. Keep Debian packages outside the catalog input. Test the portable archive with `release/browser/test-linux-package.sh <archive>`. Verify signed upgrades and rollback.
