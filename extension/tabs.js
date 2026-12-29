@@ -125,7 +125,7 @@ async function command(s, { requestId, method, params = {} }) {
     let result;
     if (method === "browser_open_tab") {
       if (!allowed(params.url)) throw Error("Site unavailable.");
-      const tab = await chrome.tabs.create({ url: params.url });
+      const tab = await chrome.tabs.create({ url: params.url, active: params.active !== false });
       result = tabInfo({ ...tab, url: tab.url || params.url });
     } else {
       const implicit = method !== "browser_list_tabs" && params.tabId == null;
