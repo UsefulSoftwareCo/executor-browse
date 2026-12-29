@@ -13,6 +13,7 @@ sq_source=${SQ_BIN:-$root/target/release/sq}
   exit 1
 }
 sq_source=$(realpath "$sq_source")
+python3 -B "$root/release/sq/bundled.py" "$sq_source"
 [[ -f $root/browser/shell/dist/index.html ]] || {
   echo "Build the shell bundle in browser/shell before packaging" >&2
   exit 1
