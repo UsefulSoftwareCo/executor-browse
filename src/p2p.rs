@@ -4057,6 +4057,20 @@ impl P2pNode {
         self.engine.bump();
     }
 
+    /// Records only the lineage of a referenced op.
+    async fn incoming_refs_stub(&self, sh: &Arc<SessionShared>, op: &SyncOp) -> bool {
+        match crate::sync::stub_of(op) {
+            Ok(stub) => matches!(
+                self.store.apply_peer_op(&sh.node_id, stub).await,
+                Ok(ApplyResult::Applied)
+            ),
+            Err(err) => {
+                eprintln!("[sq:p2p] invalid bundle reference op: {err:#}");
+                false
+            }
+        }
+    }
+
     async fn incoming_refs(
         &self,
         sh: &Arc<SessionShared>,
@@ -4073,18 +4087,7 @@ impl P2pNode {
         let id = JobId::of(&op);
         match self.store.bundle_op_is_dead(&op).await {
             // Known or superseded: only its lineage matters, so no manifest is fetched.
-            Ok(true) => {
-                return match crate::sync::stub_of(&op) {
-                    Ok(stub) => matches!(
-                        self.store.apply_peer_op(&sh.node_id, stub).await,
-                        Ok(ApplyResult::Applied)
-                    ),
-                    Err(err) => {
-                        eprintln!("[sq:p2p] invalid bundle reference op: {err:#}");
-                        false
-                    }
-                };
-            }
+            Ok(true) => return self.incoming_refs_stub(sh, &op).await,
             Ok(false) => {}
             Err(err) => {
                 eprintln!("[sq:p2p] invalid bundle reference op: {err:#}");
@@ -4203,7 +4206,22 @@ impl P2pNode {
                         .expect("transfers")
                         .counters_mut(&vault_id)
                         .manifests_resolved += 1;
-                    match self.store.stage_manifest(vault_id.clone(), manifest).await {
+                    let sites: HashSet<String> = {
+                        let refs = self.engine.refs.lock().expect("refs");
+                        waiters
+                            .iter()
+                            .filter_map(|job| refs.get(job)?.pending.site_key().map(str::to_owned))
+                            .collect()
+                    };
+                    let site = match sites.len() {
+                        1 => sites.into_iter().next(),
+                        _ => None,
+                    };
+                    match self
+                        .store
+                        .stage_manifest(vault_id.clone(), site, manifest)
+                        .await
+                    {
                         Ok(()) => {
                             for job in waiters {
                                 progressed |= self.finish_ref(sh, &job).await;
@@ -4241,6 +4259,15 @@ impl P2pNode {
         let Some(pending) = self.engine.refs.lock().expect("refs").get(job).cloned() else {
             return false;
         };
+        if pending
+            .pending
+            .site_key()
+            .is_some_and(|site| self.store.local_sites().contains(site))
+        {
+            // The site was set to stay on this device while its files were on their way.
+            self.abandon_ref(job);
+            return self.incoming_refs_stub(sh, &pending.pending.op).await;
+        }
         let mut roots: Vec<String> = pending
             .pending
             .files

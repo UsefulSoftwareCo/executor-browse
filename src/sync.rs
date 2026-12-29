@@ -765,6 +765,7 @@ CREATE TABLE IF NOT EXISTS opfs_manifests (
     root_hash TEXT NOT NULL,
     manifest_enc BLOB NOT NULL,
     created_at INTEGER NOT NULL,
+    site_key TEXT,
     PRIMARY KEY(vault_id, root_hash)
 ) WITHOUT ROWID;
 
@@ -1041,6 +1042,9 @@ fn migrate_columns(db: &Connection) -> Result<()> {
     }
     if !peer_cols.contains("paused") {
         db.execute_batch("ALTER TABLE peers ADD COLUMN paused INTEGER NOT NULL DEFAULT 0;")?;
+    }
+    if !columns(db, "opfs_manifests")?.contains("site_key") {
+        db.execute_batch("ALTER TABLE opfs_manifests ADD COLUMN site_key TEXT;")?;
     }
     Ok(())
 }
@@ -5640,8 +5644,8 @@ mod transfer_tests {
         assert_eq!(unknown, vec![root.clone(), "zz".into()]);
         let mut forged = manifest.clone();
         forged.blocks.reverse();
-        assert!(b.stage_manifest("personal".into(), forged).await.is_err());
-        b.stage_manifest("personal".into(), manifest.clone())
+        assert!(b.stage_manifest("personal".into(), None, forged).await.is_err());
+        b.stage_manifest("personal".into(), None, manifest.clone())
             .await?;
         assert_eq!(
             b.resolve_manifests("personal".into(), vec![root.clone()])

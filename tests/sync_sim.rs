@@ -3312,7 +3312,7 @@ impl SimCluster {
                 let root = manifest.root_hash.clone();
                 if let Err(err) = self
                     .store(p)
-                    .stage_manifest(vault.to_string(), manifest)
+                    .stage_manifest(vault.to_string(), None, manifest)
                     .await
                 {
                     self.violation(format!("verified manifest refused: {err:#}"));
@@ -4107,7 +4107,7 @@ impl SimCluster {
                 }
             }
             return store
-                .stage_manifest(vault.to_string(), file.manifest())
+                .stage_manifest(vault.to_string(), None, file.manifest())
                 .await
                 .map_err(|e| format!("{e:#}"));
         }

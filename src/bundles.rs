@@ -313,6 +313,14 @@ pub struct OpfsChunkReceipt {
     pub root_hash: Option<String>,
 }
 
+/// Records an uploaded file until a bundle refers to it. The site is unknown when several share
+/// the content.
+const STAGE_MANIFEST: &str =
+    "INSERT INTO opfs_manifests (vault_id, root_hash, manifest_enc, created_at, site_key)
+     VALUES (?1, ?2, ?3, ?4, ?5)
+     ON CONFLICT(vault_id, root_hash) DO UPDATE SET created_at = excluded.created_at,
+         site_key = CASE WHEN site_key IS excluded.site_key THEN site_key END";
+
 /// `(data_enc, ls count, idb dbs, hydrated_at)` of an origin row.
 type OriginRow = (Vec<u8>, usize, usize, Option<i64>);
 
@@ -2309,6 +2317,13 @@ impl SyncStore {
     ) -> Result<BundleOutcome> {
         let site = validate_site_key(&site)?;
         self.write(move |tx, ctx, fx| {
+            if crate::local_sites::stays_here(ctx, OP_SITE_BUNDLE, &site) {
+                // Its files were never stored, so they cannot be looked up.
+                let nothing = SiteBundle::default();
+                return commit_bundle(
+                    tx, ctx, fx, &vault, &site, Some(base), nothing, &device, source,
+                );
+            }
             let keys = ctx.keys(&vault)?;
             let head = load_head(tx, &keys, &vault, &site)?;
             let mut cookies = bundle.cookies;
@@ -2504,11 +2519,28 @@ impl SyncStore {
         bytes: Vec<u8>,
     ) -> Result<OpfsChunkReceipt> {
         let origin = origin_or_400(&origin_raw)?;
-        site_of_origin(&origin)?;
+        let site = site_of_origin(&origin)?;
         let path = sanitize_opfs_path(&path_raw)?;
         self.write(move |tx, ctx, _| {
             let keys = ctx.keys(&vault)?;
             let ts = now_ms();
+            if ctx.local_sites().contains(&site) {
+                // Nothing is stored. A browser that does not know the site stays here still gets
+                // an answer, with a hash that names the file and says nothing about its content.
+                let size = offset.saturating_add(bytes.len() as u64);
+                ensure!(size <= total, bad_request("Chunk exceeds declared total size"));
+                let complete = size == total;
+                let name = format!("{origin}\n{path}\n{last_modified}");
+                let name = blake3::hash(name.as_bytes()).to_hex().to_string();
+                return Ok(OpfsChunkReceipt {
+                    origin,
+                    path,
+                    complete,
+                    size,
+                    updated_at: ts,
+                    root_hash: complete.then(|| compute_root_hash(&[name], total)),
+                });
+            }
             let purpose = upload_purpose(&origin, &path);
             let (mut state, received) = if offset == 0 {
                 tx.execute(
@@ -2578,9 +2610,8 @@ impl SyncStore {
                 params![vault, origin, path],
             )?;
             tx.execute(
-                "INSERT INTO opfs_manifests (vault_id, root_hash, manifest_enc, created_at) VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT(vault_id, root_hash) DO UPDATE SET created_at = excluded.created_at",
-                params![vault, manifest.root_hash, keys.seal_json(&manifest_purpose(&manifest.root_hash), &manifest)?, ts],
+                STAGE_MANIFEST,
+                params![vault, manifest.root_hash, keys.seal_json(&manifest_purpose(&manifest.root_hash), &manifest)?, ts, site],
             )?;
             Ok(OpfsChunkReceipt {
                 origin,
@@ -2972,7 +3003,13 @@ impl SyncStore {
 
     /// Stages a manifest received from a peer (as `opfs_manifests`, pinning its blocks for a day)
     /// after checking its layout and root hash.
-    pub async fn stage_manifest(&self, vault: String, manifest: FileManifest) -> Result<()> {
+    /// `site` is whose file it is, when only one site waits for it.
+    pub async fn stage_manifest(
+        &self,
+        vault: String,
+        site: Option<String>,
+        manifest: FileManifest,
+    ) -> Result<()> {
         for h in &manifest.blocks {
             validate_hash(h).map_err(|e| bad_request(e.to_string()))?;
         }
@@ -2986,15 +3023,18 @@ impl SyncStore {
             bad_request("OPFS manifest root hash mismatch")
         );
         self.write(move |tx, ctx, _| {
+            if site.as_deref().is_some_and(|s| ctx.local_sites().contains(s)) {
+                return Ok(());
+            }
             let keys = ctx.keys(&vault)?;
             tx.execute(
-                "INSERT INTO opfs_manifests (vault_id, root_hash, manifest_enc, created_at) VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT(vault_id, root_hash) DO UPDATE SET created_at = excluded.created_at",
+                STAGE_MANIFEST,
                 params![
                     vault,
                     manifest.root_hash,
                     keys.seal_json(&manifest_purpose(&manifest.root_hash), &manifest)?,
-                    now_ms()
+                    now_ms(),
+                    site
                 ],
             )?;
             Ok(())

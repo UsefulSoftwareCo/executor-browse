@@ -186,6 +186,7 @@ fn erase(
     site: &str,
     blobs: &mut HashSet<String>,
 ) -> Result<bool> {
+    let uploads = erase_uploads(tx, vault, site)?;
     let held: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM site_bundle_lineage WHERE vault_id = ?1 AND site_key = ?2)
              OR EXISTS(SELECT 1 FROM site_bundles WHERE vault_id = ?1 AND site_key = ?2)
@@ -195,7 +196,7 @@ fn erase(
         |r| r.get(0),
     )?;
     if !held {
-        return Ok(false);
+        return Ok(uploads);
     }
     for op in crate::sync::site_bundle_payloads(tx, ctx, vault, site)? {
         blob_hashes(&op, blobs);
@@ -215,8 +216,18 @@ fn erase(
             params![vault, site],
         )?;
     }
+    Ok(uploads || changed || rows > 0)
+}
+
+/// Erases the files of `site` that no version refers to yet: parts of an upload, and finished
+/// ones. Files of unknown sites go too; a browser or peer that still needs one sends it again.
+fn erase_uploads(tx: &Transaction<'_>, vault: &str, site: &str) -> Result<bool> {
+    let mut rows = tx.execute(
+        "DELETE FROM opfs_manifests WHERE vault_id = ?1 AND (site_key = ?2 OR site_key IS NULL)",
+        params![vault, site],
+    )?;
     let uploads: Vec<(String, String)> = tx
-        .prepare("SELECT origin, path FROM opfs_uploads WHERE vault_id = ?1")?
+        .prepare_cached("SELECT origin, path FROM opfs_uploads WHERE vault_id = ?1")?
         .query_map(params![vault], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
     for (origin, path) in uploads {
@@ -227,7 +238,7 @@ fn erase(
             )?;
         }
     }
-    Ok(changed || rows > 0)
+    Ok(rows > 0)
 }
 
 /// Adds the blobs that saved sites of `vault` use.
@@ -479,6 +490,108 @@ mod tests {
         relay(&b, &a).await?;
         assert_eq!(session(&b, "google.com").await?.as_deref(), Some("one"));
         assert_eq!(session(&a, "google.com").await?, None);
+        Ok(())
+    }
+
+    async fn upload(n: &Node, site: &str, from: usize, to: usize) -> Result<Option<String>> {
+        let file: Vec<u8> = site.bytes().cycle().take(8192).collect();
+        let path = if to == 8192 { "whole" } else { "part" };
+        Ok(n.0
+            .write_opfs_chunk(
+                V.into(),
+                "browser".into(),
+                format!("https://app.{site}"),
+                path.into(),
+                from as u64,
+                file.len() as u64,
+                1,
+                file[from..to].to_vec(),
+            )
+            .await?
+            .root_hash)
+    }
+
+    /// Rows of uploads that no version refers to.
+    async fn uploads(n: &Node) -> Result<(i64, i64)> {
+        n.0.read(|db, _| {
+            Ok(db.query_row(
+                "SELECT (SELECT COUNT(*) FROM opfs_uploads), (SELECT COUNT(*) FROM opfs_manifests)",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?)
+        })
+        .await
+    }
+
+    fn blocks(n: &Node) -> usize {
+        std::fs::read_dir(n.1.path().join("blocks").join(V)).map_or(0, |d| d.count())
+    }
+
+    async fn push_file(n: &Node, site: &str, root: String) -> Result<bool> {
+        let bundle = ClientBundle {
+            opfs_manifests: vec![serde_json::from_value(json!({
+                "origin": format!("https://app.{site}"), "path": "whole", "size": 8192,
+                "lastModified": 1, "rootHash": root,
+            }))?],
+            ..Default::default()
+        };
+        let (site, device) = (site.to_owned(), "browser".to_owned());
+        let push =
+            n.0.push_client_bundle(V.into(), site, Stamp::root(), bundle, device, Source::Local);
+        Ok(push.await?.applied)
+    }
+
+    #[tokio::test]
+    async fn unfinished_and_unused_uploads_of_a_kept_site_are_erased() -> Result<()> {
+        let [a] = nodes(["a"]).await?;
+        // Neither site has a saved version yet: uploads are all there is.
+        upload(&a, "kept.test", 0, 4096).await?;
+        upload(&a, "kept.test", 0, 8192).await?;
+        upload(&a, "shop.test", 0, 4096).await?;
+        let shop = upload(&a, "shop.test", 0, 8192).await?.unwrap();
+        assert_eq!(uploads(&a).await?, (2, 2));
+        let before = blocks(&a);
+
+        a.0.set_local_sites(keep(false, &["kept.test"])).await?;
+        assert_eq!(uploads(&a).await?, (1, 1));
+        assert_eq!(blocks(&a) * 2, before);
+        // The other site carries on where it was.
+        assert_eq!(upload(&a, "shop.test", 4096, 4100).await?, None);
+        assert!(push_file(&a, "shop.test", shop).await?);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn new_uploads_of_a_kept_site_are_answered_but_not_stored() -> Result<()> {
+        let [a] = nodes(["a"]).await?;
+        upload(&a, "kept.test", 0, 4096).await?;
+        a.0.set_local_sites(keep(false, &["kept.test"])).await?;
+        // One goes on halfway, one is new.
+        assert_eq!(upload(&a, "kept.test", 4096, 8191).await?, None);
+        let root = upload(&a, "kept.test", 0, 8192).await?.unwrap();
+        assert!(root.len() == 64 && root.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert!(push_file(&a, "kept.test", root.clone()).await?);
+        assert_eq!((uploads(&a).await?, blocks(&a)), ((0, 0), 0));
+
+        // Released, the made-up name is refused, so the browser uploads the file for real.
+        a.0.set_local_sites(keep(false, &[])).await?;
+        assert!(push_file(&a, "kept.test", root).await.is_err());
+        let root = upload(&a, "kept.test", 0, 8192).await?.unwrap();
+        assert!(push_file(&a, "kept.test", root).await?);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn files_of_a_kept_site_from_another_device_are_not_stored() -> Result<()> {
+        let [a, b] = nodes(["a", "b"]).await?;
+        let root = upload(&a, "kept.test", 0, 8192).await?.unwrap();
+        let (found, _) = a.0.resolve_manifests(V.into(), vec![root.clone()]).await?;
+        b.0.set_local_sites(keep(false, &["kept.test"])).await?;
+        for (site, held) in [("kept.test", 0), ("shop.test", 1)] {
+            b.0.stage_manifest(V.into(), Some(site.into()), found[&root].clone())
+                .await?;
+            assert_eq!(uploads(&b).await?, (0, held));
+        }
         Ok(())
     }
 
