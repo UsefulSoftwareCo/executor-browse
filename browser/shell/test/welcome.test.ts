@@ -10,7 +10,7 @@ import { LoadWorkspace, SavePreferences } from "../src/persist.ts";
 import { defaults } from "../src/workspace.ts";
 import { Msg } from "../src/model.ts";
 import { watchBar } from "../src/new-tab.ts";
-import { keyHints, shortcutLabel } from "../src/shortcuts.ts";
+import { shortcutLabel } from "../src/shortcuts.ts";
 import { settingsUrl } from "../src/tabs.ts";
 
 const props = { viewport: { width: 1040, height: 720 }, origin: "squishy-shell://app", native: true };
@@ -74,9 +74,9 @@ function start(window?: Shell.WindowState, tabs = [tab]) {
 
   scene
     .subscription("shell/initial-tabs", Msg.InitialTabs({ tabs }))
+    .expectMount(Locator.className("bookmark-bar"), watchBar({}))
     .loaded("bookmarks", [])
     .keepPending("history");
-  scene.expectMount(Locator.className("bookmark-bar"), watchBar({}));
 
   for (const { command } of scene.pending) {
     scene.keepPending(command);
@@ -105,8 +105,7 @@ it("first run offers one action per task without a second address field", () => 
   scene.expect(Locator.text("Welcome to Executor Browse", { exact: true })).toHaveCount(1);
   scene.expect(label("Set up Executor Browse")).toHaveCount(1);
   scene.expect(Locator.className("new-tab-mark")).toHaveAttribute("alt", "Executor Browse");
-  const hint = scene.get(Locator.className("bookmark-hint"));
-  expect(Locator.textOf(hint)).toBe("Save a page here with " + keyHints.bookmark);
+  scene.expect(label("Bookmarks Bar")).toBeAbsent();
   scene.expect(label("Search or enter an address")).toBeAbsent();
   scene.expect(Locator.attr("type", "checkbox")).toBeAbsent();
   scene.expect(Locator.inside(welcome, Locator.tag("button"))).toHaveCount(3);

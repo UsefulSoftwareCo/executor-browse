@@ -1455,13 +1455,6 @@ html.overlay-page body {
   gap: 2px;
   flex: none;
 }
-.bookmark-hint {
-  color: var(--muted);
-  font-size: 12px;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
 .bookmark-bar .bookmark-overflow {
   position: absolute;
   right: 6px;

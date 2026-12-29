@@ -9,7 +9,6 @@ import { Html } from "effect/ui/html";
 import { Bus } from "./bus.ts";
 import { barItems, shortcutLabel, siteIcon } from "./bookmarks.ts";
 import { icon, spaceSymbol } from "./view.ts";
-import { keyHints } from "./shortcuts.ts";
 import { bookmarkOverflow, bookmarkRef, type Message, type Model, Msg } from "./model.ts";
 import type { H } from "./view.ts";
 
@@ -240,8 +239,6 @@ export function bookmarksBar(
             }),
         ),
       ),
-      items.length === 0 &&
-        h.span.class("bookmark-hint").children("Save a page here with ", h.kbd(keyHints.bookmark)),
       count < items.length &&
         h.button
           .ref(bookmarkOverflow)

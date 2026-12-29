@@ -49,6 +49,7 @@ export interface Live {
   readonly tabs: readonly Shell.Tab[];
   readonly history: readonly Shell.HistoryItem[];
   readonly bookmarks: readonly Shell.Bookmark[];
+  readonly barEmpty: boolean;
   readonly extensions: readonly Shell.Extension[];
   readonly incognito?: boolean;
   readonly windowState?: Shell.WindowState;
@@ -610,10 +611,13 @@ const bookmarksBarHeight = 30;
 
 const dividerWidth = 8;
 
-export function browserLayout(m: Model, tabs: readonly Shell.Tab[]) {
+export function browserLayout(m: Model, tabs: readonly Shell.Tab[], barEmpty: boolean) {
   const tab = Option.filter(activeTab(tabs), (item) => item.contextId === m.activeSpaceId);
   const blank = Option.exists(tab, (item) => isBlankUrl(item.url));
-  const barVisible = m.bookmarksBarMode === "always" || (m.bookmarksBarMode === "new-tab" && blank);
+
+  const barVisible =
+    !barEmpty && (m.bookmarksBarMode === "always" || (m.bookmarksBarMode === "new-tab" && blank));
+
   const left = m.sidebarCollapsed ? 0 : clampSidebarWidth(m.sidebarWidth, m.viewport.width);
   const top = 40 + (barVisible ? bookmarksBarHeight : 0);
 
@@ -712,7 +716,7 @@ function splitHandle(h: H, m: Model, layout: Layout, ratio: number) {
 }
 
 export function browserView(h: H, m: Model, live: Live) {
-  const layout = browserLayout(m, live.tabs);
+  const layout = browserLayout(m, live.tabs, live.barEmpty);
   const { tab, barVisible, stage, slot, panes, bounds, visible } = layout;
   const shown = Option.getOrUndefined(tab);
 

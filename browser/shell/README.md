@@ -27,7 +27,7 @@ The sidebar groups vertical tabs and pinned favorites by Space. Drag a tab to re
 | ⌘K       | Search tabs, bookmarks, history, Spaces and browser commands          |
 | ⌘⇧A      | Search tabs                                                           |
 | ⌘⇧S      | Toggle the sidebar                                                    |
-| ⌘⇧Y      | Toggle the bookmarks bar                                              |
+| ⌘⇧Y      | Toggle the bookmarks bar, which takes no space until a page is saved  |
 | ⌘⇧C      | Copy the page URL                                                     |
 | ⌘⇧R      | Reload without the cache                                              |
 | ⌘⇧O      | Move the selected tab to a new native window when another tab remains |
