@@ -759,6 +759,10 @@ html.overlay-page body {
     0 10px 32px #0000002e,
     0 2px 6px #0000001a;
 }
+/* These sit over the page and the toolbar. Nothing may show through. */
+.overlay-layer .toast {
+  background: light-dark(#f7f7f9, #2a2b30);
+}
 .overlay-layer malleable-overlay {
   pointer-events: auto;
 }
