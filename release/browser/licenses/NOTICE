@@ -5,3 +5,7 @@ changes, Copyright 2026 The Malleable Authors.
 See LICENSE for the MIT-licensed Malleable and Executor Browser additions,
 LICENSE.ungoogled-chromium for the ungoogled-chromium patches, and
 THIRD_PARTY_NOTICES.html for Chromium's third-party software licenses.
+
+The ublock folder holds the official, unmodified uBlock Origin package. It is a
+separate program under the GNU General Public License, version 3. Its LICENSE.txt
+has the terms, and SOURCE.txt says where to get the source code.

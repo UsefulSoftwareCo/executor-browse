@@ -1,0 +1,46 @@
+# Copyright 2026 The Malleable Authors
+# Use of this source code is governed by the MIT license that can be
+# found in the LICENSE file.
+
+if (is_mac || is_linux || is_win) {
+  # A leaf: Chromium's extension updater depends on it.
+  source_set("id") {
+    sources = [ "ublock_id.h" ]
+  }
+
+  # The details file beside the package: plain JSON, unit tested without a
+  # browser.
+  source_set("details") {
+    sources = [
+      "ublock_details.cc",
+      "ublock_details.h",
+    ]
+    public_deps = [
+      ":id",
+      "//base",
+    ]
+  }
+
+  # Installs the uBlock Origin package that ships beside the browser.
+  source_set("bundled_ublock") {
+    sources = [
+      "bundled_ublock.cc",
+      "bundled_ublock.h",
+    ]
+    public_deps = [ "//base" ]
+    deps = [
+      ":details",
+      "//chrome/browser:browser_process",
+      "//chrome/browser/extensions",
+      "//chrome/browser/profiles:profile",
+      "//chrome/common",
+      "//components/crx_file",
+      "//components/value_store",
+      "//content/public/browser",
+      "//extensions/browser",
+      "//extensions/browser:crx_installer",
+      "//extensions/browser/api/storage",
+      "//extensions/common",
+    ]
+  }
+}

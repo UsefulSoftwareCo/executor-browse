@@ -1,0 +1,33 @@
+diff --git a/chrome/browser/extensions/BUILD.gn b/chrome/browser/extensions/BUILD.gn
+--- a/chrome/browser/extensions/BUILD.gn
++++ b/chrome/browser/extensions/BUILD.gn
+@@ -511,6 +511,7 @@
+     "//chrome/browser/download",
+     "//chrome/browser/enterprise",
+     "//chrome/browser/enterprise/connectors/reporting",
++    "//chrome/browser/executor/bundled_ublock:id",
+     "//chrome/browser/extensions:external_loader",
+     "//chrome/browser/extensions/api:api_registration",
+     "//chrome/browser/favicon",
+diff --git a/chrome/browser/extensions/updater/extension_updater.cc b/chrome/browser/extensions/updater/extension_updater.cc
+--- a/chrome/browser/extensions/updater/extension_updater.cc
++++ b/chrome/browser/extensions/updater/extension_updater.cc
+@@ -24,6 +24,7 @@
+ #include "base/strings/string_split.h"
+ #include "build/chromeos_buildflags.h"
++#include "chrome/browser/executor/bundled_ublock/ublock_id.h"
+ #include "chrome/browser/extensions/corrupted_extension_reinstaller.h"
+ #include "chrome/browser/extensions/extension_management.h"
+ #include "chrome/browser/extensions/external_install_manager.h"
+ #include "chrome/browser/extensions/forced_extensions/install_stage_tracker_factory.h"
+@@ -401,6 +402,10 @@
+   }
+ #endif
+   std::erase_if(ids, [&](const ExtensionId& id) {
++    // uBlock Origin ships with the browser and only changes with it.
++    if (id == bundled_ublock::kExtensionId) {
++      return true;
++    }
+     // Don't update blocked extensions.
+     if (registry_->blocked_extensions().Contains(id)) {
+       return true;

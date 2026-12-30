@@ -30,7 +30,7 @@ Executor Browse syncs history, bookmarks, cookies and site storage between compu
 
 Executor Browse is built on Chromium. Group vertical tabs into Spaces, pin favorites and choose **Split Right** to read two pages side by side. Start fresh or choose **Import from another browser** and review which data to bring over, including signed-in sessions.
 
-The app comes with a built-in copy of `sq`, the local sync service. **Google Safe Browsing is off** in these builds. See [how to verify and install a download](https://executor.sh/browse/SKILL.md). The Windows beta is unsigned. Windows may display an unknown publisher warning. Check the SHA-256 under [Versions and checksums](https://executor.sh/browse#releases) before opening Setup.
+The app comes with a built-in copy of `sq`, the local sync service, and with [uBlock Origin](https://github.com/gorhill/uBlock), which blocks ads and trackers. Turn it off for one site from its toolbar button, or completely under **Manage Extensions**. **Google Safe Browsing is off** in these builds. See [how to verify and install a download](https://executor.sh/browse/SKILL.md). The Windows beta is unsigned. Windows may display an unknown publisher warning. Check the SHA-256 under [Versions and checksums](https://executor.sh/browse#releases) before opening Setup.
 
 ### Keep using Chrome
 
@@ -112,4 +112,4 @@ For a pull request, include a focused test and describe how you verified the cha
 
 ## License
 
-Original Executor Browse code is available under the [MIT License](LICENSE). Third-party code and artwork retain their own terms. See the [Chromium notices](browser/chromium/README.md#licensing), [browser icon credits](browser/shell/src/browser-icons/README.md) and [Public Suffix List](extension/public-suffixes.js).
+Original Executor Browse code is available under the [MIT License](LICENSE). Third-party code and artwork retain their own terms. The desktop app ships with uBlock Origin, a separate program under GPLv3. See the [Chromium notices](browser/chromium/README.md#licensing), [browser icon credits](browser/shell/src/browser-icons/README.md) and [Public Suffix List](extension/public-suffixes.js).

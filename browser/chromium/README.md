@@ -12,7 +12,7 @@ the application version separately.
 ## Repository layout
 
 - `chromium_version.txt`: the Chromium version the stack applies to.
-- `series` lists 89 patches, applied in order with `patch -p1 -F0`.
+- `series` lists 91 patches, applied in order with `patch -p1 -F0`.
 - `patches/`: the patches. `squishy-shell.patch` and `squishy-sync.patch`
   hold only the hooks into Chromium's own files.
 - `src/`: Executor Browse's native sources, as plain files at their Chromium
@@ -27,6 +27,8 @@ the application version separately.
     across a restart;
   - `chrome/browser/executor/malleable_config/`: the `config.json` reader
     both use;
+  - `chrome/browser/executor/bundled_ublock/`: installs the
+    [uBlock Origin package](#ublock-origin) that ships beside the browser;
   - `chrome/browser/ui/views/executor/tab_targets.{h,cc}`: tab target ids
     the sync client shares with the Executor domain.
 - `tools/apply-and-verify.sh <vanilla src> [--dry-run] [--compare <tree>]`:
@@ -51,6 +53,9 @@ the application version separately.
 - `tools/e2e-import.mjs` checks Linux import, including quitting during a
   250,000-visit history write and reopening the same profile immediately.
   Build the shell first and run with `CHROME` pointing at the browser.
+- `tools/e2e-ublock.mjs` checks the bundled uBlock Origin on Linux: blocking,
+  settings, private windows, turning it off, and updating an older profile.
+  The options are at the top of the file.
 - `args/linux-dev.gn`: GN args for the Linux dev build: a privacy base (no
   Google API keys, no Safe Browsing, no field trials) plus a fast,
   non-official Linux config.
@@ -361,6 +366,40 @@ Which patches need `agent-sessions`:
   `shown`, and `endSessionRequested` was removed. Without it, the current
   agent server's `upsertSession` would not match the protocol.
 
+## uBlock Origin
+
+A packaged browser ships the full uBlock Origin in its `resources/ublock`
+folder and installs it in each profile when the profile first opens.
+
+- **The package.** [ublock.json](ublock.json) pins one official release by URL
+  and SHA-256. [tools/ublock.py](tools/ublock.py) checks both and the signing
+  key, then ships the file unchanged with its license and a link to its source
+  code. Chromium verifies the signature again when it installs the package.
+  Nothing of uBlock Origin is built into the browser itself.
+- **What it may do.** It installs like any other extension, with the
+  permissions in its own manifest. It isn't a component extension, which would
+  give it access to every browser API.
+- **Defaults.** On, pinned, and on in private windows. The filter lists are
+  the ones in `ublock.json`, plus uBlock Origin's own lists for the browser's
+  language. If another content blocker is already on, uBlock Origin starts
+  switched off.
+- **Turning it off.** The extensions page has the switch. There is no Remove
+  button, so it can always be turned on again.
+- **Updates.** A new uBlock Origin comes with a new browser version.
+  `bundled-ublock.patch` keeps Chromium's extension updater away from it.
+  Filter lists update by themselves from uBlock Origin's own sources. If a new
+  version asks for more permissions, the browser switches it off and asks
+  first.
+- **Agents' browsers.** Headless browsers, and visible ones that `sq` starts,
+  don't get it. `--executor-ublock=on` or `--executor-ublock=off` decides for
+  one launch.
+- **Manifest V2.** uBlock Origin needs it. `extensions-manifestv2` keeps it
+  working in this Chromium version. Check it with every Chromium update.
+
+To update uBlock Origin, change the version, both URLs and the SHA-256 in
+`ublock.json`. A development build has no package. To try one, run
+`tools/ublock.py "$OUT/resources"`.
+
 ## Licensing
 
 [Chromium](../../release/browser/licenses/LICENSE.chromium) and the [ungoogled-chromium patches](../../release/browser/licenses/LICENSE.ungoogled-chromium) use
@@ -370,6 +409,11 @@ The Malleable and Executor additions marked MIT in `src/` and in new files
 created by the patches use the [MIT license](LICENSE). The existing BSD-style
 notices in `tools/`, `src/chrome/browser/executor/malleable_config/` and the
 generated branding patch still apply. See the [distribution notices](../../release/browser/licenses/NOTICE).
+
+[uBlock Origin](#ublock-origin) is a separate program under the GNU General
+Public License, version 3. It ships unmodified, with its license text and a
+link to its source code. Don't copy its code, or code from other GPL browsers,
+into the patches or `src/`.
 
 ## Native browser host
 

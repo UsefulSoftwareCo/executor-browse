@@ -91,7 +91,7 @@ subprocess.run(["codesign", "--verify", "--strict", sq], check=True)
 help_text = subprocess.check_output([sq, "help", "click"], env={"PATH": "/nonexistent"})
 assert b"sq click" in help_text
 resources = app / "Contents/Resources"
-for name in ("shell/index.html",):
+for name in ("shell/index.html", "ublock/ublock.crx", "ublock/ublock.json", "ublock/LICENSE.txt", "ublock/SOURCE.txt"):
     assert (resources / name).stat().st_size > 0, name
 branding = Path(sys.argv[3]).resolve().parents[2] / "browser/chromium/branding"
 for icon in ("app.icns", "Assets.car"):

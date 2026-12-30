@@ -91,6 +91,7 @@ if (is_mac || is_linux || is_win) {
   executable("squishy_host_unittests") {
     testonly = true
     sources = [
+      "//chrome/browser/executor/bundled_ublock/ublock_details_unittest.cc",
       "import_apply_helpers.h",
       "import_apply_unittest.cc",
       "import_chromium_unittest.cc",
@@ -105,6 +106,7 @@ if (is_mac || is_linux || is_win) {
     deps = [
       ":host_runtime",
       ":import_readers",
+      "//chrome/browser/executor/bundled_ublock:details",
       "//components/history/core/browser",
       "//crypto",
       "//net",
@@ -218,6 +220,7 @@ if (is_mac || is_linux || is_win) {
       "//chrome/browser/executor:api",
       "//chrome/browser/executor:context_partition",
       "//chrome/browser/executor/agent_tabs",
+      "//chrome/browser/executor/bundled_ublock",
       "//chrome/browser/executor/malleable_config",
       "//chrome/browser/executor/squishy_sync",
       "//chrome/browser/extensions",
