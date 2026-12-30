@@ -14,6 +14,8 @@ const AUTO_RECENT_EDIT = 15 * 1000;
 // reload each other forever. A few updates in a row apply at once, later ones
 // wait longer and longer. Loading the page starts over.
 const AUTO_BURST = 3;
+// A page that keeps changing what was offered waits for the user after this.
+const OFFER_ATTEMPTS = 3;
 const AUTO_BURST_MAX = 10 * 60 * 1000;
 const AUTO_BURST_WINDOW = 60 * 60 * 1000;
 
@@ -128,7 +130,7 @@ function autoRestoreAllowed(s, origin, pending) {
   if (s.restores.size || [...s.pending.values()].some((p) => p.recovery)) return false;
   if (s.sentBundles.has(pending.siteKey) || s.failedSites.has(pending.siteKey)) return false;
   // Restores that would fail before changing anything are left for the user.
-  if (pending.data.opfsComplete !== true) return false;
+  if (pending.data.opfsComplete !== true && !pending.data.keepFiles) return false;
   if (pending.data.opfs?.some((file) => file.rootHash) && !s.accepted.has("opfs-ranges")) return false;
   if (pending.error || pending.autoFailures) {
     if (!pending.autoRetryReady || (pending.autoFailures || 0) >= AUTO_RESTORE_ATTEMPTS) return false;
@@ -141,6 +143,43 @@ function noteRestoreFailure(pending) {
   pending.autoFailures = (pending.autoFailures || 0) + 1;
   pending.autoRetryAfter = Date.now() + Math.min(AUTO_RETRY_MAX, AUTO_RETRY_BASE * 2 ** (pending.autoFailures - 1));
   pending.autoRetryReady = false;
+}
+
+async function firstVisitId(origin) {
+  return "sq-before-" + (await digest(origin)).slice(0, 24);
+}
+
+// Learn from the next load of a page whether it had data of its own before.
+async function watchFirstVisit(origin) {
+  const { protocol, hostname } = new URL(origin);
+  try {
+    await chrome.scripting.registerContentScripts([{
+      id: await firstVisitId(origin), js: ["before.js"],
+      matches: [protocol + "//" + hostname + "/*"], runAt: "document_start", persistAcrossSessions: false,
+    }]);
+  } catch {
+    // Already watched, or Chrome refused. Not knowing means asking sq first.
+  }
+}
+
+async function forgetFirstVisit(origin) {
+  await chrome.scripting.unregisterContentScripts({ ids: [await firstVisitId(origin)] }).catch(() => {});
+}
+
+async function storageBefore() {
+  const note = globalThis[Symbol.for("executor-browse.before")];
+  if (!note) return null;
+  const databases = await note.databases;
+  // Someone who clicked or typed here can have signed in since the page loaded.
+  return note.own || databases || navigator.userActivation?.hasBeenActive !== false;
+}
+
+// Only a page that is known to have started empty, and that nobody has used
+// since, is a first visit.
+async function firstVisit(s, target) {
+  const results = await chrome.scripting.executeScript({ target, func: storageBefore }).catch(() => null);
+  guard(s);
+  return results?.length === 1 && results[0].documentId === target.documentIds[0] && results[0].result === false;
 }
 
 function autoRestoreWait(s, origin) {

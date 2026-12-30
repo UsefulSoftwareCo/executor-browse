@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { setTimeout as sleep } from "node:timers/promises";
 import vm from "node:vm";
 import { webcrypto } from "node:crypto";
 import { worker, enabled, connect, load, captured, MARK_HOST } from "./worker-fixture.mjs";
@@ -19,6 +20,10 @@ const update = (epoch, origins, cookies = [cookie], nodeId = "peer") => ({
 async function browser(stored = enabled()) {
   const f = await worker(stored);
   f.pages = { [docs]: { doc: "one" }, [app]: { login: token("first") } };
+  // Whether a page had storage of its own before it was first opened here.
+  Object.assign(f, { before: null, files: {}, copies: 0, kept: [], watched: new Set() });
+  f.chrome.scripting.registerContentScripts = async ([{ id, js }]) => { assert.deepEqual([...js], ["before.js"]); f.watched.add(id); };
+  f.chrome.scripting.unregisterContentScripts = async ({ ids }) => ids.forEach((id) => f.watched.delete(id));
   f.open = (...origins) => {
     f.tabs.length = 0;
     origins.forEach((origin, i) => f.tabs.push({ id: i + 1, url: origin + "/", active: !i, status: "complete" }));
@@ -31,14 +36,21 @@ async function browser(stored = enabled()) {
     return c;
   };
   f.chrome.tabs.reload = async (id) => f.emit("tabs.onUpdated", id, { status: "complete" }, f.tabs.find((t) => t.id === id));
-  f.chrome.scripting.executeScript = async ({ target, files, func }) => {
+  f.chrome.scripting.executeScript = async ({ target, files, func, args }) => {
     const tab = f.tabs.find((t) => t.id === target.tabId), origin = new URL(tab.url).origin;
     if (func?.name === "isTabSafeForAutoRestore") return [{ documentId: "doc" + tab.id, result: { safe: true } }];
+    if (func?.name === "storageBefore") return [{ documentId: "doc" + tab.id, result: f.before }];
+    if (func?.name === "readSiteFileChunk") return captured("YQ==", "doc" + tab.id);
+    if (!files && f.files[origin])
+      return captured(args[1] ? f.files[origin] : { ...data(origin, { ...f.pages[origin] }), opfsPending: f.files[origin], opfsComplete: false }, "doc" + tab.id);
     if (!files) return captured(data(origin, { ...f.pages[origin] }), "doc" + tab.id);
     const sender = { tab: { ...tab }, frameId: 0, documentId: "doc" + tab.id, url: tab.url };
-    const { localStorage, restoreId } = await f.message({ type: "getHydrationData", origin }, sender);
+    const { localStorage, restoreId, keepFiles } = await f.message({ type: "getHydrationData", origin }, sender);
     f.pages[origin] = localStorage;
-    return [{ result: await f.message({ type: "hydrationComplete", origin, restoreId, ok: true, written: [] }, sender) }];
+    f.kept.push(keepFiles === true);
+    if (f.arriving) [f.files[origin], f.arriving] = [f.arriving];
+    f.copies += Object.keys(f.stored).filter((key) => key.startsWith("opfs:")).length;
+    return [{ result: await f.message({ type: "hydrationComplete", origin, restoreId, ok: true, written: (f.files[origin] || []).map((x) => [x.path, x.lastModified]) }, sender) }];
   };
   f.save = (frame) => { f.routes[route] = { ...frame, vaultId: "personal" }; return frame; };
   f.ack = async (socket, push, epoch, applied = true) => {
@@ -215,6 +227,188 @@ test("pages that save something on every load stop reloading each other", async 
   await f.settle();
   assert.equal(reloads, 4);
   assert.equal(f.pages[app].seen, "11");
+});
+
+// What a browser that does not sync files sends.
+const quiet = (origin, localStorage) => ({ origin, localStorage, indexedDb: [], opfs: [] });
+
+test("an update that says nothing about files is applied and leaves them alone", async () => {
+  const { f, socket } = await synced();
+  f.open(app);
+  f.files[app] = [{ path: "notes", size: 1, lastModified: 5 }];
+  await socket.receive(f.save(update(2, [quiet(docs, { doc: "one" }), quiet(app, { login: token("second") })], [{ ...cookie, value: "b" }])));
+  await f.settle();
+  assert.deepEqual({ ...f.pages[app] }, { login: token("second") });
+  assert.equal(f.cookies[0].value, "b");
+  assert.deepEqual(f.kept, [true]);
+  assert.equal(f.copies, 0, "files that stay need no copy");
+});
+
+test("files that stay are part of the saved version", async () => {
+  const { f, socket } = await synced();
+  f.open(app);
+  f.arriving = [{ path: "notes", size: 1, lastModified: 5 }];
+  const opfsManifests = [{ origin: app, path: "notes", size: 1, lastModified: 5, rootHash: "root" }];
+  const get = async (epoch, item, files) => {
+    await socket.receive(f.save({ ...update(epoch, [data(docs, { doc: "one" }), item]), opfsManifests: files }));
+    await f.settle();
+  };
+  await get(2, { ...quiet(app, { login: token("second") }), opfsFileCount: 1 }, opfsManifests);
+  await get(3, quiet(app, { login: token("third") }), []);
+  assert.deepEqual(f.kept, [false, true]);
+  // As an earlier release would have saved it. The same data with its files is no change.
+  await f.edit((versions) => { delete versions.get(siteKey).common; });
+  await get(4, { ...quiet(app, { login: token("third") }), opfsFileCount: 1 }, opfsManifests);
+  assert.deepEqual((await f.message({ type: "status" })).pendingReloadOrigins, []);
+  assert.deepEqual(f.kept, [false, true], "not restored again");
+});
+
+test("without a mark only what changed makes a site wait", async () => {
+  const { f, socket } = await synced();
+  f.open();
+  await socket.receive(f.save(update(2, [quiet(docs, { doc: "one" }), quiet(app, { login: token("first") })], [{ ...cookie, value: "b" }])));
+  await f.settle();
+  assert.equal(f.cookies[0].value, "b");
+  assert.deepEqual((await f.message({ type: "status" })).pendingReloadOrigins, []);
+});
+
+test("an update whose files are known to be incomplete is still refused", async () => {
+  const { f, socket } = await synced();
+  f.open(app);
+  await socket.receive(f.save(update(2, [data(docs, { doc: "one" }), { ...data(app, { login: token("second") }), opfsComplete: false }])));
+  await f.settle();
+  assert.deepEqual({ ...f.pages[app] }, { login: token("first") });
+  assert.match((await f.message({ type: "applyPendingOrigin", origin: app })).error, /incomplete/);
+});
+
+// A browser with storage of its own meets a site that another device has synced.
+async function meeting(before, cookies = []) {
+  const f = await browser();
+  f.before = before;
+  f.cookies.push(...cookies);
+  // Chrome runs due timers while the unused backup is still being dropped.
+  const { remove } = f.chrome.storage.local;
+  f.chrome.storage.local.remove = async (keys) => { f.tick(0); await sleep(5); return remove(keys); };
+  f.pages[app] = { login: token("here"), visitor: token("v1") };
+  f.save(update(4, [data(docs, { doc: "two" }), data(app, { login: token("there"), visitor: token("v2") })]));
+  const socket = await connect(f);
+  await socket.receive({ ...f.routes[route], tag: "SiteBundleUpdate" });
+  f.open(app);
+  f.emit("tabs.onUpdated", 1, { status: "complete" }, f.tabs[0]);
+  await f.settle();
+  return { f, socket };
+}
+
+test("a session from before the first sync is offered whole before it is replaced", async () => {
+  for (const before of [true, null]) {
+    const { f, socket } = await meeting(before);
+    assert.equal(f.pages[app].login, token("here"));
+    assert.equal(pushes(socket).length, 1);
+    const offer = last(socket);
+    assert.deepEqual([offer.baseEpoch, offer.preserveOrigins], [0, undefined]);
+    assert.deepEqual(sent(offer, app), { login: token("here"), visitor: token("v1") });
+    assert.deepEqual(sent(offer, docs), { doc: "two" });
+    await f.ack(socket, offer, 1, false);
+    await f.settle();
+    assert.deepEqual({ ...f.pages[app] }, { login: token("there"), visitor: token("v2") });
+    assert.equal(pushes(socket).length, 1, "offered once");
+    assert.equal(f.watched.size, 1, "only the page that is still closed is watched");
+  }
+});
+
+test("an offer that sq never answered is made again", async () => {
+  const { f, socket } = await meeting(true);
+  assert.equal(pushes(socket).length, 1);
+  socket.close();
+  await f.tick(5000);
+  const again = await connect(f);
+  assert.notEqual(again, socket);
+  await again.receive({ ...f.routes[route], tag: "SiteBundleUpdate" });
+  await f.settle();
+  assert.deepEqual({ ...f.pages[app] }, { login: token("here"), visitor: token("v1") }, "not replaced without an answer");
+  assert.equal(pushes(again).length, 1);
+  assert.deepEqual(sent(last(again), app), { login: token("here"), visitor: token("v1") });
+  await f.ack(again, last(again), 1, false);
+  await f.settle();
+  assert.deepEqual({ ...f.pages[app] }, { login: token("there"), visitor: token("v2") });
+});
+
+test("a session made after the offer is offered too, but not without end", async () => {
+  const { f, socket } = await meeting(true);
+  for (let i = 1; i <= 5; i++) {
+    f.pages[app] = { login: token("later" + i) };
+    if (pushes(socket).length >= i) await f.ack(socket, pushes(socket)[i - 1], i, false);
+    await f.settle();
+  }
+  assert.deepEqual(pushes(socket).map((push) => sent(push, app).login), ["here", "later1", "later2"].map(token));
+  assert.deepEqual({ ...f.pages[app] }, { login: token("later5") });
+  assert.deepEqual((await f.message({ type: "status" })).pendingReloadOrigins, [app, docs].sort((a, b) => (a === docs ? -1 : 1)));
+});
+
+test("a browser with cookies of its own has been there before", async () => {
+  // The page signed in by itself, from a cookie it already had.
+  const { f, socket } = await meeting(false, [{ ...cookie, name: "sid", value: token("here") }]);
+  for (let i = 0; i < 3; i++) {
+    const open = pushes(socket).length;
+    await f.ack(socket, last(socket), i + 1, false);
+    await f.settle();
+    if (pushes(socket).length === open) break;
+  }
+  assert.ok(pushes(socket).some((push) => sent(push, app)?.login === token("here")), "its storage was offered");
+  assert.deepEqual({ ...f.pages[app] }, { login: token("there"), visitor: token("v2") });
+});
+
+test("an offered session that sq prefers stays", async () => {
+  const { f, socket } = await meeting(true);
+  await f.ack(socket, last(socket), 5);
+  await f.settle();
+  assert.deepEqual({ ...f.pages[app] }, { login: token("here"), visitor: token("v1") });
+  assert.equal(pushes(socket).length, 1);
+});
+
+test("a page opened for the first time follows the update without an offer", async () => {
+  const { f, socket } = await meeting(false);
+  assert.deepEqual({ ...f.pages[app] }, { login: token("there"), visitor: token("v2") });
+  assert.deepEqual(pushes(socket), []);
+});
+
+test("only an unused page that started empty is a first visit", async () => {
+  // The script at the start of the page, what happens on it, and the question.
+  const visit = async ({ here = 0, session = 0, databases = 0, url = "https://app.example.org/inbox?page=2", active = false, act } = {}) => {
+    const listeners = [];
+    const context = vm.createContext({
+      localStorage: { length: here }, sessionStorage: { length: session }, location: new URL(url),
+      indexedDB: { databases: async () => Array(databases).fill({}) }, navigator: { userActivation: { hasBeenActive: active } },
+      addEventListener: (type, fn) => { assert.equal(type, "storage"); listeners.push(fn); },
+    });
+    vm.runInContext(load("before.js"), context);
+    act?.({ context, stored: () => listeners.forEach((fn) => fn()) });
+    return vm.runInContext(load("auto-restore.js") + "\nstorageBefore()", context);
+  };
+  assert.equal(await visit(), false);
+  assert.equal(await visit({ act: ({ context }) => { context.localStorage.length = 2; } }), false, "what a page stores by itself");
+  for (const [what, how] of Object.entries({
+    storage: { here: 1 }, "a sign-in on its way": { session: 1 }, databases: { databases: 1 },
+    "the return from a sign-in": { url: "https://app.example.org/callback?code=abc&state=x" },
+    "the return with a token": { url: "https://app.example.org/#access_token=abc" },
+    "a click": { act: ({ context }) => { context.navigator.userActivation.hasBeenActive = true; } },
+    "another tab": { act: ({ stored }) => stored() },
+    "an unknown state": { act: ({ context }) => { delete context.navigator.userActivation; } },
+  })) assert.equal(await visit(how), true, what);
+});
+
+test("a session that cannot be offered waits for the user", async () => {
+  const f = await browser();
+  f.before = true;
+  f.pages[app] = { login: token("here") };
+  const socket = await connect(f);
+  await socket.receive(update(4, [data(app, { login: token("there") })]));
+  f.open(app);
+  f.emit("tabs.onUpdated", 1, { status: "complete" }, f.tabs[0]);
+  for (let i = 0; i < 4; i++) await f.settle();
+  assert.deepEqual({ ...f.pages[app] }, { login: token("here") });
+  assert.deepEqual(pushes(socket), []);
+  assert.deepEqual((await f.message({ type: "status" })).pendingReloadOrigins, [app]);
 });
 
 // The comparison itself, without a browser around it.

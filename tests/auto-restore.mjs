@@ -67,6 +67,8 @@ function browser(f, { hydrate = "ok" } = {}) {
       log.probes.push({ tabId: target.tabId, ...result });
       return [{ documentId: page.documentId, result: structuredClone(result) }];
     }
+    // These pages were opened for the first time in this browser.
+    if (func?.name === "storageBefore") return [{ documentId: page.documentId, result: false }];
     if (func?.name === "captureOriginStorage") {
       const [source, filesOnly] = args;
       if (filesOnly) return captured([], page.documentId);

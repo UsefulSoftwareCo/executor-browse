@@ -5,7 +5,10 @@
 // here is kept and sent, a change made elsewhere is restored, and neither is
 // mistaken for the other because another subdomain is closed.
 // Only short digests are kept, inside the encrypted sync record.
-async function originState(data, files) {
+async function originState(origin, files) {
+  // Without files of its own, an origin is the same with or without the mark
+  // that its list of files is complete.
+  const data = { ...origin, opfsComplete: origin.opfsComplete ?? true };
   const short = async (value) => (await digest(value)).slice(0, 12);
   const keys = await Promise.all(Object.entries(data.localStorage || {}).map(async ([key, value]) =>
     [await short(key), await short([key, value]), recentDate(value) ? 0 : 1]));
@@ -20,6 +23,12 @@ async function originStates(origins, files) {
   const states = {};
   for (const data of origins) states[data.origin] = await originState(data, files);
   return states;
+}
+
+// A browser that does not sync a site's files sends neither files nor a mark.
+// Its updates say nothing about them, so the ones on this device stay.
+function withoutFiles(data) {
+  return data.opfsComplete === undefined && data.opfsFileCount === undefined && !data.opfs?.length;
 }
 
 // An origin without storage and an origin nobody has seen yet are the same.
@@ -126,7 +135,8 @@ async function chooseOrigin(common, mine, theirs, theirFiles, offered) {
   if (here.all === there.all || here.all === common?.all) return { use: theirs };
   const none = await originState({ origin: mine.origin }, []);
   // Files on this device would have to be kept by reference.
-  const keep = mine.opfs?.length || theirs.opfs?.length || theirFiles?.length ? {} : { use: mine };
+  const files = mine.opfs?.length || theirs.opfs?.length || theirFiles?.length;
+  const keep = theirs.keepFiles ? { use: { ...mine, opfs: [], keepFiles: true } } : files ? {} : { use: mine };
   if (!common) {
     if (here.all === none.all) return { use: theirs };
     if (there.all === none.all) return keep;

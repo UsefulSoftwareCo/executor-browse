@@ -545,7 +545,7 @@
       }
     }
     const databases = await prepareDatabases(data.indexedDb);
-    const files = await prepareFiles(data.opfs, data.opfsComplete, data.originalOpfs);
+    const files = data.keepFiles ? [] : await prepareFiles(data.opfs, data.opfsComplete, data.originalOpfs);
     await checkpoint();
     // Deleting a database is the step most likely to be locked. Do it first.
     for (const { db, spec, backup } of databases) {

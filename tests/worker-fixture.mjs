@@ -113,7 +113,7 @@ export async function worker(stored = {}, routes = {}, session = {}, onWake, mar
     alarms: { onAlarm: event("alarm"), create() {}, clear() {} },
     scripting: api(
       "scripting",
-      { getRegisteredContentScripts: () => [], unregisterContentScripts: () => {}, executeScript: () => [] },
+      { getRegisteredContentScripts: () => [], unregisterContentScripts: () => {}, registerContentScripts: () => {}, executeScript: () => [] },
       [],
     ),
     cookies: api(

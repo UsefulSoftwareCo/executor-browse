@@ -654,14 +654,14 @@ async function submitBundle(s, site, { cookies, tabs }, force, reconciling, hand
     }
   }
   await learnStates(s, site, base);
-  const common = base?.common;
+  const common = base?.common ?? (reconciling?.offer ? {} : undefined);
   const closed = base?.origins?.some((origin) => !tabs.has(origin));
   // `reconciling` is the update at hand. Origins it did not change need no
   // look at their pages. Their local changes are sent after it.
   const update = common && reconciling;
   let preserveOrigins = !!(closed && !(common && tabs.size)) ||
     !!(update && !update.edited && !update.waiting.some(({ data }) => tabs.has(data.origin))) ||
-    !!(issue && !tabs.has(issue.origin)) || !!(!base && reconciling);
+    !!(issue && !tabs.has(issue.origin)) || !!(!base && reconciling && !reconciling.offer);
   let origins = [], opfsManifests = [], states, reusable;
   const cycle = !preserveOrigins && tabs.size ? beginCapture(s, site, tabs) : null;
   if (cycle?.waiting || cycle?.cooldown > Date.now()) preserveOrigins = true;
@@ -723,8 +723,8 @@ async function submitBundle(s, site, { cookies, tabs }, force, reconciling, hand
           if (clash) clashes.add(data.origin);
         }
         // Together with session cookies it is one change.
-        const jar = [...await jarState(cookies), ...keptJar(base.jar, base.markers?.filter((m) => droppedSession(s, m)))];
-        if (!sessionChanged(base.jar, jar))
+        const jar = [...await jarState(cookies), ...keptJar(base?.jar, base?.markers?.filter((m) => droppedSession(s, m)))];
+        if (!update.offer && !sessionChanged(base.jar, jar))
           for (const origin of changed) if (!clashes.has(origin)) changed.delete(origin);
       }
       if (!changed.size) {
@@ -762,9 +762,11 @@ async function submitBundle(s, site, { cookies, tabs }, force, reconciling, hand
           const own = ({ origin }) => changed.has(origin);
           const other = (item) => !own(item);
           origins = [...origins.filter(own), ...saved.origins.filter(other)];
-          reusable = [...opfsManifests.filter(own), ...(base.files || []).filter(other)];
+          reusable = [...opfsManifests.filter(own), ...(base?.files || []).filter(other)];
           opfsManifests = [...opfsManifests.filter(own), ...saved.opfsManifests.filter(other)];
           states = { ...common, ...Object.fromEntries([...changed].map((origin) => [origin, states[origin]])) };
+        } else if (update?.offer) {
+          return outcome();
         } else if (closed) {
           preserveOrigins = true;
           origins = [];
@@ -854,7 +856,7 @@ async function submitBundle(s, site, { cookies, tabs }, force, reconciling, hand
   });
   const captured = preserveOrigins ? base?.origins || [] : Object.keys(states);
   const files = preserveOrigins ? base?.files : reusable;
-  pending.push({ requestId, preserveOrigins, warning, version: {
+  pending.push({ requestId, preserveOrigins, warning, offer: reconciling?.offer && states, version: {
     hash, markers, storageHash, origins: captured, files, skipped: upload.skipped, mark,
     common: preserveOrigins ? (base ? common : {}) : states,
     // What was agreed before this storage was sent. An update made at the same
@@ -886,9 +888,11 @@ async function applied(s, { siteKey, epoch, nodeId, requestId, applied, conflict
     rejectBundle(s, requestId);
     throw new PublicError("Executor Browse could not save local site changes. Sync again to retry.");
   }
-  const { version, recapture, warning, preserveOrigins } = pending.shift();
+  const { version, recapture, warning, preserveOrigins, offer } = pending.shift();
   if (!pending.length) s.sentBundles.delete(siteKey);
   s.failedSites.delete(siteKey);
+  // Only now does sq hold what was offered, and only in this state.
+  for (const [origin, state] of Object.entries(offer || {})) s.offers.set(origin, { ...s.offers.get(origin), state });
   if (version.mark > s.savedMark) nextMark(s);
   const latest = s.versions.get(siteKey);
   if (!latest || latest.epoch < epoch || (latest.epoch === epoch && latest.nodeId <= nodeId)) {
@@ -1123,7 +1127,7 @@ async function stageBundle(s, msg, again = false) {
   const opfsManifests = (msg.opfsManifests || []).filter((item) => !policy.blocksUrl(item.origin));
   if (!origins.length && !cookies.length && (msg.origins.length || msg.cookies.length || msg.opfsManifests?.length))
     return;
-  const bundle = { ...msg, cookies, origins, opfsManifests };
+  const bundle = { ...msg, cookies, origins, opfsManifests, known: [] };
   if ([...s.restores.values()].some((r) => r.pending.siteKey === siteKey && !r.complete)) {
     holdBundle(s, bundle);
     return;
@@ -1172,10 +1176,14 @@ async function stageBundle(s, msg, again = false) {
     holdBundle(s, bundle);
     return;
   }
-  const states = await originStates(origins, opfsManifests);
+  // Compare an update that says nothing about files as if they had not changed.
+  const quiet = new Set(origins.filter(withoutFiles).map((o) => o.origin));
+  const known = (previous?.files || []).filter((file) => quiet.has(file.origin));
+  bundle.known = known;
+  const states = await originStates(origins, [...opfsManifests, ...known]);
   if (previous?.origins?.length && !previous.common) {
     // Saved by an earlier release. If the whole site still matches, so does each origin.
-    if (previous.storageHash && previous.storageHash === await storageDigest(origins, opfsManifests))
+    if (previous.storageHash && previous.storageHash === await storageDigest(origins, [...opfsManifests, ...known]))
       previous.common = states;
     else await learnStates(s, siteKey, previous);
   }
@@ -1203,6 +1211,8 @@ async function stageBundle(s, msg, again = false) {
     }
     return items;
   }
+  // A browser with cookies of its own has been here before.
+  if (previous ? previous.lost && !previous.origins?.length : local.length) s.visited.add(siteKey);
   // Cookies from before this site first synced are offered first. If the update
   // wins, sq keeps them as a conflict that can be restored.
   if (!previous && local.length && !s.sentBundles.has(siteKey) && !s.failedSites.has(siteKey)) {
@@ -1218,7 +1228,7 @@ async function stageBundle(s, msg, again = false) {
       holdBundle(s, bundle);
       return;
     }
-    const update = { waiting: await outdated(), files: opfsManifests, edited };
+    const update = { waiting: await outdated(), files: [...opfsManifests, ...known], edited };
     if (edited || update.waiting.some(({ data }) => tabs.has(data.origin)) ||
         (!previous.common && (tabs.size || previous.origins?.length || s.captureWarnings.has(siteKey)))) {
       const captured = await pushBundle(s, siteKey, { cookies: local, tabs }, false, update);
@@ -1261,7 +1271,7 @@ async function stageBundle(s, msg, again = false) {
     s.versions.set(siteKey, {
       epoch, nodeId, hash, markers: await cookieMarkers(s, actual), skipped, mark: nextMark(s),
       origins: origins.map((o) => o.origin), common: states, jar: await jarState(actual),
-      ...(origins.length ? { storageHash: await storageDigest(origins, opfsManifests), files: previous?.files } : {}),
+      ...(origins.length ? { storageHash: await storageDigest(origins, [...opfsManifests, ...known]), files: previous?.files } : {}),
     });
     await saveState(s);
     // Pages can hold changes that had to wait for this update.
@@ -1273,20 +1283,42 @@ async function stageBundle(s, msg, again = false) {
     // Only a push that met this update made sq keep the losing side.
     const offered = contested();
     bundle.states = states;
-    bundle.restoring = new Set(waiting.map(({ data }) => data.origin));
+    bundle.restoring = new Set(waiting.map(({ data }) => data.origin).filter((origin) => !quiet.has(origin)));
     for (const { data, unknown, whole } of waiting) {
       const opfs = data.opfs?.length ? data.opfs : opfsManifests.filter((item) => item.origin === data.origin);
       const opfsComplete = data.opfsFileCount === undefined
         ? data.opfsComplete
         : data.opfsComplete === undefined && !data.opfs?.length && opfs.length > 0 && opfs.length === data.opfsFileCount;
       s.pending.set(data.origin, {
-        siteKey, msg: bundle, expectedCookies, data: { ...data, opfs, opfsComplete }, common: common?.[data.origin], unknown,
+        siteKey, msg: bundle, expectedCookies, common: common?.[data.origin], unknown,
+        data: { ...data, opfs, opfsComplete, ...(quiet.has(data.origin) ? { keepFiles: true } : {}) },
         offered: offered?.[data.origin], whole,
       });
+      if (!unknown && !common?.[data.origin]) await watchFirstVisit(data.origin);
       queueAutoRestore(s, data.origin);
     }
   }
   paint();
+}
+
+// A page had a session of its own before the site first synced. Offer it with
+// the cookies beside it, so that sq keeps whichever side is not used.
+async function offerOrigin(s, origin, pending) {
+  const { siteKey, msg } = pending;
+  await siteTask(s, siteKey, async () => {
+    if (s.pending.get(origin) !== pending || s.restores.size) return;
+    s.offers.set(origin, { tries: (s.offers.get(origin)?.tries || 0) + 1 });
+    for (const [key, item] of s.pending) if (item.msg === msg) s.pending.delete(key);
+    holdBundle(s, msg);
+    try {
+      const tabs = groupSites([], await visibleTabs(s)).get(siteKey)?.tabs || new Map();
+      const waiting = [{ data: pending.data }];
+      await pushBundle(s, siteKey, { cookies: await siteCookies(s, siteKey), tabs }, true,
+        { offer: true, edited: true, waiting, files: msg.opfsManifests });
+    } finally {
+      if (!s.sentBundles.has(siteKey)) await stageDeferred(s, siteKey);
+    }
+  });
 }
 
 // From the popup, restore into the active tab. An automatic restore names an
@@ -1307,7 +1339,8 @@ async function applyPending(s, origin, auto) {
   if (s.restores.size) throw new PublicError("Another restore is running.");
   s.restores.set(origin, restore);
   try {
-    if (pending.data.opfsComplete !== true)
+    const { keepFiles } = pending.data;
+    if (pending.data.opfsComplete !== true && !keepFiles)
       throw new PublicError(
         pending.recovery
           ? "Saved recovery snapshot is incomplete. Nothing changed."
@@ -1330,7 +1363,11 @@ async function applyPending(s, origin, auto) {
       : snapshot.value;
     if (original?.origin !== origin || original.skippedRecords || original.skippedOpfs)
       throw new PublicError("Could not back up the site. Nothing changed.");
-    await backupSiteFiles(s, target, original, restore.chunks);
+    if (keepFiles) {
+      // Files that stay need no copy, also when this restore is undone.
+      delete original.opfsPending;
+      Object.assign(original, { opfs: [], opfsComplete: true, keepFiles: true });
+    } else await backupSiteFiles(s, target, original, restore.chunks);
     if (original.opfsComplete !== true) throw new PublicError("Could not back up the site. Nothing changed.");
     restore.original = original;
     restore.document = snapshot.documentId;
@@ -1342,18 +1379,31 @@ async function applyPending(s, origin, auto) {
       // Storage that changed here since the last agreed version can be kept and
       // is sent afterwards. What stays unclear waits for the user's choice.
       const prev = s.versions.get(pending.siteKey);
-      const mine = { ...original, opfs: knownFiles(original.opfs, prev?.files) };
-      const files = pending.msg.opfsManifests.filter((file) => file.origin === origin);
+      const held = (prev?.files || []).filter((file) => file.origin === origin);
+      const mine = { ...original, opfs: keepFiles ? held : knownFiles(original.opfs, held) };
+      const files = keepFiles ? held : pending.msg.opfsManifests.filter((file) => file.origin === origin);
       if (pending.unknown) {
-        const held = await storageDigest([mine], mine.opfs);
-        const alone = prev?.origins?.length === 1 && held === prev.storageHash;
-        if (!alone && held !== await storageDigest([pending.data], files)) throw new AutoRestoreBusy();
+        const alone = prev?.origins?.length === 1 && await storageDigest([mine], mine.opfs) === prev.storageHash;
+        if (!alone && !(await sameState(await originState(mine, mine.opfs), await originState(pending.data, files))))
+          throw new AutoRestoreBusy();
       } else if (pending.whole) {
         // sq keeps the other side as a conflict, as long as it is what was sent.
         const { all } = await originState(mine, mine.opfs);
         if (all !== pending.offered && all !== pending.common?.all) throw new AutoRestoreBusy();
       } else {
-        restore.data = (await chooseOrigin(pending.common, mine, pending.data, files, pending.offered)).use;
+        const { use } = await chooseOrigin(pending.common, mine, pending.data, files, pending.offered);
+        restore.data = use;
+        if (!pending.common) {
+          const here = await originState(mine, mine.opfs), offer = s.offers.get(origin);
+          const settled = await sameState(here) || await sameState(here, await originState(pending.data, files)) ||
+            pending.offered === here.all || Boolean(offer?.state && await sameState(here, offer.state)) ||
+            (!s.visited.has(pending.siteKey) && await firstVisit(s, target));
+          if (settled) restore.data = pending.data;
+          else if (!use || use === pending.data) {
+            restore.data = undefined;
+            restore.offer = (offer?.tries || 0) < OFFER_ATTEMPTS;
+          }
+        }
         if (!restore.data) throw new AutoRestoreBusy();
       }
       if (!(await tabIsSafe(s, target, origin))) throw new AutoRestoreBusy();
@@ -1418,6 +1468,8 @@ async function applyPending(s, origin, auto) {
     s.restores.delete(origin);
     if ((pending.recovery || !restore.started) && restore.chunks.length)
       await chrome.storage.local.remove(restore.chunks);
+    // Only once this attempt is over is the site free to be sent.
+    if (restore.offer) schedule(s, "offer:" + origin, 0, () => offerOrigin(s, origin, pending));
   }
 }
 
@@ -1432,7 +1484,10 @@ function dismissPending(s, origin) {
   const site = [...s.pending.values()].filter((item) => item.siteKey === siteKey);
   if (site.some((item) => item.recovery)) throw new PublicError("Recover the saved site data first.");
   if (s.restores.size) throw new PublicError("Finish the current restore first.");
-  for (const [key, item] of s.pending) if (item.siteKey === siteKey) s.pending.delete(key);
+  for (const [key, item] of s.pending) if (item.siteKey === siteKey) {
+    s.pending.delete(key);
+    forgetFirstVisit(key);
+  }
   s.dismissed.set(siteKey, { epoch: msg.epoch, nodeId: msg.nodeId });
   if (site.some((item) => item.error === error)) error = "";
   paint();
@@ -1502,7 +1557,7 @@ async function hydrationMessage(s, msg, sender) {
       epoch: bundle.epoch,
       nodeId: bundle.nodeId,
       markers: await cookieMarkers(s, await siteCookies(s, bundle.siteKey)),
-      storageHash: await storageDigest(bundle.origins, bundle.opfsManifests),
+      storageHash: await storageDigest(bundle.origins, [...bundle.opfsManifests, ...bundle.known]),
       files: [
         ...bundle.opfsManifests.filter((file) => bundle.restoring.has(file.origin)),
         ...prior.filter((file) => !bundle.restoring.has(file.origin)),
@@ -1513,6 +1568,7 @@ async function hydrationMessage(s, msg, sender) {
       skipped,
       mark: nextMark(s),
     });
+    s.visited.delete(bundle.siteKey);
     await saveState(s);
   }
   guard(s);
@@ -1521,8 +1577,10 @@ async function hydrationMessage(s, msg, sender) {
   await chrome.storage.local.remove([restore.recoveryKey, ...chunks]);
   guard(s);
   restore.complete = true;
+  s.offers.delete(origin);
   if (s.pending.get(origin) === restore.pending) s.pending.delete(origin);
   clearError(s);
   paint();
+  await forgetFirstVisit(origin);
   return { ok: true };
 }

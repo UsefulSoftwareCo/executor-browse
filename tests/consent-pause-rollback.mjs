@@ -1083,29 +1083,32 @@ test("applyPendingOrigin refuses incomplete incoming, local backup, and saved re
   const origin = "https://fixture.invalid";
   const tab = { id: 12, url: origin, active: true };
 
-  // 1) Incoming bundle missing opfsComplete (older snapshot) stops before capture or hydrate.
-  const f1 = await worker(enabled());
-  const s1 = await connect(f1);
-  f1.tabs.push(tab);
-  let ranScript = false;
-  f1.chrome.scripting.executeScript = async () => {
-    ranScript = true;
-    return [];
-  };
-  await s1.receive({
-    tag: "SiteBundleUpdate",
-    vaultId: "personal",
-    siteKey: "fixture.invalid",
-    epoch: 5,
-    nodeId: "peer",
-    cookies: [],
-    origins: [{ origin, localStorage: { remote: "new" }, indexedDb: [], opfs: [] }],
-    opfsManifests: [],
-  });
-  const res1 = await f1.message({ type: "applyPendingOrigin", origin });
-  assert.equal(res1.ok, false);
-  assert.match(res1.error, /incomplete/i);
-  assert.equal(ranScript, false);
+  // 1) An incoming bundle whose files are incomplete, or listed without a mark, stops before capture or hydrate.
+  const file = { path: "a.bin", b64: "AA==", size: 1, lastModified: 1 };
+  for (const part of [{ opfs: [], opfsComplete: false }, { opfs: [file] }]) {
+    const f1 = await worker(enabled());
+    const s1 = await connect(f1);
+    f1.tabs.push(tab);
+    let ranScript = false;
+    f1.chrome.scripting.executeScript = async () => {
+      ranScript = true;
+      return [];
+    };
+    await s1.receive({
+      tag: "SiteBundleUpdate",
+      vaultId: "personal",
+      siteKey: "fixture.invalid",
+      epoch: 5,
+      nodeId: "peer",
+      cookies: [],
+      origins: [{ origin, localStorage: { remote: "new" }, indexedDb: [], ...part }],
+      opfsManifests: [],
+    });
+    const res1 = await f1.message({ type: "applyPendingOrigin", origin });
+    assert.equal(res1.ok, false);
+    assert.match(res1.error, /incomplete/i);
+    assert.equal(ranScript, false);
+  }
 
   // 2) Complete incoming bundle, but local pre-restore backup skipped OPFS files -> stops before hydrate or saving recovery.
   const f2 = await worker(enabled());

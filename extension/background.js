@@ -521,6 +521,8 @@ async function start(prepared, restoredAccess = false, workerStart = false) {
     restores: new Map(),
     autoRestored: new Map(),
     autoReloading: new Set(),
+    offers: new Map(),
+    visited: new Set(),
     pending: new Map(),
     accepted: null,
     sites: new Map(),
@@ -546,7 +548,7 @@ async function start(prepared, restoredAccess = false, workerStart = false) {
   guard(s);
   const oldScripts = await chrome.scripting.getRegisteredContentScripts();
   guard(s);
-  const ids = oldScripts.map((x) => x.id).filter((id) => id.startsWith("sq-hydrate-"));
+  const ids = oldScripts.map((x) => x.id).filter((id) => /^sq-(hydrate|before)-/.test(id));
   if (ids.length) await chrome.scripting.unregisterContentScripts({ ids });
   guard(s);
   try {
@@ -771,6 +773,8 @@ function connect(s) {
     for (const site of s.captures.keys()) cancelCapture(s, site);
     s.sentBundles.clear();
     s.deferredBundles.clear();
+    // What sq never answered has to be offered again.
+    for (const offer of s.offers.values()) if (!offer.state) offer.tries = 0;
     if (++s.failures >= 2) summary = null;
     // Only the first two failures change the badge. Repeating the same
     // toolbar calls keeps Chrome awake even during a prolonged outage.
