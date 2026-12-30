@@ -2714,9 +2714,8 @@ impl VaultBrowser {
         let chrome = discover_chromium()?;
         let profile_dir = &self.profile_dir;
         std::fs::create_dir_all(profile_dir)?;
-        for lock in ["SingletonLock", "SingletonSocket", "SingletonCookie"] {
-            let _ = std::fs::remove_file(profile_dir.join(lock));
-        }
+        #[cfg(unix)]
+        crate::leftover::end(profile_dir).await?;
 
         if self.headed
             && cfg!(target_os = "linux")
@@ -2736,6 +2735,10 @@ impl VaultBrowser {
         let mut child = cmd
             .spawn()
             .with_context(|| format!("Failed to spawn Chromium at {}", chrome.display()))?;
+        #[cfg(unix)]
+        if let Some(pid) = child.id() {
+            crate::leftover::note(profile_dir, pid).await?;
+        }
         let stderr = child
             .stderr
             .take()

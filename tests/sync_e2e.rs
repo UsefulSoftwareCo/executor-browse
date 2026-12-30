@@ -8,7 +8,6 @@
 
 use std::{
     collections::{BTreeSet, HashMap},
-    net::TcpListener as StdTcpListener,
     path::{Path, PathBuf},
     process::Stdio,
     sync::{Arc, Mutex},
@@ -41,13 +40,38 @@ const PNG_PREFIX: &str = "iVBORw0KGgo";
 // so killing it would orphan Chromium; the harness therefore manages the whole process tree.
 // ---------------------------------------------------------------------------------------------
 
-fn free_port() -> Result<u16> {
-    let listener = StdTcpListener::bind("127.0.0.1:0")?;
-    Ok(listener.local_addr()?.port())
+/// The port in the address that `sq serve --port 0` prints.
+fn announced_port(address: &str) -> Result<u16> {
+    let port = address.trim().strip_prefix("http://127.0.0.1:");
+    let port = port.with_context(|| format!("sq announced {address:?}"))?;
+    Ok(port.parse()?)
+}
+
+/// Every process as `(pid, ppid, state)`.
+fn all_processes() -> Vec<(u32, u32, char)> {
+    let output = std::process::Command::new("ps")
+        .args(["-axo", "pid=,ppid=,state="])
+        .output()
+        .expect("ps");
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            Some((
+                fields.next()?.parse().ok()?,
+                fields.next()?.parse().ok()?,
+                fields.next()?.chars().next()?,
+            ))
+        })
+        .collect()
 }
 
 /// Returns `(ppid, state)` for a live process, or `None` if it no longer exists.
 fn proc_stat(pid: u32) -> Option<(u32, char)> {
+    if !cfg!(target_os = "linux") {
+        let (_, ppid, state) = all_processes().into_iter().find(|p| p.0 == pid)?;
+        return Some((ppid, state));
+    }
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     // Format: pid (comm) state ppid ... — comm may contain spaces/parens, so split at the last ')'.
     let rest = &stat[stat.rfind(')')? + 2..];
@@ -62,6 +86,10 @@ fn proc_alive(pid: u32) -> bool {
 }
 
 fn direct_children(pid: u32) -> Vec<u32> {
+    if !cfg!(target_os = "linux") {
+        let children = all_processes().into_iter().filter(|p| p.1 == pid);
+        return children.map(|p| p.0).collect();
+    }
     let Ok(entries) = std::fs::read_dir("/proc") else {
         return Vec::new();
     };
@@ -252,12 +280,11 @@ impl Daemon {
     }
 
     async fn start_with(data_dir: &Path, configure: impl FnOnce(&mut Command)) -> Result<Self> {
-        let port = free_port()?;
         let mut command = Command::new(env!("CARGO_BIN_EXE_sq"));
         command
             .arg("serve")
             .arg("--port")
-            .arg(port.to_string())
+            .arg("0")
             .arg("--data-dir")
             .arg(data_dir)
             .arg("--lazy-browser")
@@ -274,11 +301,8 @@ impl Daemon {
             .await
             .context("timed out waiting for sq serve to announce its URL")??
             .context("sq serve exited before announcing its URL")?;
+        let port = announced_port(&announced)?;
         let base = format!("http://127.0.0.1:{port}");
-        ensure!(
-            announced.trim() == base,
-            "sq announced {announced:?}, expected {base:?}"
-        );
         // Keep draining stdout so the daemon never blocks on a full pipe.
         tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
         let token = std::fs::read_to_string(data_dir.join("local.token"))
@@ -1495,6 +1519,159 @@ fn profile_cookie_names(db: &Path) -> Result<Vec<String>> {
     Ok(names)
 }
 
+/// A browser that outlived a killed sq keeps the profile's storage to itself, so the next sq ends
+/// it first. What a site saved there is still there afterwards.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_browser_left_by_a_killed_sq_is_closed_before_the_next_one_starts() -> Result<()> {
+    let data = tempfile::tempdir()?;
+    let app = start_app().await?;
+    let mut first = Daemon::start(data.path()).await?;
+    let opened = first.api.open(&app.app_url(), None).await?;
+    let tab = opened["tabId"].as_str().context("tabId")?;
+    first
+        .api
+        .eval(tab, "localStorage.setItem('saved', 'yes')")
+        .await?;
+    let left = descendants(first.pid);
+    ensure!(!left.is_empty(), "no browser is running");
+    first.child.kill().await?;
+    first.stopped = true;
+    ensure!(
+        left.iter().any(|&pid| proc_alive(pid)),
+        "the browser went away by itself"
+    );
+
+    let second = Daemon::start(data.path()).await?;
+    let opened = second.api.open(&app.app_url(), None).await;
+    let survivors: Vec<u32> = left
+        .iter()
+        .copied()
+        .filter(|&pid| proc_alive(pid))
+        .collect();
+    // Clean up before any check can fail.
+    signal(&survivors, "KILL");
+    let opened = opened?;
+    ensure!(survivors.is_empty(), "still running: {survivors:?}");
+    let tab = opened["tabId"].as_str().context("tabId")?;
+    let saved = second
+        .api
+        .eval(tab, "localStorage.getItem('saved')")
+        .await?;
+    assert_eq!(saved, "yes");
+    second.stop_cleanly().await
+}
+
+/// A browser that does not close when asked gets ten seconds before it is ended.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_leftover_browser_that_hangs_is_ended_after_a_wait() -> Result<()> {
+    let data = tempfile::tempdir()?;
+    let app = start_app().await?;
+    let mut first = Daemon::start(data.path()).await?;
+    first.api.open(&app.app_url(), None).await?;
+    let tree = descendants(first.pid);
+    signal(&tree, "STOP");
+    first.child.kill().await?;
+    first.stopped = true;
+
+    let second = Daemon::start(data.path()).await?;
+    let begun = Instant::now();
+    let opened = second.api.open(&app.app_url(), None).await;
+    let waited = begun.elapsed();
+    let gone = wait_for_exit(&tree, Duration::from_secs(5)).await;
+    signal(&tree, "KILL");
+    opened?;
+    ensure!(gone, "the first browser is still running");
+    ensure!(waited >= Duration::from_secs(10), "waited only {waited:?}");
+    second.stop_cleanly().await
+}
+
+/// The same options and the same profile do not prove that sq started a browser.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_browser_that_sq_did_not_note_is_left_alone() -> Result<()> {
+    let data = tempfile::tempdir()?;
+    let app = start_app().await?;
+    let mut first = Daemon::start(data.path()).await?;
+    first.api.open(&app.app_url(), None).await?;
+    let browsers = direct_children(first.pid);
+    let tree = descendants(first.pid);
+    first.child.kill().await?;
+    first.stopped = true;
+    let note = data
+        .path()
+        .join("profiles")
+        .join(VAULT)
+        .join("sq-browser.json");
+    std::fs::remove_file(note)?;
+
+    let second = Daemon::start(data.path()).await?;
+    let opened = second.api.open(&app.app_url(), None).await;
+    let alive = browsers.iter().all(|&pid| proc_alive(pid));
+    let started = direct_children(second.pid);
+    signal(&tree, "KILL");
+    let error = format!("{:#}", opened.err().context("a second browser started")?);
+    ensure!(alive, "the browser was closed");
+    ensure!(started.is_empty(), "{started:?} started as well");
+    ensure!(error.contains("Another program"), "{error}");
+    // It works again once that browser is gone.
+    wait_for_exit(&tree, Duration::from_secs(10)).await;
+    second.api.open(&app.app_url(), None).await?;
+    second.stop_cleanly().await
+}
+
+/// Right after an update, the browser of the older sq may still be closing.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_browser_that_is_just_closing_is_waited_for() -> Result<()> {
+    let data = tempfile::tempdir()?;
+    let app = start_app().await?;
+    let mut first = Daemon::start(data.path()).await?;
+    first.api.open(&app.app_url(), None).await?;
+    let browsers = direct_children(first.pid);
+    let tree = descendants(first.pid);
+    first.child.kill().await?;
+    first.stopped = true;
+    let profile = data.path().join("profiles").join(VAULT);
+    std::fs::remove_file(profile.join("sq-browser.json"))?;
+
+    let second = Daemon::start(data.path()).await?;
+    let closing = async {
+        sleep(Duration::from_secs(2)).await;
+        signal(&browsers, "TERM");
+    };
+    let url = app.app_url();
+    let (opened, ()) = tokio::join!(second.api.open(&url, None), closing);
+    signal(&tree, "KILL");
+    opened?;
+    second.stop_cleanly().await
+}
+
+/// Without its note, the next sq could not tell that the browser is ours. So it must not stay.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_browser_that_cannot_be_noted_is_not_kept() -> Result<()> {
+    let data = tempfile::tempdir()?;
+    let app = start_app().await?;
+    let daemon = Daemon::start(data.path()).await?;
+    let note = data
+        .path()
+        .join("profiles")
+        .join(VAULT)
+        .join("sq-browser.json");
+    std::fs::create_dir_all(&note)?;
+    let opened = daemon.api.open(&app.app_url(), None).await;
+    ensure!(opened.is_err(), "it started without a note");
+    let left = descendants(daemon.pid);
+    let gone = wait_for_exit(&left, Duration::from_secs(5)).await;
+    signal(&left, "KILL");
+    ensure!(gone, "still running: {left:?}");
+    std::fs::remove_dir(&note)?;
+    daemon.api.open(&app.app_url(), None).await?;
+    daemon.stop_cleanly().await
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn offline_logout_is_not_undone_by_the_agent_browser_profile() -> Result<()> {
     let data = tempfile::tempdir()?;
@@ -1510,13 +1687,14 @@ async fn offline_logout_flow(data_dir: &Path, app: &TestApp) -> Result<()> {
     assert_eq!(app.log.last().status, 200, "{:?}", app.log.last());
     // Chromium flushes the signed-in session to its profile on disk.
     // Chromium writes its cookie jar to the profile within about 30 seconds.
-    let profile_cookies = data_dir
-        .join("profiles")
-        .join(VAULT)
-        .join("Default/Cookies");
+    let profile = data_dir.join("profiles").join(VAULT).join("Default");
     let deadline = Instant::now() + Duration::from_secs(90);
     loop {
-        let persisted = profile_cookie_names(&profile_cookies).unwrap_or_default();
+        // Some builds keep the jar in a folder of its own.
+        let persisted = ["Network/Cookies", "Cookies"]
+            .iter()
+            .find_map(|jar| profile_cookie_names(&profile.join(jar)).ok())
+            .unwrap_or_default();
         if persisted.iter().any(|n| n == "session_id") {
             break;
         }
@@ -2258,9 +2436,8 @@ fn site_cookie(value: &str) -> Value {
 }
 
 async fn start_no_browser_daemon(data_dir: &Path) -> Result<Daemon> {
-    let port = free_port()?;
     let mut child = Command::new(env!("CARGO_BIN_EXE_sq"))
-        .args(["serve", "--port", &port.to_string(), "--data-dir"])
+        .args(["serve", "--port", "0", "--data-dir"])
         .arg(data_dir)
         .args(["--no-browser", "--name", "v1-test"])
         .env("SQUISHY_P2P_LOOPBACK", "1")
@@ -2274,10 +2451,7 @@ async fn start_no_browser_daemon(data_dir: &Path) -> Result<Daemon> {
     let announced = timeout(Duration::from_secs(30), lines.next_line())
         .await??
         .context("sq exited before announcing")?;
-    ensure!(
-        announced == format!("http://127.0.0.1:{port}"),
-        "unexpected announce {announced}"
-    );
+    let port = announced_port(&announced)?;
     tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
     let token = std::fs::read_to_string(data_dir.join("local.token"))?
         .trim()
