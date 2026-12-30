@@ -63,9 +63,9 @@ release=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 executable="$bundle/Contents/MacOS/Executor Browse"
 [[ -x $executable && ! -L $executable && ! -e $bundle/Contents/MacOS/squishy ]] ||
   { echo "Expected native Executor Browse without a launcher" >&2; exit 1; }
-lipo -verify_arch arm64 "$executable"
+lipo "$executable" -verify_arch arm64
 sq="$bundle/Contents/Helpers/sq"
-lipo -verify_arch arm64 "$sq"
+lipo "$sq" -verify_arch arm64
 codesign "${signing[@]}" --options runtime --entitlements "$release/sq-entitlements.plist" "$sq"
 python3 -B - "$bundle/Contents/Info.plist" "$version" "$release" <<'PYTHON'
 import base64
