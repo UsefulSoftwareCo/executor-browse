@@ -73,6 +73,11 @@ pub const ADDITIVE_CAPABILITIES: [&str; 11] = [
     "sync-progress",
 ];
 pub const FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
+/// A browser that is asked for its IndexedDB first copies and uploads what changed.
+const DATABASE_FLUSH_TIMEOUT: Duration = Duration::from_secs(30);
+/// When a browser that could not answer is asked again. Doubles each time.
+const DATABASE_RETRY: Duration = Duration::from_secs(5);
+const DATABASE_MAX_RETRY: Duration = Duration::from_secs(60 * 60);
 pub const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
 
 // ---------------------------------------------------------------------------------------------
@@ -369,6 +374,7 @@ pub struct Hub {
     bindings: tokio::sync::RwLock<()>,
     cursors: std::sync::Mutex<HashMap<(u64, String, ItemKind), i64>>,
     holders: std::sync::Mutex<HashMap<(String, String), Holder>>,
+    databases: crate::site_databases::Offered,
     pending: std::sync::Mutex<HashMap<String, Pending>>,
     next_conn: AtomicU64,
 }
@@ -544,6 +550,19 @@ fn with_request_id(mut v: Value, request_id: &Option<String>) -> Value {
     v
 }
 
+fn bundle_update(v: crate::bundles::SiteBundleView) -> Value {
+    json!({
+        "tag": "SiteBundleUpdate",
+        "vaultId": v.vault_id,
+        "siteKey": v.site_key,
+        "epoch": v.epoch,
+        "nodeId": v.node_id,
+        "cookies": v.cookies,
+        "origins": v.origins,
+        "opfsManifests": v.opfs_manifests,
+    })
+}
+
 impl Hub {
     pub fn new(store: SyncStore, device_name: String) -> Arc<Self> {
         let hub = Arc::new(Self {
@@ -554,6 +573,7 @@ impl Hub {
             bindings: Default::default(),
             cursors: Default::default(),
             holders: Default::default(),
+            databases: Default::default(),
             pending: Default::default(),
             next_conn: AtomicU64::new(1),
         });
@@ -1007,7 +1027,7 @@ impl Hub {
         Ok((handle, hello))
     }
 
-    async fn welcome(&self, c: &ClientHandle, hello: &HelloMsg) -> Result<()> {
+    async fn welcome(self: &Arc<Self>, c: &ClientHandle, hello: &HelloMsg) -> Result<()> {
         let vaults: Vec<Value> = self
             .store
             .list_vaults()
@@ -1026,6 +1046,7 @@ impl Hub {
             "connId": c.info.conn_id,
             "localSites": self.store.local_sites().keys(),
         }));
+        self.databases.forget(&c.info.client_id);
         let known: HashMap<(String, String), (u64, String)> = hello
             .site_heads
             .iter()
@@ -1060,14 +1081,13 @@ impl Hub {
                     heads.insert(0, head);
                 }
                 for head in heads {
-                    if known.get(&(vault.clone(), head.site_key.clone()))
+                    // A browser with IndexedDB does not say which databases it has.
+                    if !c.has("native-idb") && known.get(&(vault.clone(), head.site_key.clone()))
                         == Some(&(head.epoch, head.node_id.clone()))
                     {
                         continue;
                     }
-                    if let Some(msg) = self.bundle_update(vault, &head.site_key).await? {
-                        c.send(msg);
-                    }
+                    self.deliver(c, vault, &head.site_key).await?;
                 }
             }
             for kind in [ItemKind::Bookmarks, ItemKind::History] {
@@ -1092,23 +1112,142 @@ impl Hub {
         Ok(())
     }
 
-    async fn bundle_update(&self, vault: &str, site: &str) -> Result<Option<Value>> {
-        Ok(self
-            .store
-            .bundle_for_browser(vault.to_string(), site.to_string())
-            .await?
-            .map(|v| {
-                json!({
-                    "tag": "SiteBundleUpdate",
-                    "vaultId": v.vault_id,
-                    "siteKey": v.site_key,
-                    "epoch": v.epoch,
-                    "nodeId": v.node_id,
-                    "cookies": v.cookies,
-                    "origins": v.origins,
-                    "opfsManifests": v.opfs_manifests,
-                })
-            }))
+    /// Sends the site's version to a browser. One that brings another IndexedDB replaces what
+    /// pages wrote since the browser last offered theirs, so the browser is first asked to offer
+    /// it. If both changed, the usual conflict rule decides and keeps the other version. A browser
+    /// that can't answer gets the version without that database, and is asked again later.
+    async fn deliver(self: &Arc<Self>, c: &ClientHandle, vault: &str, site: &str) -> Result<()> {
+        let order = self.databases.order.lock().await;
+        let Some((view, without, other)) = self.version_for(c, vault, site).await? else {
+            return Ok(());
+        };
+        if !other {
+            self.store.note_missing(&c.info.client_id, vault, site, without, &[]).await?;
+            c.send(bundle_update(view));
+            return Ok(());
+        }
+        drop(order);
+        // Otherwise the one under way sends the newest version.
+        if self.databases.start_delivery(c.info.conn_id, vault, site) {
+            let (conn, client) = (c.info.conn_id, c.info.client_id.clone());
+            let (vault, site) = (vault.to_string(), site.to_string());
+            tokio::spawn(Self::deliver_databases(Arc::downgrade(self), conn, client, vault, site));
+        }
+        Ok(())
+    }
+
+    /// The site's version for `c`, without the databases it has or can't have now, the origins of
+    /// the latter, and whether it brings another database.
+    async fn version_for(
+        &self,
+        c: &ClientHandle,
+        vault: &str,
+        site: &str,
+    ) -> Result<Option<(crate::bundles::SiteBundleView, Vec<String>, bool)>> {
+        let version = self.store.bundle_for_browser(vault.to_string(), site.to_string()).await?;
+        let Some((mut view, without)) = version else {
+            return Ok(None);
+        };
+        // A site that stays on this device takes none, and some clients have no use for them.
+        if !c.has("native-idb") || !c.has("flush") || self.store.local_sites().contains(site) {
+            crate::site_databases::take_databases(&mut view);
+            return Ok(Some((view, Vec::new(), false)));
+        }
+        let other = self.databases.leave_out_offered(&c.info.client_id, &mut view);
+        Ok(Some((view, without, other)))
+    }
+
+    async fn deliver_databases(
+        hub: std::sync::Weak<Self>,
+        conn: u64,
+        client: String,
+        vault: String,
+        site: String,
+    ) {
+        let mut pause = DATABASE_RETRY;
+        loop {
+            {
+                let Some(hub) = hub.upgrade() else { return };
+                let timeout = DATABASE_FLUSH_TIMEOUT;
+                let flushed = hub.flush_client(conn, &vault, &site, timeout).await.flushed;
+                hub.databases.end_delivery(conn, &vault, &site);
+                let sent = match hub.send_databases(conn, &vault, &site, flushed).await {
+                    Ok(Some(sent)) => sent,
+                    Ok(None) => return,
+                    Err(err) => return eprintln!("[sq:hub] sending a site failed: {err:#}"),
+                };
+                // The answer comes once the version is applied, and says whether that worked.
+                if let Some((mark, sent)) = sent {
+                    if hub.flush_client(conn, &vault, &site, timeout).await.flushed {
+                        let _order = hub.databases.order.lock().await;
+                        hub.databases.confirmed(&client, &vault, &site, sent);
+                        if let Some(mark) = mark
+                            && let Err(err) =
+                                hub.store.databases_arrived(&client, &vault, &site, &mark).await
+                        {
+                            eprintln!("[sq:hub] noting a site's databases failed: {err:#}");
+                        }
+                        return;
+                    }
+                    // The browser first tries again itself.
+                    pause = pause.max(Duration::from_secs(60));
+                }
+                if !hub.databases.start_waiting(conn, &vault, &site) {
+                    return;
+                }
+            }
+            tokio::time::sleep(pause).await;
+            pause = (pause * 2).min(DATABASE_MAX_RETRY);
+            let Some(hub) = hub.upgrade() else { return };
+            hub.databases.end_waiting(conn, &vault, &site);
+            let _active = hub.bindings.read().await;
+            let Some(c) = hub.client(conn).filter(|c| c.bound(&vault)) else {
+                return;
+            };
+            let needed = matches!(
+                hub.version_for(&c, &vault, &site).await,
+                Ok(Some((_, _, true)))
+            );
+            if !needed || !hub.databases.start_delivery(conn, &vault, &site) {
+                return;
+            }
+        }
+    }
+
+    /// Sends the version with its databases if the browser `flushed` its own and `sq` has them,
+    /// or else without. Returns what to confirm, if anything, and `None` if nothing is left to do.
+    #[allow(clippy::type_complexity)]
+    async fn send_databases(
+        &self,
+        conn: u64,
+        vault: &str,
+        site: &str,
+        mut flushed: bool,
+    ) -> Result<Option<Option<(Option<String>, Vec<(String, Value)>)>>> {
+        let _active = self.bindings.read().await;
+        let Some(c) = self.client(conn).filter(|c| c.bound(vault)) else {
+            return Ok(None);
+        };
+        let client = &c.info.client_id;
+        let _order = self.databases.order.lock().await;
+        if flushed {
+            flushed = self.store.keep_own_databases(client, vault, site).await?;
+        }
+        let Some((mut view, mut without, other)) = self.version_for(&c, vault, site).await? else {
+            return Ok(None);
+        };
+        let mut sent = Vec::new();
+        if flushed {
+            sent = self.databases.sent(client, &view);
+        } else {
+            without.extend(crate::site_databases::take_databases(&mut view));
+        }
+        let mark = self.store.note_missing(client, vault, site, without, &sent).await?;
+        if let Some(mark) = &mark {
+            view.node_id = format!("{}:{mark}", view.node_id);
+        }
+        c.send(bundle_update(view));
+        Ok(other.then(|| flushed.then_some((mark, sent))))
     }
 
     /// Sends every bookmark/history change newer than the client's cursor (minus its own writes).
@@ -1184,7 +1323,7 @@ impl Hub {
         }
     }
 
-    async fn dispatch(&self, event: StoreEvent) -> Result<()> {
+    async fn dispatch(self: &Arc<Self>, event: StoreEvent) -> Result<()> {
         let _active = self.bindings.read().await;
         match event {
             StoreEvent::BundleApplied {
@@ -1210,13 +1349,8 @@ impl Hub {
                                 })
                     })
                     .collect();
-                if targets.is_empty() {
-                    return Ok(());
-                }
-                if let Some(msg) = self.bundle_update(&vault_id, &site_key).await? {
-                    for c in targets {
-                        c.send(msg.clone());
-                    }
+                for c in targets {
+                    self.deliver(&c, &vault_id, &site_key).await?;
                 }
             }
             StoreEvent::ConflictDetected {
@@ -1319,7 +1453,9 @@ impl Hub {
                 flushed: false,
                 flushed_by: None,
             },
-            Some(Holder::Client(conn)) => self.flush_client(conn, vault, site).await,
+            Some(Holder::Client(conn)) => {
+                self.flush_client(conn, vault, site, FLUSH_TIMEOUT).await
+            },
             Some(Holder::Peer(node)) if !matches!(requester, Requester::Peer(_)) => {
                 self.flush_peer(&node, vault, site).await
             }
@@ -1335,7 +1471,13 @@ impl Hub {
         result
     }
 
-    async fn flush_client(&self, conn: u64, vault: &str, site: &str) -> ActivateResult {
+    async fn flush_client(
+        &self,
+        conn: u64,
+        vault: &str,
+        site: &str,
+        timeout: Duration,
+    ) -> ActivateResult {
         let Some(c) = self
             .client(conn)
             .filter(|c| c.bound(vault) && c.has("flush"))
@@ -1347,7 +1489,7 @@ impl Hub {
         };
         let (request_id, rx) = self.await_reply(conn, vault);
         c.send(json!({ "tag": "FlushRequest", "requestId": request_id, "vaultId": vault, "siteKey": site }));
-        match tokio::time::timeout(FLUSH_TIMEOUT, rx).await {
+        match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(ack)) => ActivateResult {
                 flushed: ack["flushed"].as_bool().unwrap_or(false),
                 flushed_by: Some(c.info.client_id.clone()),
@@ -1584,11 +1726,12 @@ impl Hub {
                 preserve_origins,
                 preserve_session_cookies,
                 cookies,
-                origins,
+                mut origins,
                 opfs_manifests,
                 request_id,
             } => {
                 self.require_vault(c, &vault_id, "site-bundles")?;
+                let (base_node_id, mark) = crate::site_databases::split_mark(&base_node_id);
                 if preserve_origins {
                     self.require_vault(c, &vault_id, "cookie-snapshots")?;
                 }
@@ -1600,9 +1743,37 @@ impl Hub {
                 } else {
                     Stamp {
                         epoch: base_epoch,
-                        node_id: base_node_id,
+                        node_id: base_node_id.to_string(),
                     }
                 };
+                let order = self.databases.order.lock().await;
+                let client = &c.info.client_id;
+                if let Some(mark) = mark {
+                    self.store.databases_arrived(client, &vault_id, &site_key, mark).await?;
+                }
+                if origins.iter().any(|o| o.native_indexed_db.is_some()) {
+                    let head = self
+                        .store
+                        .bundle_view(vault_id.clone(), site_key.clone())
+                        .await?
+                        .filter(|h| h.epoch == base.epoch && h.node_id == base.node_id);
+                    let before =
+                        self.store.missing_databases(client, &vault_id, &site_key).await?;
+                    let mut missing = before.clone();
+                    self.databases.offered(
+                        client,
+                        &vault_id,
+                        &site_key,
+                        head.as_ref(),
+                        &mut missing,
+                        &mut origins,
+                    );
+                    if missing != before {
+                        self.store
+                            .save_missing_databases(client, &vault_id, &site_key, missing)
+                            .await?;
+                    }
+                }
                 let outcome = self
                     .store
                     .push_client_bundle(
@@ -1620,6 +1791,7 @@ impl Hub {
                         source,
                     )
                     .await?;
+                drop(order);
                 self.holders.lock().expect("holders").insert(
                     (vault_id.clone(), outcome.site_key.clone()),
                     Holder::Client(c.info.conn_id),
@@ -1636,10 +1808,8 @@ impl Hub {
                     applied["conflictId"] = json!(id);
                 }
                 c.send(with_request_id(applied, &request_id));
-                if !outcome.applied
-                    && let Some(update) = self.bundle_update(&vault_id, &outcome.site_key).await?
-                {
-                    c.send(update);
+                if !outcome.applied {
+                    self.deliver(c, &vault_id, &outcome.site_key).await?;
                 }
             }
             ClientMsg::SiteActivate {
@@ -1675,14 +1845,12 @@ impl Hub {
                         }),
                         &request_id,
                     ));
-                    match hub.bundle_update(&vault_id, &site).await {
-                        Ok(Some(update)) => c.send(update),
-                        Ok(None) => {}
-                        Err(err) => c.send(error_msg(
+                    if let Err(err) = hub.deliver(&c, &vault_id, &site).await {
+                        c.send(error_msg(
                             "internal_error",
                             format!("{err:#}"),
                             request_id.as_deref(),
-                        )),
+                        ));
                     }
                 });
             }
@@ -1778,10 +1946,8 @@ impl Hub {
                     let result = self
                         .activate(&vault_id, &site, Requester::Client(c.info.conn_id))
                         .await;
-                    if result.flushed
-                        && let Some(update) = self.bundle_update(&vault_id, &site).await?
-                    {
-                        c.send(update);
+                    if result.flushed {
+                        self.deliver(c, &vault_id, &site).await?;
                     }
                 }
             }

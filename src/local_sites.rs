@@ -97,6 +97,24 @@ fn load(db: &Connection) -> Result<Option<LocalSites>> {
 }
 
 impl SyncStore {
+    /// Removes the database files that no saved version uses.
+    pub(crate) async fn sweep_unused_databases(&self) -> Result<()> {
+        let used = self
+            .write(|tx, ctx, _| {
+                let vaults: Vec<String> = tx
+                    .prepare("SELECT DISTINCT vault_id FROM site_bundles")?
+                    .query_map([], |r| r.get(0))?
+                    .collect::<rusqlite::Result<_>>()?;
+                let mut used = HashSet::new();
+                for vault in &vaults {
+                    used_blobs(tx, ctx, vault, &mut used)?;
+                }
+                Ok(used)
+            })
+            .await?;
+        self.sweep_idb_blobs(HashSet::new(), used).await
+    }
+
     pub fn local_sites(&self) -> LocalSites {
         self.ctx_local_sites()
     }
@@ -174,6 +192,8 @@ fn erase(
     blobs: &mut HashSet<String>,
 ) -> Result<bool> {
     let uploads = erase_uploads(tx, vault, site)?;
+    crate::site_databases::own_files(tx, vault, Some(site), blobs)?;
+    crate::site_databases::forget_missing(tx, vault, site)?;
     let held: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM site_bundle_lineage WHERE vault_id = ?1 AND site_key = ?2)
              OR EXISTS(SELECT 1 FROM site_bundles WHERE vault_id = ?1 AND site_key = ?2)
@@ -245,7 +265,7 @@ fn used_blobs(
     for site in sites {
         crate::bundles::site_bundle_blobs(tx, ctx, vault, &site, |v| file_hashes(v, used))?;
     }
-    Ok(())
+    crate::site_databases::own_files(tx, vault, None, used)
 }
 
 /// The highest version of `site` this store knows of, held or not.
@@ -305,7 +325,7 @@ pub(crate) mod tests {
         Ok(out.try_into().map_err(|_| "count").unwrap())
     }
 
-    pub(crate) async fn relay(from: &Node, to: &Node) -> Result<()> {
+    async fn relay(from: &Node, to: &Node) -> Result<()> {
         let have = to.0.my_cursors(vec![V.into()]).await?;
         for op in from.0.ops_since(vec![V.into()], have, 10_000).await? {
             if op.origin_node != to.0.node_id() {

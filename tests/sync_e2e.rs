@@ -4351,3 +4351,192 @@ async fn live_view_answers_dialogs() -> Result<()> {
     server.abort();
     daemon.stop_cleanly().await
 }
+
+/// A desktop browser as far as `sq` sees it, with the databases that its test gives it.
+struct DatabaseClient {
+    ws: Ws,
+    api: Api,
+}
+
+impl DatabaseClient {
+    async fn connect(api: &Api, id: &str) -> Result<Self> {
+        let mut ws = ws_connect(api).await?;
+        let bindings = json!([{ "contextId": "default", "vaultId": "personal" }]);
+        ws_send(&mut ws, hello(id, "native", &["native-idb"], bindings)).await?;
+        ws_until(&mut ws, "Welcome").await?;
+        Ok(Self { ws, api: api.clone() })
+    }
+
+    /// Offers a version made from `base`, an update or an answer to an earlier push.
+    async fn push(&mut self, base: &Value, session: &str, database: Option<&str>) -> Result<Value> {
+        let mut origin = json!({ "origin": "https://app.example.com" });
+        if let Some(text) = database {
+            let hash = blake3::hash(text.as_bytes()).to_hex().to_string();
+            let url = self.api.url(&format!("/v1/blobs/{hash}"));
+            let put = self.api.client.put(url).body(text.to_string()).send().await?;
+            ensure!(put.status().is_success());
+            origin["nativeIndexedDb"] = json!({ "files": [{ "path": "1", "sha256": hash }] });
+        }
+        ws_send(&mut self.ws, json!({
+            "tag": "SiteBundlePush", "vaultId": "personal", "siteKey": "example.com",
+            "baseEpoch": base["epoch"].as_u64().unwrap_or(0),
+            "baseNodeId": base["nodeId"].as_str().unwrap_or(""),
+            "cookies": [site_cookie(session)], "origins": [origin],
+        })).await?;
+        Ok(ws_until(&mut self.ws, "SiteBundleApplied").await?.0)
+    }
+
+    async fn asked(&mut self) -> Result<Value> {
+        Ok(ws_until(&mut self.ws, "FlushRequest").await?.0)
+    }
+
+    async fn answer(&mut self, flush: &Value, flushed: bool) -> Result<()> {
+        ws_send(&mut self.ws, json!({
+            "tag": "FlushAck", "requestId": flush["requestId"], "vaultId": "personal",
+            "siteKey": "example.com", "flushed": flushed,
+        })).await
+    }
+
+    /// The next version, its sign-in, and whether its database is `text`.
+    async fn gets(&mut self, session: &str, database: Option<&str>) -> Result<Value> {
+        let update = ws_until(&mut self.ws, "SiteBundleUpdate").await?.0;
+        assert_eq!(update["cookies"][0]["value"], session);
+        let hash = database.map(|text| blake3::hash(text.as_bytes()).to_hex().to_string());
+        let file = &update["origins"][0]["nativeIndexedDb"]["files"][0]["sha256"];
+        assert_eq!(file.as_str(), hash.as_deref(), "{update:#}");
+        Ok(update)
+    }
+
+    /// Takes a version with a database, asked before and after.
+    async fn takes(&mut self, session: &str, database: &str) -> Result<Value> {
+        let flush = self.asked().await?;
+        self.answer(&flush, true).await?;
+        let update = self.gets(session, Some(database)).await?;
+        let flush = self.asked().await?;
+        self.answer(&flush, true).await?;
+        Ok(update)
+    }
+}
+
+async fn open_conflicts(api: &Api) -> Result<usize> {
+    let conflicts = api.get("/v1/conflicts").await?;
+    Ok(conflicts["conflicts"].as_array().context("conflicts")?.len())
+}
+
+/// Two browsers, `a` with a database that `b` could not take yet, only the sign-in.
+async fn a_browser_without_the_database(api: &Api) -> Result<(DatabaseClient, DatabaseClient, Value)> {
+    let mut a = DatabaseClient::connect(api, "a").await?;
+    let mut b = DatabaseClient::connect(api, "b").await?;
+    let first = a.push(&Value::Null, "one", Some("first")).await?;
+    b.takes("one", "first").await?;
+    a.push(&first, "two", Some("second")).await?;
+    let flush = b.asked().await?;
+    b.answer(&flush, false).await?;
+    let without = b.gets("two", None).await?;
+    Ok((a, b, without))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn v1_a_browser_that_cannot_offer_its_database_keeps_it_until_it_can() -> Result<()> {
+    let data = tempfile::tempdir()?;
+    let daemon = start_no_browser_daemon(data.path()).await?;
+    with_deadline(60, async {
+        let (mut a, mut b, without) = a_browser_without_the_database(&daemon.api).await?;
+        // Its sign-ins sync meanwhile, and its older database does not replace the new one.
+        b.push(&without, "three", Some("first")).await?;
+        a.gets("three", None).await?;
+        // Asked again, it takes the version it has once more, now with the database.
+        let flush = b.asked().await?;
+        b.answer(&flush, true).await?;
+        let with = b.gets("three", Some("second")).await?;
+        assert_eq!(with["epoch"], json!(3));
+        let confirm = b.asked().await?;
+        // A second delivery meanwhile brings the same version, which a browser ignores.
+        ws_send(&mut b.ws, json!({ "tag": "SiteActivate", "vaultId": "personal", "siteKey": "example.com" })).await?;
+        let flush = b.asked().await?;
+        b.answer(&flush, true).await?;
+        assert_eq!(b.gets("three", Some("second")).await?["nodeId"], with["nodeId"]);
+        b.answer(&confirm, true).await?;
+        let flush = b.asked().await?;
+        b.answer(&flush, true).await?;
+        // What it writes next was built on that database.
+        b.push(&with, "four", Some("third")).await?;
+        a.takes("four", "third").await?;
+        assert_eq!(open_conflicts(&daemon.api).await?, 0);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn v1_a_database_changed_without_the_saved_one_is_not_lost() -> Result<()> {
+    let data = tempfile::tempdir()?;
+    let daemon = start_no_browser_daemon(data.path()).await?;
+    with_deadline(60, async {
+        let (mut a, mut b, without) = a_browser_without_the_database(&daemon.api).await?;
+        b.push(&without, "three", Some("changed on b")).await?;
+        // The sign-in arrives. Which database wins is open until `b` can take the other one.
+        a.gets("three", None).await?;
+        assert_eq!(open_conflicts(&daemon.api).await?, 0);
+        let flush = b.asked().await?;
+        b.answer(&flush, true).await?;
+        // `b` has the one that won, so it gets the version without.
+        b.gets("three", None).await?;
+        a.takes("three", "changed on b").await?;
+        for update in ws_drain(&mut b.ws, Duration::from_millis(500)).await? {
+            assert!(update["origins"][0]["nativeIndexedDb"].is_null(), "{update:#}");
+        }
+        let conflicts = daemon.api.get("/v1/conflicts").await?;
+        assert_eq!(conflicts["conflicts"].as_array().unwrap().len(), 1);
+        // The other database can still be chosen, on both, and that keeps the new sign-in.
+        let id = conflicts["conflicts"][0]["conflictId"].as_str().context("conflictId")?;
+        daemon.api.post(&format!("/v1/conflicts/{id}/restore"), &json!({})).await?;
+        a.takes("three", "second").await?;
+        b.takes("three", "second").await?;
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn v1_a_restart_remembers_which_browser_lacks_a_database() -> Result<()> {
+    let data = tempfile::tempdir()?;
+    let daemon = start_no_browser_daemon(data.path()).await?;
+    with_deadline(60, async move {
+        let (_, _, without) = a_browser_without_the_database(&daemon.api).await?;
+        drop(daemon);
+        let daemon = start_no_browser_daemon(data.path()).await?;
+        let mut b = DatabaseClient::connect(&daemon.api, "b").await?;
+        let flush = b.asked().await?;
+        // Nothing but this says that the push does not follow the saved database.
+        b.push(&without, "three", Some("changed on b")).await?;
+        let site = daemon.api.get("/v1/sites/example.com").await?;
+        assert_eq!(site["cookies"][0]["value"], "three");
+        b.answer(&flush, true).await?;
+        b.gets("three", None).await?;
+        assert_eq!(open_conflicts(&daemon.api).await?, 1);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn v1_a_late_push_with_an_old_database_does_not_set_it_back() -> Result<()> {
+    let data = tempfile::tempdir()?;
+    let daemon = start_no_browser_daemon(data.path()).await?;
+    with_deadline(60, async {
+        let mut a = DatabaseClient::connect(&daemon.api, "a").await?;
+        let mut b = DatabaseClient::connect(&daemon.api, "b").await?;
+        let first = a.push(&Value::Null, "one", Some("first")).await?;
+        b.takes("one", "first").await?;
+        a.push(&first, "two", Some("second")).await?;
+        // `b` can't answer, and pushes a sign-in before the version that it was asked about.
+        let flush = b.asked().await?;
+        b.answer(&flush, false).await?;
+        b.push(&first, "three", Some("first")).await?;
+        let mut again = DatabaseClient::connect(&daemon.api, "c").await?;
+        again.takes("three", "second").await?;
+        Ok(())
+    })
+    .await
+}

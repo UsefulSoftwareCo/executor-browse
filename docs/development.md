@@ -44,7 +44,7 @@ python3 tests/pairing.py target/debug/sq
 python3 tests/local-sites.py target/debug/sq
 ```
 
-`tests/local-sites-browser.py target/debug/sq <chrome>` repeats the last one with a real browser on each device. It needs an unpackaged browser build, without `sq` beside it.
+`tests/local-sites-browser.py target/debug/sq <chrome>` repeats the last one with a real browser on each device. It needs an unpackaged browser build, without `sq` beside it. `tests/site-databases-browser.py` takes the same arguments and checks how a site's IndexedDB syncs. Add the path of an older `sq` to check the two versions together.
 
 The sync simulations open many databases and allow two seconds per case. On Linux they use memory in `/dev/shm`. On macOS, give them a memory disk. Otherwise the limit measures your disk and they can fail with `TooSlow`.
 
