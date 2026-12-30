@@ -59,6 +59,21 @@ pub struct OriginState {
     pub skipped_records: usize,
 }
 
+impl OriginState {
+    pub(crate) fn empty(origin: &str) -> Self {
+        Self {
+            origin: origin.to_string(),
+            local_storage: empty_object(),
+            indexed_db: empty_array(),
+            native_indexed_db: None,
+            opfs: empty_array(),
+            opfs_complete: None,
+            opfs_file_count: None,
+            skipped_records: 0,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct OpfsEntry {
@@ -424,6 +439,9 @@ impl SiteBundle {
             if !o.opfs.is_array() {
                 o.opfs = empty_array();
             }
+            if let Some(manifest) = &o.native_indexed_db {
+                crate::site_databases::validate(manifest)?;
+            }
             origins.insert(o.origin.clone(), o);
         }
         let mut opfs: BTreeMap<(String, String), OpfsEntry> = BTreeMap::new();
@@ -465,9 +483,15 @@ impl SiteBundle {
         })
     }
 
-    fn opfs_refs(&self) -> Vec<OpfsRef> {
+    /// The site's OPFS files, without the files of its databases.
+    fn opfs_files(&self) -> impl Iterator<Item = &OpfsEntry> {
         self.opfs_manifests
             .iter()
+            .filter(|f| !crate::site_databases::is_store(&f.origin))
+    }
+
+    pub(crate) fn opfs_refs(&self) -> Vec<OpfsRef> {
+        self.opfs_files()
             .map(|f| OpfsRef {
                 origin: f.origin.clone(),
                 path: f.path.clone(),
@@ -483,7 +507,7 @@ impl SiteBundle {
             cookies: self.cookies.len(),
             cookie_names: self.cookies.iter().map(|c| c.name.clone()).collect(),
             origins: self.origins.iter().map(|o| o.origin.clone()).collect(),
-            opfs_files: self.opfs_manifests.len(),
+            opfs_files: self.opfs_files().count(),
         }
     }
 }
@@ -911,19 +935,10 @@ fn materialize(
         .iter()
         .map(|o| (o.origin.clone(), o.clone()))
         .collect();
-    for f in &bundle.opfs_manifests {
+    for f in bundle.opfs_files() {
         wanted
             .entry(f.origin.clone())
-            .or_insert_with(|| OriginState {
-                origin: f.origin.clone(),
-                local_storage: empty_object(),
-                indexed_db: empty_array(),
-                native_indexed_db: None,
-                opfs: empty_array(),
-                opfs_complete: None,
-                opfs_file_count: None,
-                skipped_records: 0,
-            });
+            .or_insert_with(|| OriginState::empty(&f.origin));
     }
     let existing_origins: Vec<String> = {
         let mut stmt =
@@ -1168,6 +1183,11 @@ fn open_row_meta(tx: &Connection, vault: &str, site: &str) -> Result<Vec<OpenRow
     Ok(rows)
 }
 
+/// The site's open conflicts.
+pub(crate) fn open_conflicts(tx: &Connection, vault: &str, site: &str) -> Result<HashSet<String>> {
+    Ok(open_row_meta(tx, vault, site)?.into_iter().map(|row| row.id).collect())
+}
+
 fn load_conflict_bundle(tx: &Connection, keys: &VaultKeys, id: &str) -> Result<SiteBundle> {
     let sealed: Vec<u8> = tx.query_row(
         "SELECT bundle_enc FROM site_conflicts WHERE conflict_id = ?1 AND bundle_enc IS NOT NULL",
@@ -1175,6 +1195,66 @@ fn load_conflict_bundle(tx: &Connection, keys: &VaultKeys, id: &str) -> Result<S
         |r| r.get(0),
     )?;
     keys.open_json(&conflict_purpose(id), &sealed)
+}
+
+/// Puts databases of versions that this device lost to another one back on top, if the winner did
+/// not change them. Only the device that wrote them does, so it happens once.
+///
+/// `before` are the conflicts from before the change that this follows. A site's first database is
+/// only put back from a new one: later, a version without it can be somebody's choice.
+pub(crate) fn carry_databases(
+    tx: &Transaction<'_>,
+    ctx: &Ctx,
+    fx: &mut Effects,
+    vault: &str,
+    site: &str,
+    before: &HashSet<String>,
+) -> Result<()> {
+    let keys = ctx.keys(vault)?;
+    for row in open_row_meta(tx, vault, site)? {
+        if row.version.stamp.node_id != ctx.node_id {
+            continue;
+        }
+        let Some(head) = load_head(tx, &keys, vault, site)? else {
+            return Ok(());
+        };
+        let lost = load_conflict_bundle(tx, &keys, &row.id)?;
+        if let Some((merged, nothing_else)) =
+            crate::site_databases::newer_databases(
+                site,
+                &head.bundle,
+                &lost,
+                !before.contains(&row.id),
+            )
+        {
+            let settled = nothing_else.then_some(row.version.stamp);
+            commit_bundle_with(
+                tx, ctx, fx, vault, site, None, merged, &ctx.node_id, Source::Local, false, settled,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Saves what `change` makes of the current version as if another device had made it, so the usual
+/// rule picks one of the two and keeps the other as a conflict.
+pub(crate) fn commit_beside(
+    tx: &Transaction<'_>,
+    ctx: &Ctx,
+    fx: &mut Effects,
+    vault: &str,
+    site: &str,
+    device: &str,
+    change: impl FnOnce(&SiteBundle) -> SiteBundle,
+) -> Result<()> {
+    let Some(head) = load_head(tx, &*ctx.keys(vault)?, vault, site)? else {
+        return Ok(());
+    };
+    let bundle = change(&head.bundle);
+    commit_bundle(
+        tx, ctx, fx, vault, site, Some(Stamp::root()), bundle, device, Source::Local,
+    )?;
+    Ok(())
 }
 
 /// Hands `visit` the native IndexedDB manifests of `site`'s saved version and conflicts.
@@ -2316,6 +2396,8 @@ impl SyncStore {
         source: Source,
     ) -> Result<BundleOutcome> {
         let site = validate_site_key(&site)?;
+        let databases = self.idb_dir();
+        let staged = self.stage_databases(&vault, &site, &bundle.origins).await?;
         self.write(move |tx, ctx, fx| {
             if crate::local_sites::stays_here(ctx, OP_SITE_BUNDLE, &site) {
                 // Its files were never stored, so they cannot be looked up.
@@ -2348,6 +2430,7 @@ impl SyncStore {
                     cookies.splice(..0, retained.cloned());
                 }
             }
+            let follows = head.as_ref().is_some_and(|h| h.version.stamp == base);
             let head = head.map(|h| h.bundle).unwrap_or_default();
             let full = if bundle.preserve_origins {
                 ensure!(
@@ -2356,19 +2439,20 @@ impl SyncStore {
                 );
                 SiteBundle { cookies, ..head }
             } else {
-                SiteBundle {
+                let mut origins = bundle.origins;
+                crate::site_databases::keep_unseen(&databases, &head, &mut origins);
+                let mut files = bundle.opfs_manifests;
+                files.retain(|f| !crate::site_databases::is_store(&f.origin));
+                let mut full = SiteBundle {
                     cookies,
-                    origins: bundle.origins,
-                    opfs_manifests: resolve_opfs_refs(
-                        tx,
-                        &keys,
-                        &vault,
-                        &head,
-                        bundle.opfs_manifests,
-                    )?,
-                }
+                    origins,
+                    opfs_manifests: resolve_opfs_refs(tx, &keys, &vault, &head, files)?,
+                };
+                crate::site_databases::attach(&site, &mut full, &head, &staged.files);
+                full
             };
-            commit_bundle(
+            let before = open_conflicts(tx, &vault, &site)?;
+            let outcome = commit_bundle(
                 tx,
                 ctx,
                 fx,
@@ -2378,7 +2462,43 @@ impl SyncStore {
                 full,
                 &device,
                 source,
-            )
+            )?;
+            // One made from an older version can win, too, over a newer database saved here.
+            if !outcome.applied || !follows {
+                carry_databases(tx, ctx, fx, &vault, &site, &before)?;
+            }
+            Ok(outcome)
+        })
+        .await
+    }
+
+    /// Saves the site's version again, now with the staged files of its databases.
+    pub(crate) async fn recommit_with(
+        &self,
+        vault: String,
+        site: String,
+        staged: crate::site_databases::StagedFiles,
+    ) -> Result<()> {
+        self.write(move |tx, ctx, fx| {
+            let Some(head) = load_head(tx, &*ctx.keys(&vault)?, &vault, &site)? else {
+                return Ok(());
+            };
+            let mut bundle = head.bundle.clone();
+            crate::site_databases::attach(&site, &mut bundle, &head.bundle, &staged.files);
+            commit_bundle(
+                tx, ctx, fx, &vault, &site, None, bundle, &ctx.node_id, Source::Local,
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// The files saved with the site's current version.
+    pub(crate) async fn saved_files(&self, vault: &str, site: &str) -> Result<Vec<OpfsEntry>> {
+        let (vault, site) = (vault.to_string(), site.to_string());
+        self.read(move |db, ctx| {
+            let head = load_head(db, &*ctx.keys(&vault)?, &vault, &site)?;
+            Ok(head.map(|h| h.bundle.opfs_manifests).unwrap_or_default())
         })
         .await
     }
@@ -3255,7 +3375,8 @@ impl SyncStore {
                 params![id],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )?;
-            let bundle: SiteBundle = keys.open_json(&conflict_purpose(&id), &sealed)?;
+            let mut bundle: SiteBundle = keys.open_json(&conflict_purpose(&id), &sealed)?;
+            crate::site_databases::mark_restored(&mut bundle, &id);
             // Resolve first so the commit below sees the branch as resolved, then record it in
             // the new version's `resolves` so every peer retires the same branch.
             let updated = tx.execute(
@@ -3294,7 +3415,7 @@ impl SyncStore {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::sync::{ApplyResult, StoreEvent};
 
@@ -4661,6 +4782,22 @@ mod tests {
             "reconcile + list_conflicts with 200 open conflicts took {:?}",
             t0.elapsed()
         );
+        Ok(())
+    }
+
+    /// Saves the site's version again with a database manifest, without its files.
+    pub(crate) fn add_manifest(
+        tx: &Transaction<'_>,
+        ctx: &Ctx,
+        fx: &mut Effects,
+        vault: &str,
+        site: &str,
+        hash: &str,
+    ) -> Result<()> {
+        let mut bundle = load_head(tx, &*ctx.keys(vault)?, vault, site)?.unwrap().bundle;
+        bundle.origins[0].native_indexed_db =
+            Some(json!({ "files": [{ "path": "1", "sha256": hash }] }));
+        commit_bundle(tx, ctx, fx, vault, site, None, bundle, "a", Source::Local)?;
         Ok(())
     }
 }

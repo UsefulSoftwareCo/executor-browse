@@ -34,6 +34,7 @@
 #include "crypto/hash.h"
 #include "mojo/public/cpp/bindings/callback_helpers.h"
 #include "net/base/net_errors.h"
+#include "net/base/request_priority.h"
 #include "net/http/http_request_headers.h"
 #include "net/http/http_response_headers.h"
 #include "net/traffic_annotation/network_traffic_annotation.h"
@@ -1064,6 +1065,11 @@ void IndexedDbSync::Flush(const OriginKey& key, base::OnceClosure done) {
   Pump(key);
 }
 
+bool IndexedDbSync::HasUnsentChange(const OriginKey& key) const {
+  const auto it = origins_.find(key);
+  return it != origins_.end() && it->second->dirty && !it->second->in_flight;
+}
+
 // Upload ---------------------------------------------------------------------
 
 void IndexedDbSync::StartUpload(const OriginKey& key, bool force) {
@@ -1580,6 +1586,8 @@ std::unique_ptr<network::SimpleURLLoader> IndexedDbSync::MakeLoader(
   request->method = method;
   request->url = url;
   request->credentials_mode = network::mojom::CredentialsMode::kOmit;
+  // At the default priority, saving the response waits until startup is over.
+  request->priority = net::LOW;
   request->headers.SetHeader(net::HttpRequestHeaders::kAuthorization,
                              base::StrCat({"Bearer ", token_}));
   std::unique_ptr<network::SimpleURLLoader> loader =

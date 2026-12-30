@@ -138,6 +138,9 @@ class IndexedDbSync : public storage::mojom::IndexedDBObserver {
   // `done` runs once their manifest is sent (the hub handles it before
   // anything this device sends later), or at once when nothing changed.
   void Flush(const OriginKey& key, base::OnceClosure done);
+  // Whether the origin has a change that no upload covers, as when its
+  // snapshot failed.
+  bool HasUnsentChange(const OriginKey& key) const;
 
   // storage::mojom::IndexedDBObserver:
   void OnIndexedDBListChanged(

@@ -11,8 +11,7 @@ use std::collections::{BTreeSet, HashSet};
 use anyhow::Result;
 use rusqlite::{Connection, Transaction, params};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
-
+use crate::site_databases::file_hashes;
 use crate::sync::{
     Ctx, Effects, OP_SITE_BUNDLE, StoreEvent, SyncStore, get_setting, set_setting, site_key,
 };
@@ -97,19 +96,25 @@ fn load(db: &Connection) -> Result<Option<LocalSites>> {
         .transpose()?)
 }
 
-/// 64-digit hex strings: how a native IndexedDB manifest names its blobs.
-fn blob_hashes(value: &Value, out: &mut HashSet<String>) {
-    match value {
-        Value::String(s) if s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()) => {
-            out.insert(s.to_ascii_lowercase());
-        }
-        Value::Array(items) => items.iter().for_each(|v| blob_hashes(v, out)),
-        Value::Object(map) => map.values().for_each(|v| blob_hashes(v, out)),
-        _ => {}
-    }
-}
-
 impl SyncStore {
+    /// Removes the database files that no saved version uses.
+    pub(crate) async fn sweep_unused_databases(&self) -> Result<()> {
+        let used = self
+            .write(|tx, ctx, _| {
+                let vaults: Vec<String> = tx
+                    .prepare("SELECT DISTINCT vault_id FROM site_bundles")?
+                    .query_map([], |r| r.get(0))?
+                    .collect::<rusqlite::Result<_>>()?;
+                let mut used = HashSet::new();
+                for vault in &vaults {
+                    used_blobs(tx, ctx, vault, &mut used)?;
+                }
+                Ok(used)
+            })
+            .await?;
+        self.sweep_idb_blobs(HashSet::new(), used).await
+    }
+
     pub fn local_sites(&self) -> LocalSites {
         self.ctx_local_sites()
     }
@@ -187,6 +192,8 @@ fn erase(
     blobs: &mut HashSet<String>,
 ) -> Result<bool> {
     let uploads = erase_uploads(tx, vault, site)?;
+    crate::site_databases::own_files(tx, vault, Some(site), blobs)?;
+    crate::site_databases::forget_missing(tx, vault, site)?;
     let held: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM site_bundle_lineage WHERE vault_id = ?1 AND site_key = ?2)
              OR EXISTS(SELECT 1 FROM site_bundles WHERE vault_id = ?1 AND site_key = ?2)
@@ -199,9 +206,9 @@ fn erase(
         return Ok(uploads);
     }
     for op in crate::sync::site_bundle_payloads(tx, ctx, vault, site)? {
-        blob_hashes(&op, blobs);
+        file_hashes(&op, blobs);
     }
-    crate::bundles::site_bundle_blobs(tx, ctx, vault, site, |v| blob_hashes(v, blobs))?;
+    crate::bundles::site_bundle_blobs(tx, ctx, vault, site, |v| file_hashes(v, blobs))?;
     let changed = crate::sync::stub_site_ops(tx, ctx, fx, vault, site)?;
     let mut rows = 0;
     for table in [
@@ -256,9 +263,9 @@ fn used_blobs(
         .query_map(params![vault], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     for site in sites {
-        crate::bundles::site_bundle_blobs(tx, ctx, vault, &site, |v| blob_hashes(v, used))?;
+        crate::bundles::site_bundle_blobs(tx, ctx, vault, &site, |v| file_hashes(v, used))?;
     }
-    Ok(())
+    crate::site_databases::own_files(tx, vault, None, used)
 }
 
 /// The highest version of `site` this store knows of, held or not.
@@ -275,7 +282,7 @@ pub(crate) fn stays_here(ctx: &Ctx, kind: &str, site: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{
         bundles::{ClientBundle, OriginState, Stamp},
@@ -283,12 +290,12 @@ mod tests {
     };
     use serde_json::json;
 
-    const V: &str = "personal";
+    pub(crate) const V: &str = "personal";
 
-    struct Node(SyncStore, #[allow(dead_code)] tempfile::TempDir);
+    pub(crate) struct Node(pub(crate) SyncStore, #[allow(dead_code)] tempfile::TempDir);
 
     /// Stores of one Identity: they share its key.
-    async fn nodes<const N: usize>(names: [&str; N]) -> Result<[Node; N]> {
+    pub(crate) async fn nodes<const N: usize>(names: [&str; N]) -> Result<[Node; N]> {
         let mut out = Vec::new();
         for name in names {
             let dir = tempfile::tempdir()?;

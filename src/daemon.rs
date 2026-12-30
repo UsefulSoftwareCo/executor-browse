@@ -30,6 +30,12 @@ pub async fn open(
     // The desktop app keeps Google sign-ins on each device unless the person chooses otherwise.
     store.init_local_sites(sidecar).await?;
     let p2p = p2p::P2pNode::start(secret_key, store.clone(), device_name.clone(), sidecar).await?;
+    let databases = store.clone();
+    tokio::spawn(async move {
+        if let Err(err) = databases.offer_saved_databases().await {
+            eprintln!("[Executor Browse] offering saved site databases failed: {err:#}");
+        }
+    });
     let hub = Hub::new(store.clone(), device_name);
     hub.set_p2p(p2p.clone());
     #[cfg(not(target_os = "ios"))]

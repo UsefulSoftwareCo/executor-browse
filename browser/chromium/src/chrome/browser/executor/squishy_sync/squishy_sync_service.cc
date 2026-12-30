@@ -1527,6 +1527,13 @@ void SquishySyncService::OnFlushRequest(const base::DictValue& message) {
           return;
         }
         SiteState& site = self->Site(id);
+        for (const std::string& origin : site.origins) {
+          if (self->indexeddb_->HasUnsentChange({id.first, origin})) {
+            // The daemon would replace what it never got.
+            self->AnswerFlushes(site, id, /*flushed=*/false);
+            break;
+          }
+        }
         if (site.applying) {
           return;  // FinishApply will answer the flush after the write.
         }

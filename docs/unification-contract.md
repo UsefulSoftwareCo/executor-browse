@@ -43,6 +43,16 @@ The local protocol connects the Rust companion, Chromium client and Chrome exten
     - Deterministic winner: higher `epoch`, tie-broken by lexicographic `node_id`.
     - The winner is applied whole. If both devices used the same base and their complete normalized bundles match, they adopt the winning stamp without a new conflict. Otherwise the losing bundle is stashed intact in encrypted `site_conflicts` storage and exposed via `/v1/conflicts`, CLI (`sq conflicts`), and UI for one-click restore or dismiss.
 
+- **IndexedDB of desktop browsers (`native-idb`):** an origin's `nativeIndexedDb` manifest names the database's files by hash. The files go to and from the local `sq` over `/v1/blobs/*`. Between devices they travel as OPFS files of the same bundle, under the origin `https://<siteKey>:1`, which no page can have. Clients never see that origin.
+  - A version applies once all its files are here. After a minute without progress it applies without that database, so the sign-in still arrives. The same holds for a site whose databases take more than 64 MiB as stored: they stay on their device.
+  - A client never gets a database that this device has only in part. It keeps its own, and a database it offers does not replace one it has not seen.
+  - A client that leaves out `nativeIndexedDb` for an origin says nothing about it. An empty database has a manifest without files.
+  - Before `sq` sends a client another database, it asks with `FlushRequest` for what pages wrote since. A database the client has, or has moved on from, is not sent. A client that answers `flushed: false`, or not within 30 seconds, gets the version without that database and is asked again later: after 5 seconds, then twice as long each time, up to an hour.
+  - `sq` remembers, also across restarts, which client got a version without its database. What that client writes to its own does not replace the saved one. Before it gets the saved one, its own is saved as a version beside the current one, so the conflict rule below applies. The `nodeId` of a version sent again for this ends in `:<mark>`. A client treats it as any other stamp and returns it in `baseNodeId`.
+  - Only clients with `native-idb` and `flush` get databases, and none of a site that stays on this device.
+  - A manifest takes at most 4 MiB as JSON and notes at most 32 earlier databases. `sq` refuses others, but takes a client's version without a manifest that is too large.
+  - If two devices change a site at once and only one changed the database, that database is put back on top of the winning version, also if it is the site's first. An older conflict stays one until somebody restores it. Cookies and other storage still follow the winner. If both changed it, the losing version keeps its files in `site_conflicts`.
+
 ### B. Bidirectional Bookmarks & History
 - Scoped per `vault_id`.
 - Item-level HLC + tombstones (`bookmarks_items`, `history_items`, `item_tombstones`) so additions, edits, visits, and deletions merge cleanly offline across Chrome, Executor Browse, and headless without resurrecting deleted entries.

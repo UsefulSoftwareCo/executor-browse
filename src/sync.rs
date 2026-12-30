@@ -610,6 +610,16 @@ impl Ctx {
         map.insert((id.to_string(), epoch, node_id.to_string()), digest);
     }
 
+    pub(crate) fn unpin(&self, vault: &str, job_key: &str) {
+        let mut pins = self.lock_pins();
+        if let Some(jobs) = pins.get_mut(vault) {
+            jobs.remove(job_key);
+            if jobs.is_empty() {
+                pins.remove(vault);
+            }
+        }
+    }
+
     fn lock_pins(
         &self,
     ) -> std::sync::MutexGuard<'_, HashMap<String, HashMap<String, HashSet<String>>>> {
@@ -1980,6 +1990,16 @@ fn refresh_job(tx: &Transaction<'_>, ctx: &Ctx, op: &SyncOp) -> Result<Vec<Strin
     Ok(missing)
 }
 
+/// Whether only files of databases are missing, and nothing has arrived for a while. A sign-in
+/// does not wait for them any longer.
+fn waited_for_databases(info: &TransferJobInfo, op: &SyncOp, missing: &[String]) -> Result<bool> {
+    if now_ms() - info.progress_at < crate::site_databases::FILE_WAIT_MS {
+        return Ok(false);
+    }
+    let databases = crate::site_databases::database_blocks(op)?;
+    Ok(missing.iter().all(|hash| databases.contains(hash)))
+}
+
 /// Deletes a job. If it was a target, its `newest` (if any) becomes the target.
 fn delete_job(tx: &Transaction<'_>, ctx: &Ctx, vault: &str, origin: &str, seq: i64) -> Result<()> {
     let role: Option<String> = tx
@@ -2050,10 +2070,12 @@ fn finish_bundle_op(
         return Ok(ApplyResult::Duplicate);
     }
     delete_job(tx, ctx, &op.vault_id, &op.origin_node, op.origin_seq)?;
+    let before = crate::bundles::open_conflicts(tx, &op.vault_id, &op.item_key)?;
     crate::bundles::apply_bundle_op(tx, ctx, fx, op, source)?;
     compact_superseded_by(tx, ctx, op)?;
     // Relayed only once complete, so a relay only advertises what it can serve.
     fx.ops.push(op.clone());
+    crate::bundles::carry_databases(tx, ctx, fx, &op.vault_id, &op.item_key, &before)?;
     Ok(ApplyResult::Applied)
 }
 
@@ -2320,6 +2342,7 @@ impl SyncStore {
         };
         let needed = crate::bundles::bundle_op_blocks(&op)?;
         let blocks = self.ctx.blocks.clone();
+        let databases = op;
         let (v, n) = (vault.clone(), needed.clone());
         let bad = tokio::task::spawn_blocking(move || -> Result<Vec<String>> {
             let bad = blocks.verify_blocks(&v, &n);
@@ -2330,6 +2353,9 @@ impl SyncStore {
         })
         .await
         .map_err(|e| anyhow!("Block verify task failed: {e}"))??;
+        if bad.is_empty() {
+            self.unpack_databases(&databases).await;
+        }
         self.write(move |tx, ctx, fx| {
             let Some((info, op)) = load_job(tx, ctx, &vault, &origin_node, origin_seq)? else {
                 return Ok(JobCompletion::Gone);
@@ -2347,7 +2373,7 @@ impl SyncStore {
                     missing.push(h);
                 }
             }
-            if !missing.is_empty() {
+            if !missing.is_empty() && !waited_for_databases(&info, &op, &missing)? {
                 refresh_job(tx, ctx, &op)?;
                 return Ok(JobCompletion::NeedsBlocks(missing));
             }
@@ -2421,6 +2447,25 @@ impl SyncStore {
                 if let Some((info, _)) =
                     load_job(tx, ctx, &op.vault_id, &op.origin_node, op.origin_seq)?
                 {
+                    out.push(info);
+                }
+            }
+            Ok(out)
+        })
+        .await
+    }
+
+    /// Jobs that have waited long enough for files of databases to finish without them.
+    pub async fn jobs_done_waiting(&self) -> Result<Vec<TransferJobInfo>> {
+        self.read(move |db, ctx| {
+            let before = now_ms() - crate::site_databases::FILE_WAIT_MS;
+            let mut out = Vec::new();
+            for (info, op) in
+                load_jobs(db, ctx, "role = 'target' AND progress_at <= ?1", &[&before])?
+            {
+                let needed = crate::bundles::bundle_op_blocks(&op)?;
+                let missing = ctx.blocks.missing_blocks(&op.vault_id, &needed);
+                if waited_for_databases(&info, &op, &missing)? {
                     out.push(info);
                 }
             }
@@ -2573,8 +2618,13 @@ impl SyncStore {
         Ok(())
     }
 
+    /// Where the files of site databases are.
+    pub(crate) fn idb_dir(&self) -> PathBuf {
+        self.data_dir.join("idb_blobs")
+    }
+
     pub async fn missing_idb_blobs(&self, hashes: Vec<String>) -> Result<Vec<String>> {
-        let dir = self.data_dir.join("idb_blobs");
+        let dir = self.idb_dir();
         tokio::task::spawn_blocking(move || {
             let mut missing = Vec::new();
             for h in hashes {
@@ -2596,7 +2646,7 @@ impl SyncStore {
         erased: HashSet<String>,
         used: HashSet<String>,
     ) -> Result<()> {
-        let dir = self.data_dir.join("idb_blobs");
+        let dir = self.idb_dir();
         tokio::task::spawn_blocking(move || {
             let entries = match std::fs::read_dir(&dir) {
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -2630,13 +2680,19 @@ impl SyncStore {
     pub async fn put_idb_blob(&self, hash: String, data: Vec<u8>) -> Result<()> {
         let lower = hash.to_ascii_lowercase();
         Self::validate_blob_hash(&lower)?;
-        let dir = self.data_dir.join("idb_blobs");
+        let dir = self.idb_dir();
         let ctx = self.ctx.clone();
         tokio::task::spawn_blocking(move || {
             std::fs::create_dir_all(&dir)?;
             let sealed = ctx.master.seal(&format!("idb_blob:{lower}"), &data);
-            crate::crypto::write_private_file(&dir.join(&lower), &sealed)?;
-            Ok(())
+            // The name appears only once the file is whole: its presence is all that is checked.
+            let part = dir.join(format!("{lower}.{}.part", Uuid::new_v4()));
+            let saved = crate::crypto::write_private_file(&part, &sealed)
+                .and_then(|()| Ok(std::fs::rename(&part, dir.join(&lower))?));
+            if saved.is_err() {
+                let _ = std::fs::remove_file(&part);
+            }
+            saved
         })
         .await?
     }
@@ -2644,7 +2700,7 @@ impl SyncStore {
     pub async fn get_idb_blob(&self, hash: String) -> Result<Vec<u8>> {
         let lower = hash.to_ascii_lowercase();
         Self::validate_blob_hash(&lower)?;
-        let path = self.data_dir.join("idb_blobs").join(&lower);
+        let path = self.idb_dir().join(&lower);
         let ctx = self.ctx.clone();
         tokio::task::spawn_blocking(move || {
             let sealed = std::fs::read(&path)
@@ -3287,6 +3343,9 @@ impl SyncStore {
                     .await
                     .map_err(|e| anyhow!("Block check task failed: {e}"))??,
                 );
+                if pre.as_ref().is_some_and(|(missing, bad)| missing.is_empty() && bad.is_empty()) {
+                    self.unpack_databases(&op).await;
+                }
             }
         }
         self.write(move |tx, ctx, fx| {
@@ -3408,13 +3467,11 @@ impl SyncStore {
     }
 
     pub fn unpin_blocks(&self, vault: &str, job_key: &str) {
-        let mut pins = self.ctx.lock_pins();
-        if let Some(jobs) = pins.get_mut(vault) {
-            jobs.remove(job_key);
-            if jobs.is_empty() {
-                pins.remove(vault);
-            }
-        }
+        self.ctx.unpin(vault, job_key);
+    }
+
+    pub(crate) fn ctx(&self) -> &Arc<Ctx> {
+        &self.ctx
     }
 
     // -----------------------------------------------------------------------------------------

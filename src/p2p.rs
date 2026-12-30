@@ -1623,6 +1623,9 @@ impl P2pNode {
                 if !bg.is_enabled() {
                     continue;
                 }
+                for job in bg.store.jobs_done_waiting().await.unwrap_or_default() {
+                    bg.enqueue_completion(job_id_of(&job));
+                }
                 let Ok(peers) = bg.store.list_peers().await else {
                     continue;
                 };
