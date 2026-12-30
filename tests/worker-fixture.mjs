@@ -288,7 +288,10 @@ export async function worker(stored = {}, routes = {}, session = {}, onWake, mar
   await settle();
   return {
     chrome,
+    routes,
     stored,
+    // Models versions as an earlier release saved them.
+    run: (fn) => fn(vm.runInContext("current.versions", context), () => vm.runInContext("saveState(current)", context)),
     session,
     calls,
     requests,
@@ -334,4 +337,16 @@ export function captured(value, documentId = "doc") {
     documentId,
     result: { ok: true, value: Array.isArray(value) ? value : { opfsPending: [], opfs: [], ...value } },
   }];
+}
+
+// A site's own cookies are offered before another device's first version is
+// applied. sq saves them, and answers that the other version won.
+export async function answerOffer(socket) {
+  const offer = socket.sent.findLast((m) => m.tag === "SiteBundlePush");
+  if (offer?.baseEpoch !== 0) throw Error("No cookies were offered");
+  await socket.receive({
+    tag: "SiteBundleApplied", vaultId: offer.vaultId, siteKey: offer.siteKey, requestId: offer.requestId,
+    epoch: 1, nodeId: "local", applied: false, conflictId: "offered",
+  });
+  return offer;
 }

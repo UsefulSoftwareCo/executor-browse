@@ -10,6 +10,12 @@ const AUTO_RETRY_BASE = 30 * 1000;
 const AUTO_RETRY_MAX = 30 * 60 * 1000;
 const AUTO_RESTORE_ATTEMPTS = 4;
 const AUTO_RECENT_EDIT = 15 * 1000;
+// Pages that save something on every load would otherwise make two devices
+// reload each other forever. A few updates in a row apply at once, later ones
+// wait longer and longer. Loading the page starts over.
+const AUTO_BURST = 3;
+const AUTO_BURST_MAX = 10 * 60 * 1000;
+const AUTO_BURST_WINDOW = 60 * 60 * 1000;
 
 // The page probe found unsaved work, or the tab changed before the restore
 // began. Nothing changed, so this is never reported as a failure.
@@ -137,10 +143,19 @@ function noteRestoreFailure(pending) {
   pending.autoRetryReady = false;
 }
 
+function autoRestoreWait(s, origin) {
+  const now = Date.now();
+  const times = (s.autoRestored.get(origin) || []).filter((time) => now - time < AUTO_BURST_WINDOW);
+  s.autoRestored.set(origin, times);
+  if (times.length < AUTO_BURST) return 0;
+  const pause = Math.min(AUTO_BURST_MAX, AUTO_RETRY_BASE * 2 ** (times.length - AUTO_BURST));
+  return Math.max(0, times.at(-1) + pause - now);
+}
+
 // One attempt at a time, so two sites never race for the single restore slot.
 function queueAutoRestore(s, origin) {
   if (s !== current || !s.pending.has(origin)) return;
-  schedule(s, "auto:" + origin, AUTO_RESTORE_DELAY, () => {
+  schedule(s, "auto:" + origin, Math.max(AUTO_RESTORE_DELAY, autoRestoreWait(s, origin)), () => {
     const run = (s.autoRestoring || Promise.resolve()).then(() => autoRestore(s, origin));
     s.autoRestoring = run.catch(() => {});
     return run;
@@ -177,6 +192,8 @@ function watchAutoRestore(s) {
   listen(s, chrome.tabs.onUpdated, (tabId, change, tab) => {
     if (change.status !== "complete" || tab?.incognito || !allowed(tab?.url)) return;
     const origin = originOf(tab.url);
+    if (s.autoReloading.delete(tabId)) return queueAutoRestore(s, origin);
+    s.autoRestored.delete(origin);
     const pending = s.pending.get(origin);
     if (!pending || pending.recovery) return;
     pending.deferAutoRestore = false;

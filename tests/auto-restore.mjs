@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import vm from "node:vm";
 import { Window } from "happy-dom";
-import { captured, connect, enabled, load, settle, worker } from "./worker-fixture.mjs";
+import { captured, connect, enabled, load, settle, worker, answerOffer } from "./worker-fixture.mjs";
 
 const vaultId = "personal";
 const siteKey = "example.org";
@@ -610,6 +610,7 @@ test("sliding cookie expiry during navigation allows auto-restore, while a chang
     b.open(8, origin + "/", { active: true, html: "<input id=q>" });
     b.page(8).win.document.querySelector("#q").focus();
     await socket.receive(bundle());
+    await answerOffer(socket);
     await f.tick();
     assert.equal(b.log.hydrations, 0);
     // Simulate navigation response extending the exact same cookie's expirationDate.
@@ -632,6 +633,7 @@ test("sliding cookie expiry during navigation allows auto-restore, while a chang
     b.open(8, origin + "/", { active: true, html: "<input id=q>" });
     b.page(8).win.document.querySelector("#q").focus();
     await socket.receive(bundle());
+    await answerOffer(socket);
     await f.tick();
     assert.equal(b.log.hydrations, 0);
     f.cookies[0].value = "v2-local";

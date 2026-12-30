@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
-import { worker, enabled, connect, load, captured } from "./worker-fixture.mjs";
+import { worker, enabled, connect, load, captured, answerOffer } from "./worker-fixture.mjs";
 
 const vaultId = "personal";
 const origin = "https://news.example.co.uk";
@@ -495,7 +495,7 @@ test("store manifest resolves bundled scripts and actual PNG dimensions", () => 
   const manifest = JSON.parse(load("manifest.json"));
   assert.ok(manifest.description.length <= 132);
   assert.doesNotMatch(manifest.description, /everything|lossless/i);
-  assert.equal(manifest.version, "0.10.8");
+  assert.equal(manifest.version, "0.10.9");
   assert.equal(manifest.name, "Executor Browse");
   assert.equal(manifest.action.default_title, manifest.name);
   assert.equal(manifest.homepage_url, "https://executor.sh/browse");
@@ -574,6 +574,8 @@ test("cookie-only updates replace the bound site but never an unrelated or exclu
   };
   const msg = { ...bundle, origins: [], cookies: [incoming] };
   await s.receive(msg);
+  assert.equal(removed.length, 0);
+  assert.deepEqual((await answerOffer(s)).cookies.map((c) => c.domain), ["news.example.co.uk"]);
   assert.equal(removed.length, 1);
   assert.equal(removed[0].url, "http://news.example.co.uk/");
   assert.equal(f.cookies.at(-1).value, "remote");
@@ -757,6 +759,7 @@ test("an expired incoming cookie clears a longer-lived local copy with the same 
     return details;
   };
   await socket.receive({ ...bundle, origins: [], cookies: [{ ...cookie, value: "stale", expirationDate: 1 }] });
+  await answerOffer(socket);
   assert.deepEqual(removed, ["session"]);
   assert.equal(f.calls.some(([method]) => method === "cookies.set"), false);
 });
@@ -952,9 +955,14 @@ test("a restored file timestamp does not echo, but a later offline storage edit 
   const pushes = () => socket.sent.filter((m) => m.tag === "SiteBundlePush");
   assert.equal(pushes().length, 0);
   stored.localStorage = { draft: "offline" };
-  await socket.receive({ ...bundle, epoch: 3 });
+  // The update leaves this storage alone, so the edit is sent on top of it.
+  const update = { ...bundle, origins: [data], epoch: 3 };
+  f.routes["/v1/sites/" + update.siteKey] = { ...update, opfsManifests: [] };
+  await socket.receive(update);
+  assert.equal(pushes().length, 0);
+  await f.tick();
   assert.equal(pushes().length, 1);
-  assert.equal(pushes()[0].baseEpoch, bundle.epoch);
+  assert.equal(pushes()[0].baseEpoch, 3);
   assert.deepEqual(pushes()[0].origins[0].localStorage, { draft: "offline" });
   assert.deepEqual((await f.message({ type: "status" })).pendingReloadOrigins, []);
 });
@@ -1072,6 +1080,7 @@ test("deleting a child cookie cannot remove a same-name excluded parent cookie",
     return null;
   };
   await socket.receive({ ...bundle, origins: [] });
+  await answerOffer(socket);
   assert.deepEqual(f.cookies, [parent]);
   assert.equal(writes.length, 1);
   assert.equal(writes[0].url, "https://news.example.co.uk/");
@@ -1167,6 +1176,7 @@ test("a failed deletion check rolls back the expired cookie without touching the
     return f.cookies;
   };
   await socket.receive({ ...bundle, origins: [], cookies: [domain] });
+  await answerOffer(socket);
   const { error } = await f.message({ type: "status" });
   assert.match(error, /Sync failed/);
   assert.doesNotMatch(error, /Read failed/);

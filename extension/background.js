@@ -5,6 +5,7 @@ importScripts("site-policy.js");
 importScripts("health.js");
 importScripts("capture.js");
 importScripts("opfs.js");
+importScripts("origins.js");
 importScripts("bundles.js");
 importScripts("auto-restore.js");
 importScripts("state.js");
@@ -518,6 +519,8 @@ async function start(prepared, restoredAccess = false, workerStart = false) {
     timers: new Map(),
     unsubscribe: [],
     restores: new Map(),
+    autoRestored: new Map(),
+    autoReloading: new Set(),
     pending: new Map(),
     accepted: null,
     sites: new Map(),
