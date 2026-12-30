@@ -14,6 +14,7 @@
 #include "base/no_destructor.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/thread_pool.h"
+#include "chrome/browser/executor/bundled_ublock/bundled_ublock.h"
 #include "chrome/browser/extensions/webstore_install_with_prompt.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/shell_integration.h"
@@ -189,16 +190,24 @@ std::set<base::FilePath>& ActiveImports() {
   return *active;
 }
 
+struct ExtensionResults {
+  base::ListValue store;
+  base::ListValue left_out;
+  // What became of uBlock Origin's settings: "imported", "none" or "failed".
+  // Empty if the source doesn't have it.
+  std::string ublock;
+};
+
 void Finish(RpcCallback callback,
             ImportSource source,
             std::map<std::string, std::string> errors,
             std::map<std::string, int> omitted,
             base::ListValue tabs,
-            base::ListValue extensions,
+            ExtensionResults extensions,
             ImportOutcome outcome) {
   base::ListValue items;
   errors.merge(outcome.errors);
-  outcome.imported["extensions"] = static_cast<int>(extensions.size());
+  outcome.imported["extensions"] = static_cast<int>(extensions.store.size());
   for (const auto& kind : source.kinds) {
     base::DictValue row;
     row.Set("kind", kind);
@@ -212,11 +221,16 @@ void Finish(RpcCallback callback,
     }
     items.Append(std::move(row));
   }
-  std::move(callback).Run(Ok(base::DictValue()
-                                 .Set("source", Describe(source))
-                                 .Set("tabs", std::move(tabs))
-                                 .Set("extensions", std::move(extensions))
-                                 .Set("items", std::move(items))));
+  auto result = base::DictValue()
+                    .Set("source", Describe(source))
+                    .Set("tabs", std::move(tabs))
+                    .Set("extensions", std::move(extensions.store))
+                    .Set("leftOut", std::move(extensions.left_out))
+                    .Set("items", std::move(items));
+  if (!extensions.ublock.empty()) {
+    result.Set("ublock", std::move(extensions.ublock));
+  }
+  std::move(callback).Run(Ok(std::move(result)));
 }
 
 }  // namespace
@@ -361,7 +375,8 @@ void ImportBridge::Apply(
     return;
   }
   auto& [source, data] = *selection;
-  base::ListValue tabs, extensions;
+  base::ListValue tabs;
+  ExtensionResults extensions;
   for (const auto& tab : data.tabs) {
     if (source.kinds.contains(tab.pinned ? "pinnedTabs" : "tabs") &&
         tab.url.SchemeIsHTTPOrHTTPS()) {
@@ -378,17 +393,54 @@ void ImportBridge::Apply(
       offered_extensions_.insert(extension.id);
       const bool installed =
           registry->GetInstalledExtension(extension.id) != nullptr;
-      extensions.Append(base::DictValue()
-                            .Set("id", extension.id)
-                            .Set("name", extension.name)
-                            .Set("disabled", extension.disabled)
-                            .Set("installed", installed));
+      extensions.store.Append(base::DictValue()
+                                  .Set("id", extension.id)
+                                  .Set("name", extension.name)
+                                  .Set("disabled", extension.disabled)
+                                  .Set("installed", installed));
+    }
+    for (const auto& extension : data.left_out) {
+      // One the person has added here since is no longer missing.
+      if (registry->GetInstalledExtension(extension.id)) {
+        continue;
+      }
+      extensions.left_out.Append(base::DictValue()
+                                     .Set("id", extension.id)
+                                     .Set("name", extension.name)
+                                     .Set("reason", extension.reason)
+                                     .Set("disabled", extension.disabled));
     }
   }
-  auto done = base::BindOnce(&Finish, std::move(callback), std::move(source),
-                             std::move(data.errors), std::move(data.omitted),
-                             std::move(tabs), std::move(extensions));
-  ApplyImport(host_->profile(), std::move(data), std::move(done));
+  const bool has_ublock = data.has_ublock;
+  auto settings = std::move(data.ublock);
+  auto apply = base::BindOnce(
+      [](base::WeakPtr<ImportBridge> self, RpcCallback cb, ImportSource from,
+         ImportData read, base::ListValue open, ExtensionResults found,
+         std::string ublock) {
+        if (!self) {
+          return;
+        }
+        found.ublock = std::move(ublock);
+        auto done = base::BindOnce(
+            &Finish, std::move(cb), std::move(from), std::move(read.errors),
+            std::move(read.omitted), std::move(open), std::move(found));
+        ApplyImport(self->host_->profile(), std::move(read), std::move(done));
+      },
+      weak_factory_.GetWeakPtr(), std::move(callback), std::move(source),
+      std::move(data), std::move(tabs), std::move(extensions));
+  if (!has_ublock) {
+    std::move(apply).Run("");
+  } else if (!settings) {
+    std::move(apply).Run("failed");
+  } else if (settings->empty()) {
+    std::move(apply).Run("none");
+  } else {
+    bundled_ublock::ImportSettings(
+        host_->profile(), std::move(*settings),
+        base::BindOnce([](bool saved) -> std::string {
+          return saved ? "imported" : "failed";
+        }).Then(std::move(apply)));
+  }
 }
 
 }  // namespace squishy_shell

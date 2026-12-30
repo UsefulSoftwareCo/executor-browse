@@ -8,12 +8,14 @@ if (is_mac || is_linux || is_win) {
     sources = [ "ublock_id.h" ]
   }
 
-  # The details file beside the package: plain JSON, unit tested without a
-  # browser.
+  # The details file beside the package, and merging imported settings: plain
+  # JSON, unit tested without a browser.
   source_set("details") {
     sources = [
       "ublock_details.cc",
       "ublock_details.h",
+      "ublock_settings.cc",
+      "ublock_settings.h",
     ]
     public_deps = [
       ":id",

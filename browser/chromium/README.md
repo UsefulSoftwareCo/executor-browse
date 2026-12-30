@@ -54,7 +54,8 @@ the application version separately.
   250,000-visit history write and reopening the same profile immediately.
   Build the shell first and run with `CHROME` pointing at the browser.
 - `tools/e2e-ublock.mjs` checks the bundled uBlock Origin on Linux: blocking,
-  settings, private windows, turning it off, and updating an older profile.
+  settings, private windows, turning it off, updating an older profile and
+  importing from Helium.
   The options are at the top of the file.
 - `args/linux-dev.gn`: GN args for the Linux dev build: a privacy base (no
   Google API keys, no Safe Browsing, no field trials) plus a fast,

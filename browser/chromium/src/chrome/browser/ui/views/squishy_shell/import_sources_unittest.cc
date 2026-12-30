@@ -120,6 +120,15 @@ TEST_F(ImportSourcesTest, ChromiumLabelsOrderCapabilitiesAndStableOpaqueIds) {
   EXPECT_EQ(renamed[0].profile, "Renamed");
 }
 
+TEST_F(ImportSourcesTest, OffersExtensionsThatHaveNoInstalledFiles) {
+  Write("Default/Preferences");
+  EXPECT_TRUE(DiscoverInRoots({{"helium", "Helium", root_}}, "").empty());
+  ASSERT_TRUE(base::CreateDirectory(Path("Default/Local Extension Settings")));
+  const auto sources = DiscoverInRoots({{"helium", "Helium", root_}}, "");
+  ASSERT_EQ(sources.size(), 1u);
+  EXPECT_EQ(sources[0].kinds, (std::set<std::string>{"extensions"}));
+}
+
 TEST_F(ImportSourcesTest, FirefoxProfilePathsAreNeverTrustedAsInput) {
   Write("outside/places.sqlite");
   Write("Firefox/Profiles/abcd.default/places.sqlite");

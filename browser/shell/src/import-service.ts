@@ -13,13 +13,13 @@ export const listSources = () => Shell.invoke("browserImport.list", {});
 export const inspectSource = (id: string) => Shell.invoke("browserImport.inspect", { id });
 
 export const runImport = Effect.fn("BrowserImport.run")(function* (id: string, kinds: readonly ImportKind[]) {
-  const { source, tabs, items, extensions } = yield* Effect.tryPromise({
+  const { source, tabs, items, ...extensions } = yield* Effect.tryPromise({
     try: () => Shell.invoke("browserImport.run", { id, kinds }),
     catch: () => "Couldn’t import this browser profile.",
   });
 
   if (tabs.length === 0) {
-    return { items, extensions };
+    return { items, ...extensions };
   }
 
   const restored = yield* restoreImportTabs(source, tabs);
@@ -30,7 +30,7 @@ export const runImport = Effect.fn("BrowserImport.run")(function* (id: string, k
 
       return result === undefined ? item : { ...item, ...result, skipped: item.skipped + result.skipped };
     }),
-    extensions,
+    ...extensions,
   } satisfies ImportResult;
 });
 

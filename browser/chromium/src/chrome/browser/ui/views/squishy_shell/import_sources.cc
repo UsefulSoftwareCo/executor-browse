@@ -144,7 +144,9 @@ void DetectKinds(ImportSource& source) {
     if (!FindCookieDatabase(source).empty()) {
       source.kinds.insert("cookies");
     }
-    if (Directory(source.path.AppendASCII("Extensions")) &&
+    // A built-in or unpacked extension has settings but no installed files.
+    if ((Directory(source.path.AppendASCII("Extensions")) ||
+         Directory(source.path.AppendASCII("Local Extension Settings"))) &&
         (has("Preferences") || has("Secure Preferences"))) {
       source.kinds.insert("extensions");
     }

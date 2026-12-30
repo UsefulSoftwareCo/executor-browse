@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -64,6 +65,15 @@ struct ImportExtension {
   base::DictValue access;
 };
 
+// An extension the source browser has and the import can't bring over.
+struct ImportLeftOut {
+  std::string id;
+  std::string name;
+  // "folder", "theme", "app", "blocked" or "other".
+  std::string reason;
+  bool disabled = false;
+};
+
 struct ImportAddress {
   std::string name, email, phone, street, city, state, postal_code, country;
 };
@@ -88,6 +98,11 @@ struct ImportData {
   std::vector<ImportIcon> icons;
   std::vector<ImportTab> tabs;
   std::vector<ImportExtension> extensions;
+  std::vector<ImportLeftOut> left_out;
+  // The source has uBlock Origin. Its settings are empty if there are none,
+  // and missing if they could not be read.
+  bool has_ublock = false;
+  std::optional<base::DictValue> ublock;
   std::vector<ImportAddress> addresses;
   std::map<std::string, int> omitted;
   std::map<std::string, std::string> errors;

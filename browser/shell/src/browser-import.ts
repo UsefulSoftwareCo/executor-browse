@@ -2,6 +2,7 @@ import { Array, Effect, Match, Option, Order, Predicate, Schema as S } from "eff
 import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { Checkbox, Collapsible, Dialog, Progress } from "effect/ui/kit";
+import type { ImportLeftOut } from "@squishy/shell";
 import {
   ImportCount,
   ImportInstallStatus,
@@ -159,11 +160,13 @@ function report(state: typeof State.cases.Importing.Type, result?: ImportResult)
     };
   });
 
+  const from = Array.contains(state.kinds, "extensions") ? result : old;
+
   return {
     items: [...Array.filter(old?.items ?? [], (item) => !Array.contains(state.kinds, item.kind)), ...items],
-    extensions: Array.contains(state.kinds, "extensions")
-      ? (result?.extensions ?? [])
-      : (old?.extensions ?? []),
+    extensions: from?.extensions ?? [],
+    ...(from?.leftOut !== undefined && { leftOut: from.leftOut }),
+    ...(from?.ublock !== undefined && { ublock: from.ublock }),
   };
 }
 
@@ -283,6 +286,20 @@ function categories(h: H, state: typeof State.cases.Selection.Type) {
   );
 }
 
+const leftOutReasons = {
+  folder: "Loaded from a folder. In Manage Extensions, turn on Developer mode and choose Load unpacked.",
+  theme: "Themes aren’t imported.",
+  app: "Chrome apps aren’t imported.",
+  blocked: "Blocked as unsafe.",
+  other: "Not from the Chrome Web Store. Install it again from where you got it.",
+} satisfies Record<ImportLeftOut["reason"], string>;
+
+const ublockNotes = {
+  imported: "Built into Executor Browse. Your filter lists, custom filters and trusted sites came along.",
+  none: "Built into Executor Browse.",
+  failed: "Built into Executor Browse. Your settings couldn’t be brought over.",
+} satisfies Record<NonNullable<ImportResult["ublock"]>, string>;
+
 const pending = (result: ImportResult) =>
   Array.filter(result.extensions, (extension) => extension.installed !== true && extension.disabled !== true);
 
@@ -294,14 +311,23 @@ function extensionStatus(result: ImportResult, remaining: number, failures: numb
 
   const total = result.extensions.length - disabled;
   const installed = numbers.format(total - remaining);
+  const missing = result.leftOut?.length ?? 0;
+  const leftOut = missing > 0 ? " · " + numbers.format(missing) + " not imported" : "";
 
   if (remaining === 0) {
-    return installed + " installed" + (disabled > 0 ? " · " + disabled + " disabled" : "");
+    return installed + " installed" + (disabled > 0 ? " · " + disabled + " disabled" : "") + leftOut;
   }
 
   const progress = installed + " of " + numbers.format(total) + " installed";
 
-  return failures > 0 ? progress + " · " + numbers.format(failures) + " failed" : progress;
+  return (failures > 0 ? progress + " · " + numbers.format(failures) + " failed" : progress) + leftOut;
+}
+
+function note(h: H, id: string, name: string, text: string) {
+  return h.div
+    .key(id)
+    .class("import-tools")
+    .children(h.span.class("import-note").children(h.bdi(name), h.small(text)));
 }
 
 function results(h: H, state: typeof State.cases.Report.Type) {
@@ -329,7 +355,12 @@ function results(h: H, state: typeof State.cases.Report.Type) {
           ),
       ];
 
-      if (kind !== "extensions" || result.extensions.length === 0) {
+      const leftOut = result.leftOut ?? [];
+
+      if (
+        kind !== "extensions" ||
+        (result.extensions.length === 0 && leftOut.length === 0 && result.ublock === undefined)
+      ) {
         return h.div.key(kind).class("import-kind").children(summary);
       }
 
@@ -350,7 +381,9 @@ function results(h: H, state: typeof State.cases.Report.Type) {
                   .children(failures === remaining ? "Retry" : "Resume"),
               ),
             list.panel(h.div.class("import-extensions"))?.children(
-              h.p("Select a name to open the Chrome Web Store."),
+              result.ublock !== undefined &&
+                note(h, "ublock", "uBlock Origin", ublockNotes[result.ublock]),
+              result.extensions.length > 0 && h.p("Select a name to open the Chrome Web Store."),
               Array.map(result.extensions, ({ id, name, installed, disabled }) =>
                 h.div
                   .key(id)
@@ -383,6 +416,15 @@ function results(h: H, state: typeof State.cases.Report.Type) {
                             : "Install",
                       ),
                   ),
+              ),
+              leftOut.length > 0 && h.p("Not imported from " + state.source.name + ":"),
+              Array.map(leftOut, ({ id, name, reason, disabled }) =>
+                note(
+                  h,
+                  id,
+                  name,
+                  leftOutReasons[reason] + (disabled ? " Disabled in " + state.source.name + "." : ""),
+                ),
               ),
             ),
           ),
