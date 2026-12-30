@@ -217,6 +217,9 @@ class SquishySyncService : public KeyedService,
 
     // Local to the storage partition, independent of its current vault.
     bool device_bound = false;
+    // The person keeps the site here (persisted), so a release is noticed even
+    // if it came while this browser was closed.
+    bool kept = false;
     bool dirty = false;
     base::OneShotTimer push_timer;
     // A push is on its way: its fingerprint and the IndexedDB origins whose

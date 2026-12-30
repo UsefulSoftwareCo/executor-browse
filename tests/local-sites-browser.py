@@ -142,6 +142,21 @@ with tempfile.TemporaryDirectory() as root:
         settled(laptop, desk)
         signed_in(laptop, google="laptop-1", shop="laptop-2")
         print("ok: released sites sync again, and the sign-in used here wins")
+
+        laptop.device.api("POST", "/v1/hosting/local-sites", {"google": True, "sites": [SHOP]})
+        settled(laptop, desk)
+        for site in (GOOGLE, SHOP):
+            laptop.sign_in(site, "laptop-3")
+        settled(laptop, desk)
+        signed_in(desk, google="laptop-1", shop="laptop-2")
+        laptop.stop()
+        laptop.device.api("POST", "/v1/hosting/local-sites", {"google": False, "sites": []})
+        laptop.start()
+        for site in (GOOGLE, SHOP):
+            desk.sees(site, "laptop-3")
+        settled(laptop, desk)
+        signed_in(laptop, google="laptop-3", shop="laptop-3")
+        print("ok: so do sites released while the browser was closed")
     finally:
         for running in (*browsers, *devices):
             if running.process.poll() is None:

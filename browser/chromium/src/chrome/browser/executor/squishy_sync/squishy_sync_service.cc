@@ -736,6 +736,7 @@ void SquishySyncService::OnStateLoaded(std::optional<base::DictValue> state) {
             site.fingerprint = *fingerprint;
           }
           site.device_bound = fields->FindBool("deviceBound").value_or(false);
+          site.kept = fields->FindBool("kept").value_or(false);
           site.dirty =
               !site.device_bound && fields->FindBool("dirty").value_or(false);
           if (const auto* scopes = fields->FindList("sessionScopes")) {
@@ -862,6 +863,7 @@ void SquishySyncService::WriteState() {
                       .Set("nodeId", site.node_id)
                       .Set("fingerprint", site.fingerprint)
                       .Set("deviceBound", site.device_bound)
+                      .Set("kept", site.kept)
                       .Set("dirty", site.dirty || site.pushing.has_value())
                       .Set("origins", std::move(origins))
                       .Set("nativeIdb", std::move(idb))
@@ -1385,10 +1387,6 @@ void SquishySyncService::OnWelcome(const base::DictValue& message) {
   }
   indexeddb_->OnCaughtUp(indexeddb_->applied_revision());
   for (auto& [id, site] : sites_) {
-    // Released while this browser was closed: the daemon has no copy.
-    if (site.fingerprint.empty() && !site.origins.empty() && !StaysHere(id)) {
-      site.dirty = true;
-    }
     if (site.dirty) {
       SchedulePush(id, site.epoch == 0 ? kSeedDelay : base::TimeDelta());
     }
@@ -1680,7 +1678,11 @@ void SquishySyncService::ReplyCommand(
 // Site bundles ---------------------------------------------------------------
 
 SquishySyncService::SiteState& SquishySyncService::Site(const SiteId& id) {
-  return sites_.try_emplace(id, this).first->second;
+  const auto [it, added] = sites_.try_emplace(id, this);
+  if (added) {
+    it->second.kept = local_sites_.contains(id.second);
+  }
+  return it->second;
 }
 
 void SquishySyncService::ProtectSite(const SiteId& id) {
@@ -1717,17 +1719,15 @@ void SquishySyncService::StopSyncing(const SiteId& id) {
 }
 
 void SquishySyncService::SetLocalSites(std::set<std::string> sites) {
-  const std::set<std::string> before =
-      std::exchange(local_sites_, std::move(sites));
+  local_sites_ = std::move(sites);
   bool reported = false;
   for (auto& [id, site] : sites_) {
-    const bool stays = local_sites_.contains(id.second);
-    if (stays && !before.contains(id.second)) {
+    if (local_sites_.contains(id.second)) {
+      site.kept = true;
       StopSyncing(id);
-      // The daemon erased its copy. Without a fingerprint the site is offered
-      // again, even unchanged, once it may sync.
+    } else if (std::exchange(site.kept, false)) {
+      // The daemon erased its copy: offer the site again, even unchanged.
       site.fingerprint.clear();
-    } else if (!stays && before.contains(id.second)) {
       // An explicit choice. A sign-in tied to this device is found again.
       reported |= std::exchange(site.device_bound, false);
       site.dirty = VaultOf(id.first).has_value();
@@ -1779,10 +1779,13 @@ void SquishySyncService::MarkDirty(const SiteId& id, base::TimeDelta delay) {
   if (shutting_down_ || !VaultOf(id.first)) {
     return;
   }
+  // A site that stays here is remembered too, so it is offered if it syncs
+  // later.
+  SiteState& site = Site(id);
   if (StaysHere(id)) {
+    ScheduleStateWrite();
     return;
   }
-  SiteState& site = Site(id);
   ++site.generation;
   if (!site.dirty) {
     site.dirty = true;
