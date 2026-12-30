@@ -1183,6 +1183,11 @@ fn open_row_meta(tx: &Connection, vault: &str, site: &str) -> Result<Vec<OpenRow
     Ok(rows)
 }
 
+/// The site's open conflicts.
+pub(crate) fn open_conflicts(tx: &Connection, vault: &str, site: &str) -> Result<HashSet<String>> {
+    Ok(open_row_meta(tx, vault, site)?.into_iter().map(|row| row.id).collect())
+}
+
 fn load_conflict_bundle(tx: &Connection, keys: &VaultKeys, id: &str) -> Result<SiteBundle> {
     let sealed: Vec<u8> = tx.query_row(
         "SELECT bundle_enc FROM site_conflicts WHERE conflict_id = ?1 AND bundle_enc IS NOT NULL",
@@ -1194,12 +1199,16 @@ fn load_conflict_bundle(tx: &Connection, keys: &VaultKeys, id: &str) -> Result<S
 
 /// Puts databases of versions that this device lost to another one back on top, if the winner did
 /// not change them. Only the device that wrote them does, so it happens once.
+///
+/// `before` are the conflicts from before the change that this follows. A site's first database is
+/// only put back from a new one: later, a version without it can be somebody's choice.
 pub(crate) fn carry_databases(
     tx: &Transaction<'_>,
     ctx: &Ctx,
     fx: &mut Effects,
     vault: &str,
     site: &str,
+    before: &HashSet<String>,
 ) -> Result<()> {
     let keys = ctx.keys(vault)?;
     for row in open_row_meta(tx, vault, site)? {
@@ -1211,7 +1220,12 @@ pub(crate) fn carry_databases(
         };
         let lost = load_conflict_bundle(tx, &keys, &row.id)?;
         if let Some((merged, nothing_else)) =
-            crate::site_databases::newer_databases(site, &head.bundle, &lost)
+            crate::site_databases::newer_databases(
+                site,
+                &head.bundle,
+                &lost,
+                !before.contains(&row.id),
+            )
         {
             let settled = nothing_else.then_some(row.version.stamp);
             commit_bundle_with(
@@ -2437,6 +2451,7 @@ impl SyncStore {
                 crate::site_databases::attach(&site, &mut full, &head, &staged.files);
                 full
             };
+            let before = open_conflicts(tx, &vault, &site)?;
             let outcome = commit_bundle(
                 tx,
                 ctx,
@@ -2450,7 +2465,7 @@ impl SyncStore {
             )?;
             // One made from an older version can win, too, over a newer database saved here.
             if !outcome.applied || !follows {
-                carry_databases(tx, ctx, fx, &vault, &site)?;
+                carry_databases(tx, ctx, fx, &vault, &site, &before)?;
             }
             Ok(outcome)
         })

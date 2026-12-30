@@ -2070,11 +2070,12 @@ fn finish_bundle_op(
         return Ok(ApplyResult::Duplicate);
     }
     delete_job(tx, ctx, &op.vault_id, &op.origin_node, op.origin_seq)?;
+    let before = crate::bundles::open_conflicts(tx, &op.vault_id, &op.item_key)?;
     crate::bundles::apply_bundle_op(tx, ctx, fx, op, source)?;
     compact_superseded_by(tx, ctx, op)?;
     // Relayed only once complete, so a relay only advertises what it can serve.
     fx.ops.push(op.clone());
-    crate::bundles::carry_databases(tx, ctx, fx, &op.vault_id, &op.item_key)?;
+    crate::bundles::carry_databases(tx, ctx, fx, &op.vault_id, &op.item_key, &before)?;
     Ok(ApplyResult::Applied)
 }
 

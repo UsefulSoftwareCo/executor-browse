@@ -143,12 +143,13 @@ pub(crate) fn mark_restored(bundle: &mut SiteBundle, conflict: &str) {
     }
 }
 
-/// `head` with the databases of `lost` that were built on the ones in `head`, or on none where
-/// `head` has none either, and whether that is all `lost` had changed. `None` if there are none.
+/// `head` with the databases of `lost` that were built on the ones in `head`, or, if `first`, on
+/// none where `head` has none either, and whether that is all `lost` had changed. `None` if there are none.
 pub(crate) fn newer_databases(
     site: &str,
     head: &SiteBundle,
     lost: &SiteBundle,
+    first: bool,
 ) -> Option<(SiteBundle, bool)> {
     let mut merged = head.clone();
     let (mut found, mut all) = (false, true);
@@ -159,8 +160,8 @@ pub(crate) fn newer_databases(
         };
         let ours = merged.origins.iter().position(|o| o.origin == theirs.origin);
         let Some(current) = ours.and_then(|i| merged.origins[i].native_indexed_db.as_mut()) else {
-            // One that was built on another is gone from `head`, and stays so.
-            if manifest["after"].as_array().is_some_and(|a| !a.is_empty()) {
+            // One from an old conflict, or built on another that is gone from `head`, stays out.
+            if !first || manifest["after"].as_array().is_some_and(|a| !a.is_empty()) {
                 all = false;
                 continue;
             }
@@ -717,7 +718,7 @@ impl SyncStore {
 
     /// Before `client` gets the saved databases: saves its own as a version beside the current one
     /// if no version has them. The usual rule decides between the two and keeps the other. Returns
-    /// `false` if files of them are not here. Then only the browser has them, and must keep them.
+    /// `false` if files of them can't be read here. Then only the browser has them, and must keep them.
     pub(crate) async fn keep_own_databases(
         &self,
         client: &str,
@@ -735,10 +736,11 @@ impl SyncStore {
         if own.is_empty() {
             return Ok(true);
         }
-        let (dir, named) = (self.idb_dir(), named_files(&own));
-        let here = move || named.iter().all(|hash| dir.join(hash).is_file());
-        if !tokio::task::spawn_blocking(here).await? {
-            return Ok(false);
+        for hash in named_files(&own) {
+            if let Err(err) = self.get_idb_blob(hash).await {
+                eprintln!("[sq] a browser keeps its database of {site}: {err:#}");
+                return Ok(false);
+            }
         }
         let staged = self.stage_databases(vault, site, &own).await?;
         let (vault, site, client) = (vault.to_string(), site.to_string(), client.to_string());
@@ -821,10 +823,20 @@ mod tests {
 
     /// A browser on `n` offers a sign-in and, if given, a database with one file.
     async fn push(n: &Node, session: &str, database: Option<&str>) -> Result<()> {
+        let base = n.0.bundle_view(V.into(), SITE.into()).await?;
+        push_from(n, base, session, database).await
+    }
+
+    /// The same, made from `base`.
+    async fn push_from(
+        n: &Node,
+        base: Option<SiteBundleView>,
+        session: &str,
+        database: Option<&str>,
+    ) -> Result<()> {
         if let Some(text) = database {
             n.0.put_idb_blob(hash(text), text.into()).await?;
         }
-        let base = n.0.bundle_view(V.into(), SITE.into()).await?;
         let mut origin: OriginState =
             serde_json::from_value(json!({ "origin": "https://app.test" }))?;
         origin.native_indexed_db =
@@ -1113,9 +1125,54 @@ mod tests {
         assert_eq!(n.0.missing_databases("browser", V, SITE).await?, missing);
         assert!(n.0.list_conflicts(Some(V.into()), false).await?.is_empty());
 
+        std::fs::write(n.0.idb_dir().join(hash("own")), "damaged")?;
+        assert!(!n.0.keep_own_databases("browser", V, SITE).await?);
+        assert_eq!(n.0.missing_databases("browser", V, SITE).await?, missing);
+
         n.0.put_idb_blob(hash("own"), "own".into()).await?;
         assert!(n.0.keep_own_databases("browser", V, SITE).await?);
         assert_eq!(n.0.list_conflicts(Some(V.into()), false).await?.len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_large_database_of_its_own_can_be_restored_here() -> Result<()> {
+        let [a, b] = nodes(["a", "b"]).await?;
+        push(&a, "one", Some("one")).await?;
+        push(&a, "two", Some("two")).await?;
+        deliver(&a, &b, true).await?;
+        let large = "x".repeat(MAX_SITE_BYTES as usize + 1);
+        b.0.put_idb_blob(hash(&large), large.clone().into()).await?;
+        let own = json!({ "files": [{ "path": "1", "sha256": hash(&large) }] });
+        let missing = Missing {
+            origins: BTreeMap::from([("https://app.test".to_string(), Some(own))]),
+            sent: None,
+        };
+        b.0.save_missing_databases("browser", V, SITE, missing).await?;
+        assert!(b.0.keep_own_databases("browser", V, SITE).await?);
+        assert_eq!(seen(&b).await?.1, Some(hash("two")));
+        b.0.sweep_unused_databases().await?;
+        let lost = b.0.list_conflicts(Some(V.into()), false).await?;
+        b.0.restore_conflict(lost[0].conflict_id.clone(), Principal::Control, None).await?;
+        assert_eq!(seen(&b).await?.1, Some(hash(&large)));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_old_conflict_does_not_bring_a_first_database_back() -> Result<()> {
+        let [n] = nodes(["a"]).await?;
+        // Three versions of a new site. The last one wins, and the others stay as conflicts.
+        push(&n, "without", None).await?;
+        push_from(&n, None, "one", Some("one")).await?;
+        push_from(&n, None, "two", Some("two")).await?;
+        assert_eq!(seen(&n).await?, ("two".into(), Some(hash("two"))));
+        let conflicts = n.0.list_conflicts(Some(V.into()), false).await?;
+        assert_eq!(conflicts.len(), 2);
+        let without = conflicts.iter().find(|c| c.epoch == 1).unwrap();
+        n.0.restore_conflict(without.conflict_id.clone(), Principal::Control, None).await?;
+        assert_eq!(seen(&n).await?, ("without".into(), None));
+        push_from(&n, None, "late", None).await?;
+        assert_eq!(seen(&n).await?, ("late".into(), None));
         Ok(())
     }
 

@@ -51,7 +51,7 @@ The local protocol connects the Rust companion, Chromium client and Chrome exten
   - `sq` remembers, also across restarts, which client got a version without its database. What that client writes to its own does not replace the saved one. Before it gets the saved one, its own is saved as a version beside the current one, so the conflict rule below applies. The `nodeId` of a version sent again for this ends in `:<mark>`. A client treats it as any other stamp and returns it in `baseNodeId`.
   - Only clients with `native-idb` and `flush` get databases, and none of a site that stays on this device.
   - A manifest takes at most 4 MiB as JSON and notes at most 32 earlier databases. `sq` refuses others, but takes a client's version without a manifest that is too large.
-  - If two devices change a site at once and only one changed the database, that database is put back on top of the winning version, also if it is the site's first. Cookies and other storage still follow the winner. If both changed it, the losing version keeps its files in `site_conflicts`.
+  - If two devices change a site at once and only one changed the database, that database is put back on top of the winning version, also if it is the site's first. An older conflict stays one until somebody restores it. Cookies and other storage still follow the winner. If both changed it, the losing version keeps its files in `site_conflicts`.
 
 ### B. Bidirectional Bookmarks & History
 - Scoped per `vault_id`.
