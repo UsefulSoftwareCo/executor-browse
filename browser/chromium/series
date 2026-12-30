@@ -88,3 +88,4 @@ squishy-short-dialogs.patch
 squishy-linux-profile-shutdown.patch
 squishy-dbsc-linux.patch
 agent-tabs.patch
+executor/fix-agent-tabs-native-prompts.patch

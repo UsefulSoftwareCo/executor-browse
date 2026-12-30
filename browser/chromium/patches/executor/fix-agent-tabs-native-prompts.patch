@@ -1,0 +1,84 @@
+diff --git a/chrome/browser/executor/agent_registry.cc b/chrome/browser/executor/agent_registry.cc
+--- a/chrome/browser/executor/agent_registry.cc
++++ b/chrome/browser/executor/agent_registry.cc
+@@ -12,6 +12,7 @@
+ #include "base/location.h"
+ #include "base/task/sequenced_task_runner.h"
+ #include "chrome/browser/executor/agent_input_attribution.h"
++#include "chrome/browser/executor/agent_tabs/agent_tab.h"
+ #include "content/public/browser/web_contents.h"
+ 
+ namespace executor {
+@@ -651,6 +652,11 @@
+ }
+ 
+ bool IsAgentTabContents(content::WebContents* contents) {
++  // The sync client's tab commands have no session, so their tabs are not in
++  // the registry (agent_tabs/agent_tab.h).
++  if (AgentTab::KindOf(contents) != AgentTab::Kind::kNone) {
++    return true;
++  }
+   const tabs::TabInterface* tab =
+       contents ? tabs::TabInterface::MaybeGetFromContents(contents) : nullptr;
+   return tab && AgentRegistry::Get().FindTab(tab->GetHandle());
+diff --git a/chrome/browser/executor/agent_registry.h b/chrome/browser/executor/agent_registry.h
+--- a/chrome/browser/executor/agent_registry.h
++++ b/chrome/browser/executor/agent_registry.h
+@@ -305,7 +305,8 @@
+ bool IsAgentOpenedTab(const tabs::TabInterface* tab);
+ // Same, looked up from the tab's WebContents. False for non-tab contents.
+ bool IsAgentOpenedContents(content::WebContents* contents);
+-// Whether `contents` is a tab an agent session holds (opened or borrowed).
++// Whether `contents` is a tab an agent opened or borrowed, in a session or
++// through the sync client's tab commands.
+ bool IsAgentTabContents(content::WebContents* contents);
+ // Whether a dialog of `contents` (tab-modal, or a tab dialog that shows its own
+ // widget) may activate its window: not for an agent session's tab while
+diff --git a/chrome/browser/executor/BUILD.gn b/chrome/browser/executor/BUILD.gn
+--- a/chrome/browser/executor/BUILD.gn
++++ b/chrome/browser/executor/BUILD.gn
+@@ -36,6 +36,7 @@
+     "//components/tabs:public",
+   ]
+   deps = [
++    "//chrome/browser/executor/agent_tabs",
+     "//chrome/common:constants",
+     "//content/public/browser",
+     "//third_party/blink/public/common:headers",
+diff --git a/chrome/browser/webauthn/chrome_authenticator_request_delegate.cc b/chrome/browser/webauthn/chrome_authenticator_request_delegate.cc
+--- a/chrome/browser/webauthn/chrome_authenticator_request_delegate.cc
++++ b/chrome/browser/webauthn/chrome_authenticator_request_delegate.cc
+@@ -71,7 +71,6 @@
+ #include "components/signin/public/identity_manager/identity_manager.h"
+ #include "components/sync/protocol/webauthn_credential_specifics.pb.h"
+ #include "components/sync/service/sync_service.h"
+-#include "components/tabs/public/tab_interface.h"
+ #include "components/trusted_vault/frontend_trusted_vault_connection.h"
+ #include "components/user_prefs/user_prefs.h"
+ #include "components/webauthn/content/browser/immediate_request_rate_limiter.h"
+@@ -138,10 +137,7 @@
+       render_frame_host
+           ? content::WebContents::FromRenderFrameHost(render_frame_host)
+           : nullptr;
+-  tabs::TabInterface* tab =
+-      web_contents ? tabs::TabInterface::MaybeGetFromContents(web_contents)
+-                   : nullptr;
+-  return tab && executor::AgentRegistry::Get().FindTab(tab->GetHandle()) &&
++  return executor::IsAgentTabContents(web_contents) &&
+          !executor::IsCausedByPersonInput(web_contents);
+ }
+ 
+@@ -665,7 +661,12 @@
+   }
+ 
+ #if BUILDFLAG(IS_MAC)
+-  ConfigureNSWindow(discovery_factory);
++  // Executor Browser: without a window there is no iCloud Keychain discovery.
++  // Its first use raises a system permission prompt too, and with no phone to
++  // offer, the dialog could go straight to it.
++  if (!IsAgentSessionRequest(GetRenderFrameHost())) {
++    ConfigureNSWindow(discovery_factory);
++  }
+ #endif
+ 
+   if (enclave_controller_) {
