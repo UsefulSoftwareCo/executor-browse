@@ -131,7 +131,8 @@ export const BrowserPanel = Html.component({
     const props = h.props;
     const { kind, x, y, height, tab } = props;
     const end = kind === "more" || kind === "downloads";
-    const above = kind === "spaces" && props.newSpace === true;
+    const above = kind === "spaces";
+    const creating = above && props.newSpace === true;
     const width = widths[kind];
     const left = (above ? 7 : end ? x + props.width - width : x) + "px";
 
@@ -153,7 +154,7 @@ export const BrowserPanel = Html.component({
                 dialog.portal(h.div)?.children(
                   dialog
                     .popup(h.div)
-                    .attr("aria-label", above ? "New Space" : titles[kind])
+                    .attr("aria-label", creating ? "New Space" : titles[kind])
                     .children(
                       Match.value(kind).pipe(
                         Match.when("downloads", () => downloads(h, h.queries.downloads)),
@@ -167,7 +168,7 @@ export const BrowserPanel = Html.component({
 
     return Shell.overlay(h, { open: true })
       .class("browser-panel", kind + "-panel")
-      .attr("id", above ? "new-space-panel" : undefined)
+      .attr("id", creating ? "new-space-panel" : undefined)
       .style({
         width: width + "px",
         left: "clamp(6px, " + left + ", 100vw - " + (width + 6) + "px)",

@@ -14,6 +14,7 @@ import {
 } from "./panel-message.ts";
 import { contextColor, defaultContextId, spaceOf } from "./tabs.ts";
 import { spaceIconChoices } from "./space-icons.ts";
+import { SpaceName } from "./space-name.ts";
 import { automaticIcon, icon, spaceIcon, spaceSymbol } from "./view.ts";
 
 const colors = ["#8b6cf6", "#3b82f6", "#22b07d", "#e29234", "#da5570", "#748091"];
@@ -197,6 +198,19 @@ export function spacesPopover(
 
     !creating
       ? [
+          h.div
+            .class("space-title")
+            .style({ "--context": color })
+            .children(
+              spaceIcon(h, current, selected),
+              SpaceName(h, {
+                key: id,
+                props: { label: current.label, disabled: false },
+                onEmit: {
+                  Renamed: ({ label }) => send(SpaceChange.cases.RenameSpace.make({ ...current, label })),
+                },
+              }),
+            ),
           swatches,
           picker(initialFocus),
           reset,

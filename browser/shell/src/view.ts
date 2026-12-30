@@ -40,6 +40,7 @@ const paths = {
   pin: "M9 4h6l-1 6 3 3H7l3-3Zm3 9v7",
   window: "M4 6h11v9H4Zm5 4h11v9H9Z",
   split: "M3 5h18v14H3ZM12 5v14",
+  pointer: "m5 3 14 7-6 2.5L10 19Z",
   lock: "M7 11V8a5 5 0 0 1 10 0v3M6 11h12v9H6Z",
   info: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Zm0-5v-5m0-3h.01",
   tab: "M4 5h16v14H4ZM4 9h16",

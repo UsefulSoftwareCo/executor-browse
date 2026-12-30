@@ -18,10 +18,13 @@
 #include "base/task/sequenced_task_runner.h"
 #include "build/build_config.h"
 #include "chrome/browser/devtools/devtools_window.h"
+#include "chrome/browser/executor/agent_tabs/agent_tab.h"
 #include "chrome/browser/executor/context_partition.h"
 #include "chrome/browser/printing/print_view_manager_common.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/resource_coordinator/tab_lifecycle_unit_external.h"
+#include "chrome/browser/sessions/session_service.h"
+#include "chrome/browser/sessions/session_service_factory.h"
 #include "chrome/browser/tab_list/tab_removed_reason.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
@@ -42,6 +45,7 @@
 #include "components/favicon/content/content_favicon_driver.h"
 #include "components/find_in_page/find_types.h"
 #include "components/prefs/scoped_user_pref_update.h"
+#include "components/sessions/content/session_tab_helper.h"
 #include "components/tabs/public/tab_interface.h"
 #include "components/url_formatter/url_fixer.h"
 #include "components/viz/common/frame_sinks/copy_output_result.h"
@@ -171,6 +175,9 @@ TabsBridge::TabsBridge(SquishyShellHost& host) : host_(host) {
   host_->browser()->GetTabStripModel()->AddObserver(this);
   ObserveZoom();
   ObserveLoads();
+  // The subscription ends with this.
+  agent_tabs_ = executor::AgentTab::AddChangedCallback(base::BindRepeating(
+      &TabsBridge::OnAgentTabChanged, base::Unretained(this)));
 }
 
 // TabStripModelObserver unregisters itself (the Browser may be mid-teardown).
@@ -283,7 +290,22 @@ base::DictValue TabsBridge::Snapshot(tabs::TabInterface* tab) {
       snapshot.Set("openerTabId", IdOf(opener));
     }
   }
-  snapshot.Set("lastActiveAt", JsTime(contents->GetLastActiveTime()));
+  // Chromium counts a tab's creation as its first use. For an agent's tab in
+  // the background that would make it the one the person used last.
+  snapshot.Set("lastActiveAt",
+               executor::AgentTab::IsUnseen(contents)
+                   ? 0.0
+                   : JsTime(contents->GetLastActiveTime()));
+  switch (executor::AgentTab::KindOf(contents)) {
+    case executor::AgentTab::Kind::kNone:
+      break;
+    case executor::AgentTab::Kind::kOpened:
+      snapshot.Set("agent", "opened");
+      break;
+    case executor::AgentTab::Kind::kBorrowed:
+      snapshot.Set("agent", "borrowed");
+      break;
+  }
   PageStatusBridge::AddToSnapshot(contents, snapshot);
   return snapshot;
 }
@@ -432,12 +454,36 @@ void TabsBridge::ObserveLoads() {
   });
 }
 
+void TabsBridge::OnAgentTabChanged(content::WebContents* contents) {
+  tabs::TabInterface* tab = tabs::TabInterface::MaybeGetFromContents(contents);
+  if (!tab || tab->GetBrowserWindowInterface() != host_->browser()) {
+    return;
+  }
+  NoteTabUpdated(contents);
+  // After a restart it is still the agent's (agent-tabs.patch).
+  if (executor::AgentTab::KindOf(contents) !=
+      executor::AgentTab::Kind::kOpened) {
+    return;
+  }
+  if (SessionService* sessions =
+          SessionServiceFactory::GetForProfileIfExisting(host_->profile())) {
+    sessions->AddTabExtraData(
+        sessions::SessionTabHelper::IdForWindowContainingTab(contents),
+        sessions::SessionTabHelper::IdForTab(contents),
+        executor::AgentTab::kSessionKey, "1");
+  }
+}
+
 void TabsBridge::OnTabStripModelChanged(
     TabStripModel* tab_strip_model,
     const TabStripModelChange& change,
     const TabStripSelectionChange& selection) {
   // Inserted, removed and replaced (discarded) contents.
   ObserveLoads();
+  if (change.type() == TabStripModelChange::kReplaced) {
+    executor::AgentTab::Transfer(change.GetReplace()->old_contents,
+                                 change.GetReplace()->new_contents);
+  }
   if (change.type() == TabStripModelChange::kRemoved) {
     for (const TabStripModelChange::RemovedTab& removed :
          change.GetRemove()->contents) {
@@ -1078,6 +1124,7 @@ void TabsBridge::MoveToContext(const base::DictValue& params,
     std::move(callback).Run(Error("The tab could not be moved"));
     return;
   }
+  executor::AgentTab::Transfer(contents, moved->GetContents());
   model->CloseWebContentsAt(model->GetIndexOfTab(tab),
                             TabCloseTypes::CLOSE_NONE);
   FlushAndRespond(std::move(callback), Ok(Snapshot(moved)), browser);

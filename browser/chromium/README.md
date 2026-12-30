@@ -12,7 +12,7 @@ the application version separately.
 ## Repository layout
 
 - `chromium_version.txt`: the Chromium version the stack applies to.
-- `series` lists 88 patches, applied in order with `patch -p1 -F0`.
+- `series` lists 89 patches, applied in order with `patch -p1 -F0`.
 - `patches/`: the patches. `squishy-shell.patch` and `squishy-sync.patch`
   hold only the hooks into Chromium's own files.
 - `src/`: Executor Browse's native sources, as plain files at their Chromium
@@ -22,6 +22,9 @@ the application version separately.
     (Views/Aura: X11, Wayland and headless), plus Windows (Views/Aura);
   - `chrome/browser/executor/squishy_sync/`: the sync client
     (`--malleable-sync-url`), macOS, Linux and Windows;
+  - `chrome/browser/executor/agent_tabs/`: which tabs agents opened or are
+    using, for the sidebar's Agents section. `agent-tabs.patch` keeps that
+    across a restart;
   - `chrome/browser/executor/malleable_config/`: the `config.json` reader
     both use;
   - `chrome/browser/ui/views/executor/tab_targets.{h,cc}`: tab target ids

@@ -323,15 +323,14 @@ it.live("Space buttons, keyboard shortcuts and drops stay scoped to this window"
       const personal = HtmlLocator.role("tab", { name: "Personal" });
       yield* play.click(personal);
       yield* play.expect(personal).toHaveAttribute("data-active", "true");
-      expect(play.root.get(label("Personal")).attrs?.title).toMatch(/^Personal \((Alt\+|⌥)3\)$/);
-      expect(play.root.get(Locator.className("space-header")).attrs?.title).toBe("Personal");
+      expect(play.root.get(label("Personal")).attrs?.title).toMatch(/^Personal \((Alt\+|⌥)3\)\nClick to rename or customize$/);
+      expect(play.root.all(Locator.text("Personal"))).toHaveLength(0);
       expect(play.root.model()?.activeSpaceId).toBe(contexts.personal);
       const selected = yield* listTabs;
       expect(Option.getOrThrow(Array.findFirst(selected, (tab) => tab.active)).id).toBe(mail.id);
 
       shortcut("space1");
       yield* TestHost.settle;
-      expect(play.root.get(Locator.className("space-header")).attrs?.title).toBe("Default");
       expect(play.root.all(Locator.text("No tabs", { exact: true }))).toHaveLength(1);
       yield* Effect.promise(() => Shell.invoke("tabs.setMuted", { tabId: mail.id, muted: true }));
       shortcut("nextTab");
