@@ -102,6 +102,8 @@ if (is_mac || is_linux || is_win) {
     ]
 
     sources = [
+      "extension_prompts.cc",
+      "extension_prompts.h",
       "indexeddb_sync.cc",
       "indexeddb_sync.h",
       "squishy_sync_main_extra_parts.cc",
@@ -155,6 +157,9 @@ if (is_mac || is_linux || is_win) {
       "//components/tabs:public",
       "//content/public/browser",
       "//crypto",
+      "//extensions/browser",
+      "//extensions/common",
+      "//extensions/common:common_constants",
       "//mojo/public/cpp/bindings",
       "//mojo/public/cpp/system",
       "//net",

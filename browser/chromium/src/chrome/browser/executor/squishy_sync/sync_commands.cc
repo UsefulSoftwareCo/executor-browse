@@ -17,6 +17,7 @@
 #include "chrome/browser/executor/agent_tabs/agent_tab.h"
 #include "chrome/browser/executor/context_partition.h"
 #include "chrome/browser/executor/squishy_sync/context_storage.h"
+#include "chrome/browser/executor/squishy_sync/extension_prompts.h"
 #include "chrome/browser/executor/squishy_sync/oauth_flow.h"
 #include "chrome/browser/executor/squishy_sync/page_eval.h"
 #include "chrome/browser/profiles/profile.h"
@@ -465,8 +466,13 @@ void RunSyncCommand(Profile* profile,
     params.Set("targetId", executor::PageTargetIdForTab(*tab));
     if (method == "browser_eval") {
       RunPageEval(profile, params, std::move(callback));
+    } else if (method == "browser_snapshot" &&
+               params.FindBool("prompts").value_or(false)) {
+      ListExtensionPrompts(contents, std::move(callback));
     } else if (method == "browser_snapshot") {
       RunPageSnapshot(profile, params, std::move(callback));
+    } else if (asked && method == "browser_action" && *asked == "pressPrompt") {
+      PressExtensionPrompt(contents, params, std::move(callback));
     } else {
       if (reuse) {
         params.Set("action", "navigate");
