@@ -159,6 +159,16 @@ class Keeper : public base::SupportsUserData::Data,
                        std::move(settings), std::move(done)));
   }
 
+  void TurnOff() {
+    if (!extensions::ExtensionRegistry::Get(profile_)->GetInstalledExtension(
+            kExtensionId)) {
+      starts_off_ = true;  // Still installing.
+      return;
+    }
+    extensions::ExtensionRegistrar::Get(profile_)->DisableExtension(
+        kExtensionId, {extensions::disable_reason::DISABLE_USER_ACTION});
+  }
+
   // extensions::ManagementPolicy::Provider:
   std::string GetDebugPolicyProviderName() const override {
     return "Executor Browse's bundled uBlock Origin";
@@ -284,18 +294,19 @@ class Keeper : public base::SupportsUserData::Data,
     if (!first) {
       return;
     }
-    for (const auto& extension :
-         extensions::ExtensionRegistry::Get(profile_)->enabled_extensions()) {
-      if (kOtherBlockers.contains(extension->id())) {
-        extensions::ExtensionRegistrar::Get(profile_)->DisableExtension(
-            kExtensionId, {extensions::disable_reason::DISABLE_USER_ACTION});
-        return;
-      }
+    if (starts_off_ ||
+        std::ranges::any_of(
+            extensions::ExtensionRegistry::Get(profile_)->enabled_extensions(),
+            [](const auto& extension) {
+              return kOtherBlockers.contains(extension->id());
+            })) {
+      TurnOff();
     }
   }
 
   const raw_ptr<Profile> profile_;
   std::vector<std::string> default_lists_;
+  bool starts_off_ = false;
   base::WeakPtrFactory<Keeper> weak_factory_{this};
 };
 
@@ -321,6 +332,12 @@ void ImportSettings(Profile* profile,
     return;
   }
   keeper->ImportSettings(std::move(settings), std::move(done));
+}
+
+void TurnOff(Profile* profile) {
+  if (auto* keeper = static_cast<Keeper*>(profile->GetUserData(kUserDataKey))) {
+    keeper->TurnOff();
+  }
 }
 
 }  // namespace bundled_ublock

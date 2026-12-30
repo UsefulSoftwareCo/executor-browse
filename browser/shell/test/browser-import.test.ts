@@ -698,3 +698,26 @@ it.effect("installs enabled extensions one by one without a review step and keep
     expect(page.text()).toContain("4 installed");
   }).pipe(Effect.provide(layer)),
 );
+
+it.effect("finishes when uBlock Origin's settings were all there was, and says that it stays off", () =>
+  Effect.gen(function* () {
+    const { page, click } = yield* mount({
+      "browserImport.inspect": () => [{ kind: "extensions", count: 1 }],
+      "browserImport.run": () => ({
+        source,
+        tabs: [],
+        extensions: [],
+        ublock: "imported",
+        ublockOff: true,
+        items: [{ kind: "extensions", imported: 0, skipped: 0 }],
+      }),
+    });
+
+    yield* click(pick);
+    yield* click(text("Import"));
+    expect(page.text()).toContain("Import complete");
+    expect(page.emitted).toEqual([Events.Finished()]);
+    yield* click(Locator.attr("aria-expanded", "false"));
+    expect(page.text()).toContain("Off, as in Google Chrome.");
+  }).pipe(Effect.provide(layer)),
+);

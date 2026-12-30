@@ -102,6 +102,8 @@ struct ImportData {
   // The source has uBlock Origin. Its settings are empty if there are none,
   // and missing if they could not be read.
   bool has_ublock = false;
+  // The person had every copy switched off.
+  bool ublock_off = false;
   std::optional<base::DictValue> ublock;
   std::vector<ImportAddress> addresses;
   std::map<std::string, int> omitted;

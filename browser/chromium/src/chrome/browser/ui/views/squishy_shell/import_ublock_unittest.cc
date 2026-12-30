@@ -142,6 +142,39 @@ TEST_F(UBlockImportTest, UsesTheCopyThatWasOn) {
   EXPECT_EQ(CountChromiumImport(source_).at("extensions"), 1);
 }
 
+TEST_F(UBlockImportTest, KnowsWhetherThePersonSwitchedItOff) {
+  const auto off = [&](const std::string& entry) {
+    const std::string json =
+        R"json({"extensions":{"settings":{"cjpalhdlnbpafiamejdnhcphjbkeiagm":{
+          "location":1,"from_webstore":true,)json" +
+        entry + "}}}}";
+    Preferences(json.c_str());
+    ImportData data;
+    ReadChromiumImport(source_, data);
+    EXPECT_TRUE(data.has_ublock);
+    return data.ublock_off;
+  };
+  EXPECT_FALSE(off(R"("disable_reasons":[])"));
+  EXPECT_TRUE(off(R"("disable_reasons":[1])"));
+  EXPECT_TRUE(off(R"("disable_reasons":1)"));
+  EXPECT_TRUE(off(R"("state":0)"));
+  EXPECT_TRUE(off(R"("blacklist_state":1)"));
+  // Chrome does this by itself, for the old manifest version.
+  EXPECT_FALSE(off(R"("disable_reasons":[8388608])"));
+  EXPECT_FALSE(off(R"("disable_reasons":8388608)"));
+  EXPECT_TRUE(off(R"("disable_reasons":[1,8388608])"));
+
+  // One copy that is on is enough.
+  Preferences(R"json({"extensions":{"settings":{
+    "blockjmkbacgjkknlgpkjjiijinjdanf":{"location":5,"disable_reasons":[]},
+    "cjpalhdlnbpafiamejdnhcphjbkeiagm":{"location":1,"from_webstore":true,
+      "disable_reasons":[1]}
+  }}})json");
+  ImportData data;
+  ReadChromiumImport(source_, data);
+  EXPECT_FALSE(data.ublock_off);
+}
+
 TEST_F(UBlockImportTest, IgnoresWhatAnUninstalledCopyLeftBehind) {
   Write(kStore, {{"user-filters", R"("old.test##.ad")"}});
   Preferences(R"json({"extensions":{"settings":{

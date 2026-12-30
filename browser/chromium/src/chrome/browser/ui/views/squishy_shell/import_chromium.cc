@@ -222,6 +222,18 @@ bool IsDisabled(const base::DictValue& extension) {
          extension.FindInt("state").value_or(1) != 1;
 }
 
+// Newer Chrome switches uBlock Origin off by itself, for its old manifest
+// version. That was not the person's choice.
+bool IsOnlyOutdated(const base::DictValue& extension) {
+  constexpr int kUnsupportedManifestVersion = 1 << 23;
+  const auto* reasons = extension.FindList("disable_reasons");
+  return reasons
+             ? reasons->size() == 1 &&
+                   reasons->front() == kUnsupportedManifestVersion
+             : extension.FindInt("disable_reasons") ==
+                   kUnsupportedManifestVersion;
+}
+
 // The name for a list of extensions. Preferences keep the manifest of a store
 // extension only. An unpacked one goes by its folder's name: its files can be
 // in a place that makes the system ask for access, so they are not opened.
@@ -247,6 +259,7 @@ struct ExtensionLists {
   std::vector<ImportLeftOut> left_out;
   // The copies of uBlock Origin, and whether each was on.
   std::vector<std::pair<std::string, bool>> ublock;
+  bool ublock_off = true;
   int omitted = 0;
 };
 
@@ -299,7 +312,11 @@ std::optional<ExtensionLists> ReadExtensions(const base::FilePath& dir) {
     if (IsUBlockOrigin(id)) {
       // An entry without a location is what an uninstalled one leaves behind.
       if (location || store) {
-        lists.ublock.emplace_back(id, !disabled && !IsBlocked(extension));
+        const bool blocked = IsBlocked(extension);
+        lists.ublock.emplace_back(id, !disabled && !blocked);
+        if (!blocked && (!disabled || IsOnlyOutdated(extension))) {
+          lists.ublock_off = false;
+        }
       }
       continue;
     }
@@ -456,6 +473,7 @@ void ReadSelected(const ImportSource& source,
   if (source.kinds.contains("extensions")) {
     if (auto lists = ReadExtensions(source.path)) {
       data.has_ublock = !lists->ublock.empty();
+      data.ublock_off = data.has_ublock && lists->ublock_off;
       if (read_ublock && data.has_ublock) {
         data.ublock = ReadUBlock(source.path, *lists);
       }

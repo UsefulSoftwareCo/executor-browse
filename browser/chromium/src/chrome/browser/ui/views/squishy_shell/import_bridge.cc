@@ -196,6 +196,7 @@ struct ExtensionResults {
   // What became of uBlock Origin's settings: "imported", "none" or "failed".
   // Empty if the source doesn't have it.
   std::string ublock;
+  bool ublock_off = false;
 };
 
 void Finish(RpcCallback callback,
@@ -229,6 +230,7 @@ void Finish(RpcCallback callback,
                     .Set("items", std::move(items));
   if (!extensions.ublock.empty()) {
     result.Set("ublock", std::move(extensions.ublock));
+    result.Set("ublockOff", extensions.ublock_off);
   }
   std::move(callback).Run(Ok(std::move(result)));
 }
@@ -412,6 +414,10 @@ void ImportBridge::Apply(
     }
   }
   const bool has_ublock = data.has_ublock;
+  extensions.ublock_off = data.ublock_off;
+  if (data.ublock_off) {
+    bundled_ublock::TurnOff(host_->profile());
+  }
   auto settings = std::move(data.ublock);
   auto apply = base::BindOnce(
       [](base::WeakPtr<ImportBridge> self, RpcCallback cb, ImportSource from,

@@ -65,6 +65,8 @@ export const ImportResult = S.Struct({
   leftOut: S.optionalKey(S.Array(ImportLeftOut)),
   /** What became of uBlock Origin's settings, if the source browser has it. */
   ublock: S.optionalKey(S.Literals(["imported", "none", "failed"])),
+  /** It was switched off there, so it is off here too. */
+  ublockOff: S.optionalKey(S.Boolean),
 });
 
 export type ImportResult = typeof ImportResult.Type;

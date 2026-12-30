@@ -461,6 +461,33 @@ if (process.env.HELIUM) {
     assert.equal((await shell.invoke("browserImport.run", { id: found.id, kinds: ["extensions"] })).ublock, "imported");
     await poll("the same again", async () => !(await site(browser)).promo);
     await browser.close();
+
+    // Someone who had it off there gets their settings, and it stays off.
+    for (const name of ["Preferences", "Secure Preferences"]) {
+      const file = path.join(source, "Default", name);
+      const preferences = JSON.parse(await readFile(file, "utf8"));
+      const entry = preferences.extensions?.settings?.[new URL(helium).host];
+      if (entry) {
+        entry.disable_reasons = [1];
+        await writeFile(file, JSON.stringify(preferences));
+      }
+    }
+    browser = await launch(profile("import-off"), { desktop: true });
+    await browser.ready();
+    const quiet = await browser.shell();
+    const off = await quiet.invoke("browserImport.run", { id: found.id, kinds: ["extensions"] });
+    assert.deepEqual([off.ublock, off.ublockOff], ["imported", true]);
+    await poll("switched off", async () => !(await site(browser)).blocked);
+    await browser.close();
+    browser = await launch(profile("import-off"), { desktop: true });
+    await sleep(8000);
+    assert(!(await site(browser)).blocked);
+    await setEnabled(browser, true);
+    await poll("imported settings once it is on", async () => {
+      const news = await site(browser);
+      return news.blocked && !news.promo;
+    });
+    await browser.close();
   };
 }
 

@@ -131,8 +131,7 @@ function completed(result: ImportResult) {
   return (
     failed(result).length === 0 &&
     (Array.some(result.items, (item) => item.kind !== "extensions" && item.imported + item.skipped > 0) ||
-      (result.extensions.length > 0 &&
-        Array.some(result.extensions, (entry) => entry.installed === true) &&
+      ((result.ublock === "imported" || Array.some(result.extensions, (entry) => entry.installed === true)) &&
         pending(result).length === 0))
   );
 }
@@ -167,6 +166,7 @@ function report(state: typeof State.cases.Importing.Type, result?: ImportResult)
     extensions: from?.extensions ?? [],
     ...(from?.leftOut !== undefined && { leftOut: from.leftOut }),
     ...(from?.ublock !== undefined && { ublock: from.ublock }),
+    ...(from?.ublockOff !== undefined && { ublockOff: from.ublockOff }),
   };
 }
 
@@ -382,7 +382,13 @@ function results(h: H, state: typeof State.cases.Report.Type) {
               ),
             list.panel(h.div.class("import-extensions"))?.children(
               result.ublock !== undefined &&
-                note(h, "ublock", "uBlock Origin", ublockNotes[result.ublock]),
+                note(
+                  h,
+                  "ublock",
+                  "uBlock Origin",
+                  ublockNotes[result.ublock] +
+                    (result.ublockOff === true ? " Off, as in " + state.source.name + "." : ""),
+                ),
               result.extensions.length > 0 && h.p("Select a name to open the Chrome Web Store."),
               Array.map(result.extensions, ({ id, name, installed, disabled }) =>
                 h.div
@@ -482,7 +488,8 @@ function headline(state: State) {
     return "Review extensions";
   }
 
-  return Array.some(extensions, (entry) => entry.installed === true) ||
+  return state.result.ublock === "imported" ||
+    Array.some(extensions, (entry) => entry.installed === true) ||
     Array.some(items, (item) => item.kind !== "extensions" && item.imported > 0)
     ? "Import complete"
     : "No new items";

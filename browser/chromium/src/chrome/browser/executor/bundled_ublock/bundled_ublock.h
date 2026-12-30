@@ -30,6 +30,10 @@ void ImportSettings(Profile* profile,
                     base::DictValue settings,
                     base::OnceCallback<void(bool)> done);
 
+// Switches uBlock Origin off the way a person does, for one who had it off in
+// the browser they come from.
+void TurnOff(Profile* profile);
+
 }  // namespace bundled_ublock
 
 #endif  // CHROME_BROWSER_EXECUTOR_BUNDLED_UBLOCK_BUNDLED_UBLOCK_H_
