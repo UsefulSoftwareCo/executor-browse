@@ -56,7 +56,18 @@ diff --git a/chrome/browser/webauthn/chrome_authenticator_request_delegate.cc b/
  #include "components/trusted_vault/frontend_trusted_vault_connection.h"
  #include "components/user_prefs/user_prefs.h"
  #include "components/webauthn/content/browser/immediate_request_rate_limiter.h"
-@@ -138,10 +137,7 @@
+@@ -130,18 +129,15 @@
+ 
+ namespace {
+ 
+-// Executor Browser: whether the frame's tab is held by an agent session
+-// (opened or borrowed) and the person's own input in it did not start the
+-// request (agent_input_attribution.h).
++// Executor Browser: whether the frame's tab is an agent's (opened or borrowed,
++// in a session or through the sync client) and the person's own input in it did
++// not start the request (agent_input_attribution.h).
+ bool IsAgentSessionRequest(content::RenderFrameHost* render_frame_host) {
+   content::WebContents* web_contents =
        render_frame_host
            ? content::WebContents::FromRenderFrameHost(render_frame_host)
            : nullptr;

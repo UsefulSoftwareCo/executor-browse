@@ -1694,13 +1694,19 @@ void SquishyShellHost::OnAddNewContents(content::WebContents* source,
   // not input, so theirs must also have come after its latest action.
   const std::optional<base::TimeTicks> person_input =
       executor::PersonInputTime(source);
-  if (executor::AgentTab::KindOf(source) == executor::AgentTab::Kind::kOpened &&
+  const executor::AgentTab::Kind kind = executor::AgentTab::KindOf(source);
+  if (kind != executor::AgentTab::Kind::kNone &&
       !(person_input &&
         *person_input > executor::AgentTab::LastActionTime(source))) {
-    executor::AgentTab::MarkOpened(new_contents);
-    // A person on another tab stays there.
-    if (source != browser()->GetTabStripModel()->GetActiveWebContents()) {
-      *disposition = WindowOpenDisposition::NEW_BACKGROUND_TAB;
+    if (kind == executor::AgentTab::Kind::kBorrowed) {
+      // The person's tab, so the new one is theirs too, and only borrowed.
+      executor::AgentTab::NoteAction(new_contents);
+    } else {
+      executor::AgentTab::MarkOpened(new_contents);
+      // A person on another tab stays there.
+      if (source != browser()->GetTabStripModel()->GetActiveWebContents()) {
+        *disposition = WindowOpenDisposition::NEW_BACKGROUND_TAB;
+      }
     }
   }
   std::optional<std::string> opener_tab_id;

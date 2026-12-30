@@ -20,9 +20,14 @@ const log = join(profile, "browser.log");
 
 const server = createServer((req, res) => {
   res.setHeader("Content-Type", "text/html; charset=utf-8");
-  res.end(`<!doctype html><title>${req.url.slice(1)}</title><body>
+  const name = req.url.slice(1);
+  if (name === "opens") {
+    return res.end(`<!doctype html><title>opens</title><a id="link" target="_blank" href="/child">open</a>`);
+  }
+  res.end(`<!doctype html><title>${name}</title><body>
     <button id="ask" style="position:fixed;inset:0;width:100%" onclick="document.title+=' asked';navigator.credentials.get({publicKey:{
-      challenge:new Uint8Array(32),rpId:'localhost',timeout:60000,allowCredentials:[]}}).catch(()=>{})">Sign in with a passkey</button></body>`);
+      challenge:new Uint8Array(32),rpId:'localhost',timeout:60000,allowCredentials:[]}}).catch(()=>{})">Sign in with a passkey</button>
+    <script>if (document.title === "child") setTimeout(() => ask.onclick(), 1500)</script></body>`);
 });
 
 async function wait(name, check) {
@@ -142,6 +147,13 @@ try {
   await delay(1000);
   const persons = await logged("shared", async () => realClick(...(await middle())));
   check("the person's own click in an agent's tab looks for a phone", phone(persons));
+  await invoke("tabs.create", { url: url + "opens", active: true });
+  await titled("opens");
+  const opens = (await tool("list_tabs")).tabs.find((tab) => tab.url.endsWith("/opens"));
+  const child = await logged("child", () =>
+    tool("action", { tabId: opens.tabId, action: "click", selector: "#link" }),
+  );
+  check("a tab an agent opens from the person's tab never looks for a phone", !phone(child));
   if (process.env.SHOW_LOG) console.log("mine:\n" + mine + "\nagent:\n" + theirs + "\nshared:\n" + persons);
   assert.ok(!failed, "see above");
 } finally {
