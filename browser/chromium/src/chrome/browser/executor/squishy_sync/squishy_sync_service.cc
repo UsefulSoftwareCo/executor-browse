@@ -1710,10 +1710,16 @@ void SquishySyncService::StopSyncing(const SiteId& id) {
   site.apply_retry_timer.Stop();
   site.queued_update.reset();
   site.pushing.reset();
-  site.idb_in_flight.clear();
   site.dirty = false;
   site.applying.reset();
   site.apply_retries = 0;
+  // Their answer is no longer listened for.
+  for (const std::string& origin : std::exchange(site.idb_in_flight, {})) {
+    indexeddb_->OnIndexedDbRejected(base::DictValue()
+                                        .Set("contextId", id.first)
+                                        .Set("origin", origin)
+                                        .Set("message", "the site stays here"));
+  }
   ScheduleStateWrite(/*immediate=*/true);
   AnswerFlushes(site, id, /*flushed=*/false);
 }
