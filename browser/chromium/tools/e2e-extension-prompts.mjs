@@ -27,6 +27,7 @@ const html = `<!doctype html><meta charset="utf-8"><title>Stand-in</title><body>
     <button data-say="other">Use passkey other@example.test</button>
     <button disabled>Not now</button><button id="grow">Add one above</button>
     <script src="/prompt.js"></script></body>`;
+const sites = ["http://localhost/*", "http://127.0.0.1/*"];
 const files = {
   "manifest.json": JSON.stringify({
     manifest_version: 3,
@@ -34,8 +35,8 @@ const files = {
     version: "1.0",
     ...(process.env.EXTENSION_KEY && { key: process.env.EXTENSION_KEY }),
     background: { service_worker: "background.js" },
-    content_scripts: [{ matches: ["http://localhost/*"], js: ["content.js"], run_at: "document_start" }],
-    web_accessible_resources: [{ resources: [path, box, "other.html"], matches: ["http://localhost/*"] }],
+    content_scripts: [{ matches: sites, js: ["content.js"], run_at: "document_start", all_frames: true }],
+    web_accessible_resources: [{ resources: [path, box, "other.html"], matches: sites }],
   }),
   "background.js": `chrome.runtime.onMessage.addListener((message, sender) => chrome.tabs.sendMessage(sender.tab.id, message));`,
   "content.js": `
@@ -73,6 +74,11 @@ for (const [name, content] of Object.entries(files)) await writeFile(join(extens
 const server = createServer((req, res) => {
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   if (req.url === "/frame") return res.end("<button>a frame of the page</button>");
+  // A frame of another site asks for a sign-in of its own.
+  if (req.url.startsWith("/asks"))
+    return res.end(`<script>setTimeout(() => postMessage({ show: decodeURIComponent(location.search.slice(1)) }, origin), 1000)</script>`);
+  if (req.url === "/embeds")
+    return res.end(`<!doctype html><title>embeds</title><iframe style="width:600px;height:400px" src="http://127.0.0.1:${server.address().port}/asks?${encodeURIComponent(path)}"></iframe>`);
   res.end(`<!doctype html><title>${req.url.slice(1)}</title><body>
     <iframe src="http://127.0.0.1:${server.address().port}/frame"></iframe>
     <div onclick="document.title='the page got the click'" style="position:fixed;inset:0;z-index:2147483647"></div>
@@ -209,6 +215,15 @@ try {
   check("presses the right button, under the page's own box", pressed.pressed && pressed.gone, pressed);
   check("the extension took it as a real click", (await wait("the answer", sign.title)) === "signed in as agent", await sign.title());
   check("the person's tab stayed in front", (await front()) === "mine", await front());
+
+  const { tabId } = await tool("open_tab", { url: url + "embeds", active: false });
+  const [foreign] = await wait("the other site's prompt", async () => {
+    const { prompts } = await tool("snapshot", { tabId, prompts: true });
+    return prompts.length && prompts;
+  });
+  check("a prompt over a frame of another site stays closed", foreign.kind === "closed" && !foreign.buttons, foreign);
+  const blocked = await tool("action", { tabId, action: "pressPrompt", origin, prompt: foreign.id, ref: 0, label: agent }).catch((error) => String(error.message));
+  check("and can't be pressed", /nothing was pressed/.test(blocked), blocked);
 
   if (real) {
     const closed = await show("closed", "other.html");

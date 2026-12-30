@@ -27,7 +27,7 @@ namespace squishy_sync {
 
 // Whether agents may read and use the extension page at `url`. Everything a
 // password manager shows is closed to them except its sign-in prompts, since
-// its menus can hold passwords.
+// its menus can hold passwords. So is any prompt over a frame of another site.
 enum class PromptAccess { kOpen, kSignInOnly, kClosed };
 PromptAccess PromptAccessFor(const GURL& url);
 

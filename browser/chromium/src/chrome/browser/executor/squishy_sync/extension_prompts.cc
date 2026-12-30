@@ -36,6 +36,7 @@
 #include "ui/gfx/geometry/point_f.h"
 #include "ui/gfx/geometry/size.h"
 #include "url/gurl.h"
+#include "url/origin.h"
 
 namespace squishy_sync {
 
@@ -54,7 +55,9 @@ constexpr int kMaxPrompts = 8;
 // A password manager ignores a click on a prompt that only just came up, and
 // a tab out of sight needs a moment to draw.
 constexpr base::TimeDelta kDrawFirst = base::Milliseconds(600);
-constexpr base::TimeDelta kLookAgain = base::Milliseconds(700);
+// How often, and how long, to look whether a pressed prompt has gone.
+constexpr base::TimeDelta kLookAgain = base::Milliseconds(200);
+constexpr base::TimeDelta kGoneWithin = base::Seconds(3);
 constexpr base::TimeDelta kTimeout = base::Seconds(10);
 
 // Lists what the prompt says and its buttons, or with an index finds one.
@@ -145,6 +148,20 @@ std::string OriginOf(content::WebContents* contents) {
   return contents->GetPrimaryMainFrame()->GetLastCommittedOrigin().Serialize();
 }
 
+// What agents may do with the prompt in `frame`. One over a frame of another
+// site is closed to them: the site they check is the page's, and such a frame
+// could ask for an account of its own.
+PromptAccess AccessTo(content::RenderFrameHost* frame) {
+  const url::Origin& page = frame->GetMainFrame()->GetLastCommittedOrigin();
+  for (content::RenderFrameHost* parent = frame->GetParent(); parent;
+       parent = parent->GetParent()) {
+    if (!parent->GetLastCommittedOrigin().IsSameOriginWith(page)) {
+      return PromptAccess::kClosed;
+    }
+  }
+  return PromptAccessFor(frame->GetLastCommittedURL());
+}
+
 std::string_view KindOf(PromptAccess access, const base::DictValue& page) {
   if (access == PromptAccess::kOpen) {
     return "prompt";
@@ -192,7 +209,7 @@ class PromptList : public content::WebContentsObserver {
         continue;
       }
       const GURL& url = frame->GetLastCommittedURL();
-      const PromptAccess access = PromptAccessFor(url);
+      const PromptAccess access = AccessTo(frame);
       const extensions::Extension* extension =
           extensions::ExtensionRegistry::Get(frame->GetBrowserContext())
               ->enabled_extensions()
@@ -315,8 +332,7 @@ class PromptPress : public content::WebContentsObserver {
       return nullptr;
     }
     content::RenderFrameHost* frame = FindPrompt(web_contents(), prompt_);
-    if (!frame || PromptAccessFor(frame->GetLastCommittedURL()) ==
-                      PromptAccess::kClosed) {
+    if (!frame || AccessTo(frame) == PromptAccess::kClosed) {
       Fail("That prompt is gone, so nothing was pressed");
       return nullptr;
     }
@@ -338,7 +354,7 @@ class PromptPress : public content::WebContentsObserver {
     }
     const GURL& url = frame->GetLastCommittedURL();
     const std::string_view kind =
-        PasswordManagerKind(url, PromptAccessFor(url), *page);
+        PasswordManagerKind(url, AccessTo(frame), *page);
     if (kind == "closed" || (kind == "save-passkey") != save_) {
       Fail(save_ ? "That prompt doesn't save a passkey, so nothing was pressed"
                  : "That prompt isn't for agents, so nothing was pressed");
@@ -359,6 +375,7 @@ class PromptPress : public content::WebContentsObserver {
     Click(frame->GetRenderWidgetHost(),
           gfx::PointF(static_cast<float>(*x) * scale,
                       static_cast<float>(*y) * scale));
+    pressed_at_ = base::TimeTicks::Now();
     step_.Start(FROM_HERE, kLookAgain, this, &PromptPress::Pressed);
   }
 
@@ -389,9 +406,14 @@ class PromptPress : public content::WebContentsObserver {
   }
 
   void Pressed() {
+    const bool gone = FindPrompt(web_contents(), prompt_) == nullptr;
+    if (!gone && base::TimeTicks::Now() - pressed_at_ < kGoneWithin) {
+      step_.Start(FROM_HERE, kLookAgain, this, &PromptPress::Pressed);
+      return;
+    }
     base::DictValue result;
     result.Set("pressed", true);
-    result.Set("gone", FindPrompt(web_contents(), prompt_) == nullptr);
+    result.Set("gone", gone);
     Answer(base::Value(std::move(result)));
   }
 
@@ -423,6 +445,7 @@ class PromptPress : public content::WebContentsObserver {
   const bool save_;
   CommandCallback callback_;
   base::ScopedClosureRunner drawn_;
+  base::TimeTicks pressed_at_;
   base::OneShotTimer timeout_;
   base::OneShotTimer step_;
   base::WeakPtrFactory<PromptPress> weak_factory_{this};
