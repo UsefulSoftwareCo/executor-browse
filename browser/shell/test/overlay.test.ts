@@ -372,8 +372,33 @@ it.effect("a notification names its extension or site, and closes by itself unle
       yield* wait(1.1);
       expect(cards()).toHaveLength(0);
 
+      // The pointer and the keyboard hold different cards at the same time.
+      yield* show({ id: "pointer", requireInteraction: false });
+      yield* show({ id: "keyboard", requireInteraction: false });
+      Locator.fire(cards()[0], "pointerenter");
+      Locator.fire(cards()[1], "focusin");
+      yield* TestHost.settle;
+      yield* wait(60);
+      expect(cards()).toHaveLength(2);
+      Locator.fire(cards()[1], "focusout");
+      yield* TestHost.settle;
+      yield* wait(6.1);
+      expect(root.text()).toContain("Title pointer");
+      expect(cards()).toHaveLength(1);
+
+      // Closed while held: the next one with that id is not.
+      Locator.fire(root.get(label("Dismiss notification Title pointer")), "click");
+      yield* TestHost.settle;
+      yield* show({ id: "pointer", requireInteraction: false });
+      yield* wait(6.1);
+      expect(cards()).toHaveLength(0);
+
       // Closing by itself is not the person closing it.
-      expect(paramsOf(calls, "notifications.close")).toEqual([{ id: "stay" }, { id: "unknown" }]);
+      expect(paramsOf(calls, "notifications.close")).toEqual([
+        { id: "stay" },
+        { id: "unknown" },
+        { id: "pointer" },
+      ]);
       expect(paramsOf(calls, "notifications.click")).toEqual([]);
     }).pipe(Effect.provide(services(layer)));
   }),

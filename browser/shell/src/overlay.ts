@@ -109,8 +109,9 @@ const Model = S.Struct({
   reloadPending: S.Boolean,
   permissions: S.Array(Events.PermissionRequested),
   notifications: S.Array(Events.NotificationCreated),
-  /** The one under the pointer or with the keyboard focus. It does not close by itself. */
-  heldNotification: S.NullOr(S.String),
+  /** The ones under the pointer and with the keyboard focus. They do not close by themselves. */
+  hoveredNotification: S.NullOr(S.String),
+  focusedNotification: S.NullOr(S.String),
   dialog: S.NullOr(Events.DialogRequested),
   prompt: S.String,
   serial: S.Int,
@@ -207,6 +208,17 @@ function findVisible(m: Model, tabs: readonly Shell.Tab[]) {
 /** How long the zoom pill shows after the latest zoom. */
 export const zoomLifetime = Duration.millis(1400);
 export const notificationLifetime = Duration.seconds(6);
+
+/** A removed card gets no pointer or focus event, so whatever held it ends here. */
+const withNotifications = (m: Model, notifications: Model["notifications"]): Model => {
+  const still = (id: string | null) => (Array.some(notifications, (item) => item.id === id) ? id : null);
+  return {
+    ...m,
+    notifications,
+    hoveredNotification: still(m.hoveredNotification),
+    focusedNotification: still(m.focusedNotification),
+  };
+};
 
 /** Which extension sent a notification, by its origin. */
 const extensionId = (origin: string) => /^chrome-extension:\/\/([a-p]{32})\b/.exec(origin)?.[1];
@@ -668,7 +680,8 @@ const OverlayRoot = Html.component({
       reloadPending: false,
       permissions: [],
       notifications: [],
-      heldNotification: null,
+      hoveredNotification: null,
+      focusedNotification: null,
       dialog: null,
       prompt: "",
       serial: 0,
@@ -746,7 +759,10 @@ const OverlayRoot = Html.component({
       ...Array.map(
         Array.filter(
           model.notifications,
-          (item) => item.requireInteraction === false && item.id !== model.heldNotification,
+          (item) =>
+            item.requireInteraction === false &&
+            item.id !== model.hoveredNotification &&
+            item.id !== model.focusedNotification,
         ),
         ({ id, title, body }) =>
           Subscription.make("overlay/notification", JSON.stringify([id, title, body]), () =>
@@ -1508,24 +1524,27 @@ const OverlayRoot = Html.component({
             ...m,
             permissions: Array.filter(m.permissions, (item) => item.requestId !== requestId),
           }),
-        Notification: ({ event }) => ({
-          ...m,
+        Notification: ({ event }) =>
           // One with the same id replaces the earlier one.
-          notifications: Array.takeRight(
-            [...Array.filter(m.notifications, (item) => item.id !== event.id), event],
-            4,
+          withNotifications(
+            m,
+            Array.takeRight([...Array.filter(m.notifications, (item) => item.id !== event.id), event], 4),
           ),
-        }),
-        NotificationHold: ({ id }) => ({ ...m, heldNotification: id }),
+        NotificationHover: ({ id }) => ({ ...m, hoveredNotification: id }),
+        NotificationFocus: ({ id }) => ({ ...m, focusedNotification: id }),
         // Only the card goes. The system's own notification stays, and the sender is not told it was closed.
-        NotificationExpire: ({ id }) => ({
-          ...m,
-          notifications: Array.filter(m.notifications, (item) => item.id !== id),
-        }),
-        Notify: ({ id, action }) =>
-          $.set({ ...m, notifications: Array.filter(m.notifications, (item) => item.id !== id) }).run(
-            report(Shell.NotificationAction.make({ id, action })),
+        NotificationExpire: ({ id }) =>
+          withNotifications(
+            m,
+            Array.filter(m.notifications, (item) => item.id !== id),
           ),
+        Notify: ({ id, action }) =>
+          $.set(
+            withNotifications(
+              m,
+              Array.filter(m.notifications, (item) => item.id !== id),
+            ),
+          ).run(report(Shell.NotificationAction.make({ id, action }))),
         Dialog: ({ event }) =>
           $.set({ ...m, dialog: event, prompt: event.defaultPrompt ?? "" }).run(
             HtmlCommand.focus(promptInput, () => Component.noop),
@@ -1716,10 +1735,10 @@ const OverlayRoot = Html.component({
           return h.section
             .key("n" + notification.id)
             .class("toast", "notification", "glass")
-            .on("pointerenter", OverlayMsg.NotificationHold({ id: notification.id }))
-            .on("pointerleave", OverlayMsg.NotificationHold({ id: null }))
-            .on("focusin", OverlayMsg.NotificationHold({ id: notification.id }))
-            .on("focusout", OverlayMsg.NotificationHold({ id: null }))
+            .on("pointerenter", OverlayMsg.NotificationHover({ id: notification.id }))
+            .on("pointerleave", OverlayMsg.NotificationHover({ id: null }))
+            .on("focusin", OverlayMsg.NotificationFocus({ id: notification.id }))
+            .on("focusout", OverlayMsg.NotificationFocus({ id: null }))
             .children(
               h.button
                 .class("notification-body")
