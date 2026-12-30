@@ -12,7 +12,7 @@ the application version separately.
 ## Repository layout
 
 - `chromium_version.txt`: the Chromium version the stack applies to.
-- `series` lists 89 patches, applied in order with `patch -p1 -F0`.
+- `series` lists 90 patches, applied in order with `patch -p1 -F0`.
 - `patches/`: the patches. `squishy-shell.patch` and `squishy-sync.patch`
   hold only the hooks into Chromium's own files.
 - `src/`: Executor Browse's native sources, as plain files at their Chromium
@@ -338,6 +338,7 @@ The brave patches (MPL-2.0: importer, MRU tab cycling) are dropped too.
     `fix-agent-menu-close-reported`, `fix-agent-download-temp-dir`,
     `fix-devtools-*`, `fix-permission-allow-this-time-offered`,
     `fix-webauthn-agent-tabs-no-bluetooth`, `fix-minimized-capture-active-tab`,
+    `fix-agent-tabs-native-prompts`,
     `fix-stitched-capture-overflow`, `fix-context-menu-reload-own-tab`,
     `fix-list-commands-window-state`, `fix-child-widgets-off-space`,
     `fix-advertise-agents-feature`, `executor-test-hooks`.
@@ -351,7 +352,8 @@ Which patches need `agent-sessions`:
   - `agent-input-attribution`: what the person's own input opens is theirs;
   - `fix-agent-activation-leaks`, `fix-agent-background-tab-blockers`,
     `fix-agent-tab-modal-no-activation`,
-    `fix-agent-webauthn-sheet-no-activation`, `fix-agent-beforeunload-tab-modal`,
+    `fix-agent-webauthn-sheet-no-activation`, `fix-agent-tabs-native-prompts`,
+    `fix-agent-beforeunload-tab-modal`,
     `agent-downloads`;
   - `context-partition` and `squishy-sync`, which patch `agent_tabs.{h,cc}`.
 - **`agents-sessions-internal`** is kept with its settings-page files removed
