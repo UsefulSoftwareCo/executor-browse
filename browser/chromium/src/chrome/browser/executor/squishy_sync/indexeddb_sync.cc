@@ -1037,6 +1037,18 @@ void IndexedDbSync::OnLeaseGranted(const OriginKey& key) {
   }
 }
 
+void IndexedDbSync::OfferAgain(const OriginKey& key) {
+  Origin& origin = OriginFor(key);
+  Watch(key.first);
+  origin.revision = 0;
+  origin.files.reset();
+  origin.dirty = true;
+  ++origin.generation;
+  if (!origin.running) {
+    ScheduleUpload(key, kQuietPeriod);
+  }
+}
+
 void IndexedDbSync::Flush(const OriginKey& key, base::OnceClosure done) {
   Origin& origin = OriginFor(key);
   origin.flush_waiters.push_back(std::move(done));

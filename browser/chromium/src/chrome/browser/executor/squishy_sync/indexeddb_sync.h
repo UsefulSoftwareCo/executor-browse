@@ -129,6 +129,10 @@ class IndexedDbSync : public storage::mojom::IndexedDBObserver {
   // it yet, local data (from before sync) is uploaded.
   void OnLeaseGranted(const OriginKey& key);
 
+  // The hub erased the origin's manifest and files, and may have them again:
+  // local data is uploaded, even if it did not change since.
+  void OfferAgain(const OriginKey& key);
+
   // The origin's lease is leaving this device (handoff or last tab closed):
   // its unsynced changes are snapshotted now, closing open connections, and
   // `done` runs once their manifest is sent (the hub handles it before

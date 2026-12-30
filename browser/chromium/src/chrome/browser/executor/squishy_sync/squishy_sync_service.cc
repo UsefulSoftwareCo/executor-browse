@@ -1726,8 +1726,14 @@ void SquishySyncService::SetLocalSites(std::set<std::string> sites) {
       site.kept = true;
       StopSyncing(id);
     } else if (std::exchange(site.kept, false)) {
-      // The daemon erased its copy: offer the site again, even unchanged.
+      // The daemon erased its copy and the files it named: offer the site
+      // again, even unchanged.
       site.fingerprint.clear();
+      site.native_idb.clear();
+      site.opfs_manifests.clear();
+      for (const std::string& origin : site.origins) {
+        indexeddb_->OfferAgain({id.first, origin});
+      }
       // An explicit choice. A sign-in tied to this device is found again.
       reported |= std::exchange(site.device_bound, false);
       site.dirty = VaultOf(id.first).has_value();
