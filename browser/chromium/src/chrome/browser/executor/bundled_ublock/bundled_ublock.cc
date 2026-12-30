@@ -19,6 +19,7 @@
 #include "base/functional/bind.h"
 #include "base/logging.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/one_shot_event.h"
 #include "base/path_service.h"
@@ -29,12 +30,15 @@
 #include "build/build_config.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/executor/bundled_ublock/ublock_details.h"
+#include "chrome/browser/executor/bundled_ublock/ublock_settings.h"
 #include "chrome/browser/profiles/profile.h"
 #include "components/crx_file/crx_verifier.h"
 #include "components/value_store/value_store.h"
 #include "components/value_store/value_store_factory_impl.h"
 #include "extensions/browser/api/storage/backend_task_runner.h"
 #include "extensions/browser/api/storage/settings_namespace.h"
+#include "extensions/browser/api/storage/storage_area_namespace.h"
+#include "extensions/browser/api/storage/storage_frontend.h"
 #include "extensions/browser/api/storage/value_store_util.h"
 #include "extensions/browser/crx_file_info.h"
 #include "extensions/browser/crx_installer.h"
@@ -134,6 +138,37 @@ class Keeper : public base::SupportsUserData::Data,
                                                    weak_factory_.GetWeakPtr()));
   }
 
+  void ImportSettings(base::DictValue settings,
+                      base::OnceCallback<void(bool)> done) {
+    scoped_refptr<const extensions::Extension> extension =
+        extensions::ExtensionRegistry::Get(profile_)->GetInstalledExtension(
+            kExtensionId);
+    if (!extension) {
+      // Still installing, or the package is missing.
+      std::move(done).Run(false);
+      return;
+    }
+    std::vector<std::string> keys;
+    for (const auto [key, value] : settings) {
+      keys.push_back(key);
+    }
+    auto* storage = extensions::StorageFrontend::Get(profile_);
+    storage->GetValues(
+        extension, extensions::StorageAreaNamespace::kLocal, std::move(keys),
+        base::BindOnce(&Keeper::Merge, weak_factory_.GetWeakPtr(), extension,
+                       std::move(settings), std::move(done)));
+  }
+
+  void TurnOff() {
+    if (!extensions::ExtensionRegistry::Get(profile_)->GetInstalledExtension(
+            kExtensionId)) {
+      starts_off_ = true;  // Still installing.
+      return;
+    }
+    extensions::ExtensionRegistrar::Get(profile_)->DisableExtension(
+        kExtensionId, {extensions::disable_reason::DISABLE_USER_ACTION});
+  }
+
   // extensions::ManagementPolicy::Provider:
   std::string GetDebugPolicyProviderName() const override {
     return "Executor Browse's bundled uBlock Origin";
@@ -165,12 +200,44 @@ class Keeper : public base::SupportsUserData::Data,
         base::BindOnce(&Keeper::Compare, weak_factory_.GetWeakPtr()));
   }
 
+  void Merge(scoped_refptr<const extensions::Extension> extension,
+             base::DictValue settings,
+             base::OnceCallback<void(bool)> done,
+             extensions::StorageFrontend::GetResult current) {
+    if (!current.status.success || !current.data) {
+      std::move(done).Run(false);
+      return;
+    }
+    auto changes = MergeSettings(*current.data, settings, default_lists_);
+    if (changes.empty()) {
+      std::move(done).Run(true);
+      return;
+    }
+    extensions::StorageFrontend::Get(profile_)->Set(
+        extension, extensions::StorageAreaNamespace::kLocal, std::move(changes),
+        base::BindOnce(&Keeper::Reload, weak_factory_.GetWeakPtr(),
+                       std::move(done)));
+  }
+
+  void Reload(base::OnceCallback<void(bool)> done,
+              extensions::StorageFrontend::ResultStatus result) {
+    if (result.success && extensions::ExtensionRegistry::Get(profile_)
+                              ->enabled_extensions()
+                              .Contains(kExtensionId)) {
+      extensions::ExtensionRegistrar::Get(profile_)->ReloadExtension(
+          kExtensionId);
+    }
+    std::move(done).Run(result.success);
+  }
+
   void Compare(std::optional<Details> details) {
     if (!details) {
       // A development build has no package.
       LOG(WARNING) << "This browser has no uBlock Origin package";
       return;
     }
+    default_lists_ =
+        ListsForLocale(*details, g_browser_process->GetApplicationLocale());
     const auto* installed =
         extensions::ExtensionRegistry::Get(profile_)->GetInstalledExtension(
             kExtensionId);
@@ -182,10 +249,7 @@ class Keeper : public base::SupportsUserData::Data,
     }
     extensions::GetBackendTaskRunner()->PostTaskAndReply(
         FROM_HERE,
-        base::BindOnce(
-            &ChooseLists, profile_->GetPath(),
-            ListsForLocale(*details,
-                           g_browser_process->GetApplicationLocale())),
+        base::BindOnce(&ChooseLists, profile_->GetPath(), default_lists_),
         base::BindOnce(&Keeper::Install, weak_factory_.GetWeakPtr(),
                        /*first=*/true));
   }
@@ -230,17 +294,19 @@ class Keeper : public base::SupportsUserData::Data,
     if (!first) {
       return;
     }
-    for (const auto& extension :
-         extensions::ExtensionRegistry::Get(profile_)->enabled_extensions()) {
-      if (kOtherBlockers.contains(extension->id())) {
-        extensions::ExtensionRegistrar::Get(profile_)->DisableExtension(
-            kExtensionId, {extensions::disable_reason::DISABLE_USER_ACTION});
-        return;
-      }
+    if (starts_off_ ||
+        std::ranges::any_of(
+            extensions::ExtensionRegistry::Get(profile_)->enabled_extensions(),
+            [](const auto& extension) {
+              return kOtherBlockers.contains(extension->id());
+            })) {
+      TurnOff();
     }
   }
 
   const raw_ptr<Profile> profile_;
+  std::vector<std::string> default_lists_;
+  bool starts_off_ = false;
   base::WeakPtrFactory<Keeper> weak_factory_{this};
 };
 
@@ -255,6 +321,23 @@ void Start(Profile* profile) {
   auto* started = keeper.get();
   profile->SetUserData(kUserDataKey, std::move(keeper));
   started->Start();
+}
+
+void ImportSettings(Profile* profile,
+                    base::DictValue settings,
+                    base::OnceCallback<void(bool)> done) {
+  auto* keeper = static_cast<Keeper*>(profile->GetUserData(kUserDataKey));
+  if (!keeper) {
+    std::move(done).Run(false);
+    return;
+  }
+  keeper->ImportSettings(std::move(settings), std::move(done));
+}
+
+void TurnOff(Profile* profile) {
+  if (auto* keeper = static_cast<Keeper*>(profile->GetUserData(kUserDataKey))) {
+    keeper->TurnOff();
+  }
 }
 
 }  // namespace bundled_ublock

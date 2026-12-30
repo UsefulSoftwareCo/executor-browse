@@ -5,6 +5,9 @@
 #ifndef CHROME_BROWSER_EXECUTOR_BUNDLED_UBLOCK_BUNDLED_UBLOCK_H_
 #define CHROME_BROWSER_EXECUTOR_BUNDLED_UBLOCK_BUNDLED_UBLOCK_H_
 
+#include "base/functional/callback_forward.h"
+#include "base/values.h"
+
 class Profile;
 
 namespace bundled_ublock {
@@ -19,6 +22,17 @@ inline constexpr char kSwitch[] = "executor-ublock";
 // permissions in its manifest and nothing more. People can turn it off, not
 // remove it, so it is always there to turn on again.
 void Start(Profile* profile);
+
+// Adds settings from another copy of uBlock Origin (see MergeSettings) and
+// starts uBlock Origin again to use them. It stays off if it is off. Answers
+// false if the settings could not be saved.
+void ImportSettings(Profile* profile,
+                    base::DictValue settings,
+                    base::OnceCallback<void(bool)> done);
+
+// Switches uBlock Origin off the way a person does, for one who had it off in
+// the browser they come from.
+void TurnOff(Profile* profile);
 
 }  // namespace bundled_ublock
 

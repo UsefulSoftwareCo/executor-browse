@@ -270,6 +270,60 @@ it.effect(
     }).pipe(Effect.provide(layer)),
 );
 
+it.effect("says what was left out and why, and that uBlock Origin is built in", () =>
+  Effect.gen(function* () {
+    const { page, click } = yield* mount({
+      "browserImport.inspect": () => [{ kind: "extensions", count: 1 }],
+      "browserImport.run": () => ({
+        source,
+        tabs: [],
+        extensions: [{ id: "abcdefghijklmnopabcdefghijklmnop", name: "Demo extension", installed: true }],
+        leftOut: [
+          { id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", name: "my-extension", reason: "folder", disabled: false },
+          { id: "cccccccccccccccccccccccccccccccc", name: "Dark", reason: "theme", disabled: true },
+        ],
+        ublock: "imported",
+        items: [{ kind: "extensions", imported: 1, skipped: 0 }],
+      }),
+    });
+
+    yield* click(pick);
+    yield* click(text("Import"));
+    const extensions = Locator.attr("aria-expanded", "false");
+    expect(Locator.textOf(page.get(extensions))).toContain("1 installed · 2 not imported");
+    yield* click(extensions);
+    expect(page.text()).toContain("my-extension");
+    expect(page.text()).toContain("Load unpacked");
+    expect(page.text()).toContain("Dark");
+    expect(page.text()).toContain("Disabled in " + source.name);
+    expect(page.text()).toContain("uBlock Origin");
+    expect(page.text()).toContain("trusted sites came along");
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("shows what was left out when nothing could be imported", () =>
+  Effect.gen(function* () {
+    const { page, click } = yield* mount({
+      "browserImport.inspect": () => [{ kind: "extensions", count: 2 }],
+      "browserImport.run": () => ({
+        source,
+        tabs: [],
+        extensions: [],
+        leftOut: [{ id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", name: "my-extension", reason: "folder", disabled: false }],
+        ublock: "failed",
+        items: [{ kind: "extensions", imported: 0, skipped: 0 }],
+      }),
+    });
+
+    yield* click(pick);
+    yield* click(text("Import"));
+    yield* click(Locator.attr("aria-expanded", "false"));
+    expect(page.text()).toContain("my-extension");
+    expect(page.text()).toContain("Your settings couldn’t be brought over");
+    expect(page.text()).not.toContain("Select a name");
+  }).pipe(Effect.provide(layer)),
+);
+
 it.effect("a discovery failure offers retry and cancel without unrelated settings links", () =>
   Effect.gen(function* () {
     const { page, click, imports } = yield* mount({
@@ -642,5 +696,28 @@ it.effect("installs enabled extensions one by one without a review step and keep
     expect(installs).toEqual([...ids, extensions[2].id]);
     expect(reviews()).toEqual([]);
     expect(page.text()).toContain("4 installed");
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("finishes when uBlock Origin's settings were all there was, and says that it stays off", () =>
+  Effect.gen(function* () {
+    const { page, click } = yield* mount({
+      "browserImport.inspect": () => [{ kind: "extensions", count: 1 }],
+      "browserImport.run": () => ({
+        source,
+        tabs: [],
+        extensions: [],
+        ublock: "imported",
+        ublockOff: true,
+        items: [{ kind: "extensions", imported: 0, skipped: 0 }],
+      }),
+    });
+
+    yield* click(pick);
+    yield* click(text("Import"));
+    expect(page.text()).toContain("Import complete");
+    expect(page.emitted).toEqual([Events.Finished()]);
+    yield* click(Locator.attr("aria-expanded", "false"));
+    expect(page.text()).toContain("Off, as in Google Chrome.");
   }).pipe(Effect.provide(layer)),
 );

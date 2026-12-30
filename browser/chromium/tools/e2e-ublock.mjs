@@ -5,7 +5,8 @@
 // `tools/ublock.py "$OUT/resources"` applied, headless with throwaway profiles.
 // CHROME=/path/to/chrome node browser/chromium/tools/e2e-ublock.mjs
 // OLD_CHROME=<an earlier release> also tests updating from it and going back.
-// Build browser/shell first. SHOTS=<folder> saves pictures.
+// HELIUM=<Helium's binary> also tests importing from Helium. Build browser/shell
+// first. SHOTS=<folder> saves pictures.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -409,6 +410,83 @@ if (process.env.OLD_CHROME) {
     await browser.ready();
     await blocks(browser);
     await kept();
+    await browser.close();
+  };
+}
+
+if (process.env.HELIUM) {
+  tests["settings come over from Helium, and extensions that can't are listed"] = async () => {
+    const helium = "chrome-extension://blockjmkbacgjkknlgpkjjiijinjdanf/";
+    const source = path.join(config, "net.imput.helium");
+    let browser = await launch(source, { binary: process.env.HELIUM, args: [] });
+    await poll("Helium's uBlock Origin", async () =>
+      (await browser.targets()).some((target) => target.url.startsWith(helium + "background")),
+    );
+    await sleep(4000);
+    await clickPowerButton(browser, "trusted.example.test", helium);
+    const page = await browser.open(helium + "dashboard.html");
+    await poll("messages", () => page.evaluate("typeof vAPI === 'object' && !!vAPI.messaging"));
+    await page.evaluate(`vAPI.messaging.send("dashboard", { what: "writeUserFilters",
+      content: "news.example.test###promo", enabled: true, trusted: false })`);
+    await sleep(2500);
+    const lists = await page.evaluate(
+      `new Promise((done) => chrome.storage.local.get("selectedFilterLists", (all) => done(all.selectedFilterLists)))`,
+    );
+    await browser.close();
+
+    browser = await launch(profile("import"), { desktop: true });
+    await browser.ready();
+    await blocks(browser);
+    assert((await site(browser)).promo);
+    const shell = await browser.shell();
+    const [found] = await shell.invoke("browserImport.list");
+    assert.equal(found.browser, "helium");
+    // Everything Helium offers, so the settings travel with the other data.
+    assert(found.kinds.includes("extensions") && found.kinds.includes("history"));
+    const result = await shell.invoke("browserImport.run", { id: found.id, kinds: found.kinds });
+    assert.equal(result.ublock, "imported");
+    assert.deepEqual(result.items.filter((item) => item.error), []);
+    assert(result.items.find((item) => item.kind === "history").imported > 0);
+    assert(!result.leftOut.some((entry) => /uBlock/.test(entry.name)));
+    await poll("imported settings", async () => {
+      const news = await site(browser);
+      return news.blocked && !news.promo && !(await site(browser, "trusted.example.test")).blocked;
+    });
+    const { selectedFilterLists } = await storage(browser, ["selectedFilterLists"]);
+    assert.deepEqual(
+      new Set(selectedFilterLists),
+      new Set(lists.filter((list) => !list.startsWith("helium-") && !list.includes("helium"))),
+    );
+    // Importing again changes nothing.
+    assert.equal((await shell.invoke("browserImport.run", { id: found.id, kinds: ["extensions"] })).ublock, "imported");
+    await poll("the same again", async () => !(await site(browser)).promo);
+    await browser.close();
+
+    // Someone who had it off there gets their settings, and it stays off.
+    for (const name of ["Preferences", "Secure Preferences"]) {
+      const file = path.join(source, "Default", name);
+      const preferences = JSON.parse(await readFile(file, "utf8"));
+      const entry = preferences.extensions?.settings?.[new URL(helium).host];
+      if (entry) {
+        entry.disable_reasons = [1];
+        await writeFile(file, JSON.stringify(preferences));
+      }
+    }
+    browser = await launch(profile("import-off"), { desktop: true });
+    await browser.ready();
+    const quiet = await browser.shell();
+    const off = await quiet.invoke("browserImport.run", { id: found.id, kinds: ["extensions"] });
+    assert.deepEqual([off.ublock, off.ublockOff], ["imported", true]);
+    await poll("switched off", async () => !(await site(browser)).blocked);
+    await browser.close();
+    browser = await launch(profile("import-off"), { desktop: true });
+    await sleep(8000);
+    assert(!(await site(browser)).blocked);
+    await setEnabled(browser, true);
+    await poll("imported settings once it is on", async () => {
+      const news = await site(browser);
+      return news.blocked && !news.promo;
+    });
     await browser.close();
   };
 }

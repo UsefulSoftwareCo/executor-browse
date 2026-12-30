@@ -42,6 +42,15 @@ const ImportItem = S.Struct({
 
 export const ImportInstallStatus = S.Literals(["installed", "skipped", "failed"]);
 
+export const ImportLeftOut = S.Struct({
+  id: S.String,
+  name: S.String,
+  reason: S.Literals(["folder", "theme", "app", "blocked", "other"]),
+  disabled: S.Boolean,
+});
+
+export type ImportLeftOut = typeof ImportLeftOut.Type;
+
 export const ImportResult = S.Struct({
   items: S.Array(ImportItem),
   extensions: S.Array(
@@ -52,6 +61,12 @@ export const ImportResult = S.Struct({
       disabled: S.optionalKey(S.Boolean),
     }),
   ),
+  /** Extensions the source browser has that can't be brought over. */
+  leftOut: S.optionalKey(S.Array(ImportLeftOut)),
+  /** What became of uBlock Origin's settings, if the source browser has it. */
+  ublock: S.optionalKey(S.Literals(["imported", "none", "failed"])),
+  /** It was switched off there, so it is off here too. */
+  ublockOff: S.optionalKey(S.Boolean),
 });
 
 export type ImportResult = typeof ImportResult.Type;

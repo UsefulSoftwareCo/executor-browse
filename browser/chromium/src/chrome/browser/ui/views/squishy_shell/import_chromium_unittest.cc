@@ -199,7 +199,8 @@ TEST_F(ChromiumImportTest, ExcludesThemesAppsAndBlocklistedStoreItems) {
   ReadChromiumImport(source_, data);
   ASSERT_EQ(data.extensions.size(), 1u);
   EXPECT_EQ(data.extensions[0].id, "ffffffffffffffffffffffffffffffff");
-  EXPECT_EQ(CountChromiumImport(source_).at("extensions"), 1);
+  EXPECT_EQ(data.left_out.size(), 5u);
+  EXPECT_EQ(CountChromiumImport(source_).at("extensions"), 6);
 }
 
 TEST_F(ChromiumImportTest, SourceSiteRestrictionsKeepGrantsForReview) {

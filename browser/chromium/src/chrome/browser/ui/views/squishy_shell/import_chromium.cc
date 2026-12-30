@@ -12,6 +12,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "base/files/file_util.h"
 #include "base/json/json_reader.h"
@@ -22,6 +23,7 @@
 #include "chrome/browser/ui/views/squishy_shell/import_cookies.h"
 #include "chrome/browser/ui/views/squishy_shell/import_sources.h"
 #include "chrome/browser/ui/views/squishy_shell/import_sql.h"
+#include "chrome/browser/ui/views/squishy_shell/import_ublock.h"
 #include "components/autofill/core/browser/field_types.h"
 #include "third_party/sqlite/sqlite3.h"
 
@@ -200,77 +202,178 @@ bool ReadHistory(const base::FilePath& dir,
 constexpr size_t kMaxExtensions = 1000;
 constexpr size_t kMaxAddresses = 1000;
 
-bool ReadExtensions(const base::FilePath& dir,
-                    std::vector<ImportExtension>& output,
-                    int& omitted) {
+// extensions::mojom::ManifestLocation, as the source browser stores it.
+constexpr int kLocationUnpacked = 4;
+constexpr int kLocationComponent = 5;
+constexpr int kLocationCommandLine = 8;
+constexpr int kLocationExternalComponent = 10;
+
+bool IsBlocked(const base::DictValue& extension) {
+  return extension.FindInt("blacklist_state").value_or(0) != 0 ||
+         extension.FindInt("omaha_blocklist_state").value_or(0) != 0 ||
+         extension.FindInt("extension_telemetry_service_blocklist_state")
+                 .value_or(0) != 0;
+}
+
+bool IsDisabled(const base::DictValue& extension) {
+  const auto* reasons = extension.FindList("disable_reasons");
+  return (reasons && !reasons->empty()) ||
+         extension.FindInt("disable_reasons").value_or(0) != 0 ||
+         extension.FindInt("state").value_or(1) != 1;
+}
+
+// Newer Chrome switches uBlock Origin off by itself, for its old manifest
+// version. That was not the person's choice.
+bool IsOnlyOutdated(const base::DictValue& extension) {
+  constexpr int kUnsupportedManifestVersion = 1 << 23;
+  const auto* reasons = extension.FindList("disable_reasons");
+  return reasons
+             ? reasons->size() == 1 &&
+                   reasons->front() == kUnsupportedManifestVersion
+             : extension.FindInt("disable_reasons") ==
+                   kUnsupportedManifestVersion;
+}
+
+// The name for a list of extensions. Preferences keep the manifest of a store
+// extension only. An unpacked one goes by its folder's name: its files can be
+// in a place that makes the system ask for access, so they are not opened.
+std::string ExtensionName(const std::string& id,
+                          const base::DictValue& extension,
+                          bool folder) {
+  const auto* name = extension.FindStringByDottedPath("manifest.name");
+  if (name && !name->empty() && name->size() <= 256 &&
+      !name->starts_with("__MSG_")) {
+    return *name;
+  }
+  if (const auto* path = extension.FindString("path"); folder && path) {
+    auto last = base::FilePath::FromUTF8Unsafe(*path).BaseName().AsUTF8Unsafe();
+    if (!last.empty() && last.size() <= 256) {
+      return last;
+    }
+  }
+  return id;
+}
+
+struct ExtensionLists {
+  std::vector<ImportExtension> store;
+  std::vector<ImportLeftOut> left_out;
+  // The copies of uBlock Origin, and whether each was on.
+  std::vector<std::pair<std::string, bool>> ublock;
+  bool ublock_off = true;
+  int omitted = 0;
+};
+
+std::optional<ExtensionLists> ReadExtensions(const base::FilePath& dir) {
   bool found = false;
-  std::set<std::string> excluded;
-  std::set<std::string> seen;
+  // One extension's entry can be spread over both files.
+  std::vector<std::string> order;
+  std::map<std::string, base::DictValue> entries;
   for (const auto* file : {"Secure Preferences", "Preferences"}) {
     const auto path = dir.AppendASCII(file);
     if (!base::PathExists(path)) {
       continue;
     }
-    const auto preferences = ReadDictionary(path);
+    auto preferences = ReadDictionary(path);
     if (!preferences) {
-      return false;
+      return std::nullopt;
     }
     found = true;
-    const auto* settings =
-        preferences->FindDictByDottedPath("extensions.settings");
+    auto* settings = preferences->FindDictByDottedPath("extensions.settings");
     if (!settings) {
       continue;
     }
     for (auto [id, value] : *settings) {
-      const auto* extension = value.GetIfDict();
+      auto* extension = value.GetIfDict();
       if (!extension || id.size() != 32 || !std::ranges::all_of(id, [](char c) {
             return c >= 'a' && c <= 'p';
           })) {
         continue;
       }
-      if (extension->FindByDottedPath("manifest.theme") ||
-          extension->FindByDottedPath("manifest.app") ||
-          extension->FindInt("blacklist_state").value_or(0) != 0 ||
-          extension->FindInt("omaha_blocklist_state").value_or(0) != 0 ||
-          extension->FindInt("extension_telemetry_service_blocklist_state")
-                  .value_or(0) != 0) {
-        excluded.insert(id);
-        continue;
+      auto [entry, added] = entries.try_emplace(id);
+      if (added) {
+        order.push_back(id);
       }
-      if (!extension->FindBool("from_webstore").value_or(false) ||
-          extension->FindBool("was_installed_by_default").value_or(false) ||
-          !seen.insert(id).second) {
-        continue;
-      }
-      const auto* name = extension->FindStringByDottedPath("manifest.name");
-      const bool named = name && !name->empty() && name->size() <= 256 &&
-                         !name->starts_with("__MSG_");
-      const auto* reasons = extension->FindList("disable_reasons");
-      const bool disabled =
-          (reasons && !reasons->empty()) ||
-          extension->FindInt("disable_reasons").value_or(0) != 0 ||
-          extension->FindInt("state").value_or(1) != 1;
-      ImportExtension item{id, named ? *name : id, disabled, {}};
-      // The source's grants. HasImportGrants only shares a review when every
-      // requested permission was both granted and active, so withheld hosts
-      // and site restrictions still lead to an individual review.
-      const auto* active = extension->FindDict("active_permissions");
-      const auto* granted = extension->FindDict("granted_permissions");
-      if (!disabled && active && granted) {
-        item.access.Set("active", active->Clone());
-        item.access.Set("granted", granted->Clone());
-      }
-      output.push_back(std::move(item));
+      // The first file is the protected one, so its values win.
+      auto merged = std::move(*extension);
+      merged.Merge(std::move(entry->second));
+      entry->second = std::move(merged);
     }
   }
-  // Blocklist entries can live in a different preferences file.
-  std::erase_if(output,
-                [&](const auto& item) { return excluded.contains(item.id); });
-  if (output.size() > kMaxExtensions) {
-    omitted += static_cast<int>(output.size() - kMaxExtensions);
-    output.resize(kMaxExtensions);
+  if (!found) {
+    return std::nullopt;
   }
-  return found;
+
+  ExtensionLists lists;
+  for (const auto& id : order) {
+    const auto& extension = entries.at(id);
+    const bool store = extension.FindBool("from_webstore").value_or(false);
+    const auto location = extension.FindInt("location");
+    const bool disabled = IsDisabled(extension);
+    if (IsUBlockOrigin(id)) {
+      // An entry without a location is what an uninstalled one leaves behind.
+      if (location || store) {
+        const bool blocked = IsBlocked(extension);
+        lists.ublock.emplace_back(id, !disabled && !blocked);
+        if (!blocked && (!disabled || IsOnlyOutdated(extension))) {
+          lists.ublock_off = false;
+        }
+      }
+      continue;
+    }
+    const bool folder =
+        location == kLocationUnpacked || location == kLocationCommandLine;
+    std::string reason;
+    if (extension.FindBool("was_installed_by_default").value_or(false) ||
+        location == kLocationComponent ||
+        location == kLocationExternalComponent) {
+      continue;  // Part of the source browser.
+    } else if (IsBlocked(extension)) {
+      reason = "blocked";
+    } else if (extension.FindByDottedPath("manifest.theme")) {
+      reason = "theme";
+    } else if (extension.FindByDottedPath("manifest.app")) {
+      reason = "app";
+    } else if (!store) {
+      if (!location) {
+        continue;
+      }
+      reason = folder ? "folder" : "other";
+    }
+    if (!reason.empty()) {
+      if (lists.left_out.size() < kMaxExtensions) {
+        lists.left_out.push_back({id, ExtensionName(id, extension, folder),
+                                  std::move(reason), disabled});
+      }
+      continue;
+    }
+    if (lists.store.size() >= kMaxExtensions) {
+      ++lists.omitted;
+      continue;
+    }
+    ImportExtension item{
+        id, ExtensionName(id, extension, /*folder=*/false), disabled, {}};
+    // The source's grants. HasImportGrants only shares a review when every
+    // requested permission was both granted and active, so withheld hosts
+    // and site restrictions still lead to an individual review.
+    const auto* active = extension.FindDict("active_permissions");
+    const auto* granted = extension.FindDict("granted_permissions");
+    if (!disabled && active && granted) {
+      item.access.Set("active", active->Clone());
+      item.access.Set("granted", granted->Clone());
+    }
+    lists.store.push_back(std::move(item));
+  }
+  return lists;
+}
+
+// The copy that was on has the settings the person uses. A copy that was
+// removed or replaced can leave old settings behind.
+std::optional<base::DictValue> ReadUBlock(const base::FilePath& dir,
+                                          const ExtensionLists& lists) {
+  const auto used = std::ranges::find_if(
+      lists.ublock, [](const auto& copy) { return copy.second; });
+  const auto& copy = used != lists.ublock.end() ? *used : lists.ublock.front();
+  return ReadUBlockSettings(dir, copy.first);
 }
 
 // Keeps any profile with something worth filling in. A malformed country is
@@ -345,7 +448,9 @@ bool ReadAddresses(const base::FilePath& dir,
   return true;
 }
 
-void ReadSelected(const ImportSource& source, ImportData& data) {
+void ReadSelected(const ImportSource& source,
+                  ImportData& data,
+                  bool read_ublock) {
   if (source.kinds.contains("bookmarks")) {
     size_t previous = data.bookmarks.size();
     int omitted = 0;
@@ -366,12 +471,19 @@ void ReadSelected(const ImportSource& source, ImportData& data) {
     }
   }
   if (source.kinds.contains("extensions")) {
-    int omitted = 0;
-    if (!ReadExtensions(source.path, data.extensions, omitted)) {
-      data.extensions.clear();
+    if (auto lists = ReadExtensions(source.path)) {
+      data.has_ublock = !lists->ublock.empty();
+      data.ublock_off = data.has_ublock && lists->ublock_off;
+      if (read_ublock && data.has_ublock) {
+        data.ublock = ReadUBlock(source.path, *lists);
+      }
+      data.extensions = std::move(lists->store);
+      data.left_out = std::move(lists->left_out);
+      if (lists->omitted) {
+        data.omitted["extensions"] += lists->omitted;
+      }
+    } else {
       data.errors["extensions"] = kReadError;
-    } else if (omitted) {
-      data.omitted["extensions"] += omitted;
     }
   }
   if (source.kinds.contains("addresses")) {
@@ -411,7 +523,8 @@ bool HasImportGrants(const base::DictValue& access,
 
 std::map<std::string, int> CountChromiumImport(const ImportSource& source) {
   ImportData data;
-  ReadSelected(source, data);
+  // The settings are only copied for an import, not to count.
+  ReadSelected(source, data, /*read_ublock=*/false);
   std::map<std::string, int> counts;
   auto count = [&](const char* kind, size_t size) {
     if (source.kinds.contains(kind) && !data.errors.contains(kind)) {
@@ -420,7 +533,9 @@ std::map<std::string, int> CountChromiumImport(const ImportSource& source) {
   };
   count("bookmarks", CollectBookmarks(data.bookmarks, nullptr));
   count("history", data.history.size());
-  count("extensions", data.extensions.size());
+  // Everything the source has, so the result can say what was left out.
+  count("extensions", data.extensions.size() + data.left_out.size() +
+                          (data.has_ublock ? 1 : 0));
   count("addresses", data.addresses.size());
   // Counting never touches the OS keychain; values are decrypted on import.
   if (source.kinds.contains("cookies")) {
@@ -432,7 +547,7 @@ std::map<std::string, int> CountChromiumImport(const ImportSource& source) {
 }
 
 void ReadChromiumImport(const ImportSource& source, ImportData& data) {
-  ReadSelected(source, data);
+  ReadSelected(source, data, /*read_ublock=*/true);
   if (source.kinds.contains("cookies")) {
     ReadImportCookies(source, data);
   }

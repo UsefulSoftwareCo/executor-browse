@@ -63,6 +63,8 @@ if (is_mac || is_linux || is_win) {
       "import_sql.h",
       "import_tabs.cc",
       "import_tabs.h",
+      "import_ublock.cc",
+      "import_ublock.h",
     ]
     public_deps = [
       "//base",
@@ -75,6 +77,7 @@ if (is_mac || is_linux || is_win) {
       "//net",
       "//sql",
       "//third_party/boringssl",
+      "//third_party/leveldatabase",
       "//third_party/sqlite",
     ]
     if (is_mac) {
@@ -92,6 +95,7 @@ if (is_mac || is_linux || is_win) {
     testonly = true
     sources = [
       "//chrome/browser/executor/bundled_ublock/ublock_details_unittest.cc",
+      "//chrome/browser/executor/bundled_ublock/ublock_settings_unittest.cc",
       "import_apply_helpers.h",
       "import_apply_unittest.cc",
       "import_chromium_unittest.cc",
@@ -99,6 +103,7 @@ if (is_mac || is_linux || is_win) {
       "import_other_unittest.cc",
       "import_sources_unittest.cc",
       "import_tabs_unittest.cc",
+      "import_ublock_unittest.cc",
       "shortcut_sites.h",
       "shortcut_sites_unittest.cc",
       "squishy_sidecar_unittest.cc",
@@ -106,6 +111,7 @@ if (is_mac || is_linux || is_win) {
     deps = [
       ":host_runtime",
       ":import_readers",
+      "//base/test:test_support",
       "//chrome/browser/executor/bundled_ublock:details",
       "//components/history/core/browser",
       "//crypto",
@@ -113,12 +119,10 @@ if (is_mac || is_linux || is_win) {
       "//sql",
       "//testing/gtest",
       "//testing/gtest:gtest_main",
+      "//third_party/leveldatabase",
       "//third_party/sqlite",
       "//url",
     ]
-    if (is_mac) {
-      deps += [ "//base/test:test_support" ]
-    }
     if (is_win) {
       sources += [ "host_win_unittest.cc" ]
       deps += [
