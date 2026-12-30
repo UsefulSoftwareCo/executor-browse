@@ -109,6 +109,8 @@ const Model = S.Struct({
   reloadPending: S.Boolean,
   permissions: S.Array(Events.PermissionRequested),
   notifications: S.Array(Events.NotificationCreated),
+  /** The one under the pointer or with the keyboard focus. It does not close by itself. */
+  heldNotification: S.NullOr(S.String),
   dialog: S.NullOr(Events.DialogRequested),
   prompt: S.String,
   serial: S.Int,
@@ -204,6 +206,10 @@ function findVisible(m: Model, tabs: readonly Shell.Tab[]) {
 
 /** How long the zoom pill shows after the latest zoom. */
 export const zoomLifetime = Duration.millis(1400);
+export const notificationLifetime = Duration.seconds(6);
+
+/** Which extension sent a notification, by its origin. */
+const extensionId = (origin: string) => /^chrome-extension:\/\/([a-p]{32})\b/.exec(origin)?.[1];
 
 const report = <A, R>(command: Command.Unmatched<A, string, R, "Effect">) =>
   command.pipe(
@@ -632,6 +638,7 @@ const OverlayRoot = Html.component({
       query: Shell.Extensions,
       args: ({ model }) =>
         Predicate.isTagged(model.popup, "Extensions") ||
+        Array.some(model.notifications, (item) => extensionId(item.origin) !== undefined) ||
         (model.spotlight.open && model.spotlight.tabsOnly !== true)
           ? {}
           : undefined,
@@ -661,6 +668,7 @@ const OverlayRoot = Html.component({
       reloadPending: false,
       permissions: [],
       notifications: [],
+      heldNotification: null,
       dialog: null,
       prompt: "",
       serial: 0,
@@ -733,6 +741,21 @@ const OverlayRoot = Html.component({
             zoomLifetime.pipe(Effect.sleep, Effect.as(OverlayMsg.ZoomExpire({ id })), Stream.fromEffect),
           ),
         ),
+      ),
+      // Keyed by what it says, so that an updated one gets its full time again.
+      ...Array.map(
+        Array.filter(
+          model.notifications,
+          (item) => item.requireInteraction === false && item.id !== model.heldNotification,
+        ),
+        ({ id, title, body }) =>
+          Subscription.make("overlay/notification", JSON.stringify([id, title, body]), () =>
+            notificationLifetime.pipe(
+              Effect.sleep,
+              Effect.as(OverlayMsg.NotificationExpire({ id })),
+              Stream.fromEffect,
+            ),
+          ),
       ),
       HtmlSubscription.onWindow("focus", OverlayMsg.LayerFocused()),
       HtmlSubscription.onWindow("blur", OverlayMsg.LayerBlurred()),
@@ -1487,7 +1510,17 @@ const OverlayRoot = Html.component({
           }),
         Notification: ({ event }) => ({
           ...m,
-          notifications: Array.takeRight([...m.notifications, event], 4),
+          // One with the same id replaces the earlier one.
+          notifications: Array.takeRight(
+            [...Array.filter(m.notifications, (item) => item.id !== event.id), event],
+            4,
+          ),
+        }),
+        NotificationHold: ({ id }) => ({ ...m, heldNotification: id }),
+        // Only the card goes. The system's own notification stays, and the sender is not told it was closed.
+        NotificationExpire: ({ id }) => ({
+          ...m,
+          notifications: Array.filter(m.notifications, (item) => item.id !== id),
         }),
         Notify: ({ id, action }) =>
           $.set({ ...m, notifications: Array.filter(m.notifications, (item) => item.id !== id) }).run(
@@ -1670,22 +1703,34 @@ const OverlayRoot = Html.component({
               ),
             ),
         ),
-        ...Array.map(m.notifications, (notification) =>
-          h.section
+        ...Array.map(m.notifications, (notification) => {
+          const extension = extensionId(notification.origin);
+          const sender =
+            extension === undefined
+              ? undefined
+              : success(h.queries.extensions, []).find((item) => item.id === extension);
+          const image = notification.iconDataUrl ?? sender?.iconDataUrl;
+          // An extension's address says nothing to a person. A site's says who sent it.
+          const from = extension === undefined ? notification.origin : sender?.name;
+
+          return h.section
             .key("n" + notification.id)
             .class("toast", "notification", "glass")
+            .on("pointerenter", OverlayMsg.NotificationHold({ id: notification.id }))
+            .on("pointerleave", OverlayMsg.NotificationHold({ id: null }))
+            .on("focusin", OverlayMsg.NotificationHold({ id: notification.id }))
+            .on("focusout", OverlayMsg.NotificationHold({ id: null }))
             .children(
               h.button
                 .class("notification-body")
                 .attr("aria-label", "Open notification " + notification.title)
                 .on("click", OverlayMsg.Notify({ id: notification.id, action: "click" }))
                 .children(
-                  notification.iconDataUrl !== undefined &&
-                    h.img.attr("src", notification.iconDataUrl).attr("alt", ""),
+                  image !== undefined && image !== "" && h.img.attr("src", image).attr("alt", ""),
                   h.div(
                     h.b(notification.title),
                     h.small(notification.body),
-                    h.small.class("origin").children(notification.origin),
+                    from !== undefined && h.small.class("origin").children(from),
                   ),
                 ),
               h.button
@@ -1693,8 +1738,8 @@ const OverlayRoot = Html.component({
                 .attr("aria-label", "Dismiss notification " + notification.title)
                 .on("click", OverlayMsg.Notify({ id: notification.id, action: "close" }))
                 .children("×"),
-            ),
-        ),
+            );
+        }),
       ]),
       m.omnibox.open &&
         Shell.overlay(h, { open: true })

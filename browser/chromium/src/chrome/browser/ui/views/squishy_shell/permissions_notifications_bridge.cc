@@ -184,6 +184,7 @@ void PermissionsNotificationsBridge::OnNotificationDisplayed(
              url::Origin::Create(notification.origin_url()).Serialize());
   fields.Set("title", base::UTF16ToUTF8(notification.title()));
   fields.Set("body", base::UTF16ToUTF8(notification.message()));
+  fields.Set("requireInteraction", notification.never_timeout());
   if (!notification.icon().IsEmpty()) {
     std::string icon = PngDataUrl(notification.icon().Rasterize(nullptr));
     if (!icon.empty()) {

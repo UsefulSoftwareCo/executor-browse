@@ -94,6 +94,8 @@ export const OverlayMsg = UiSchema.TaggedEnum({
   Respond: { requestId: S.String, decision: S.Literals(["allowOnce", "allowAlways", "deny"]) },
   Notification: { event: Events.NotificationCreated },
   Notify: { id: S.String, action: S.Literals(["click", "close"]) },
+  NotificationHold: { id: S.NullOr(S.String) },
+  NotificationExpire: { id: S.String },
   Dialog: { event: Events.DialogRequested },
   Prompt: { text: S.String },
   Answer: { accept: S.Boolean },

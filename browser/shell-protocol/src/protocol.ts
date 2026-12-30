@@ -500,6 +500,8 @@ export const ShellEvent = S.TaggedUnion({
     title: S.String,
     body: S.String,
     iconDataUrl: S.optional(S.String),
+    /** Whether it stays until the person answers it. Older hosts do not say. */
+    requireInteraction: S.optional(S.Boolean),
   },
   DownloadUpdated: { download: DownloadItem },
   ExtensionUpdated: { extensions: S.Array(ExtensionInfo) },
