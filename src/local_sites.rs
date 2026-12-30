@@ -11,8 +11,7 @@ use std::collections::{BTreeSet, HashSet};
 use anyhow::Result;
 use rusqlite::{Connection, Transaction, params};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
-
+use crate::site_databases::file_hashes;
 use crate::sync::{
     Ctx, Effects, OP_SITE_BUNDLE, StoreEvent, SyncStore, get_setting, set_setting, site_key,
 };
@@ -95,18 +94,6 @@ fn load(db: &Connection) -> Result<Option<LocalSites>> {
     Ok(get_setting(db, SETTING)?
         .map(|raw| serde_json::from_str(&raw))
         .transpose()?)
-}
-
-/// 64-digit hex strings: how a native IndexedDB manifest names its blobs.
-fn blob_hashes(value: &Value, out: &mut HashSet<String>) {
-    match value {
-        Value::String(s) if s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()) => {
-            out.insert(s.to_ascii_lowercase());
-        }
-        Value::Array(items) => items.iter().for_each(|v| blob_hashes(v, out)),
-        Value::Object(map) => map.values().for_each(|v| blob_hashes(v, out)),
-        _ => {}
-    }
 }
 
 impl SyncStore {
@@ -199,9 +186,9 @@ fn erase(
         return Ok(uploads);
     }
     for op in crate::sync::site_bundle_payloads(tx, ctx, vault, site)? {
-        blob_hashes(&op, blobs);
+        file_hashes(&op, blobs);
     }
-    crate::bundles::site_bundle_blobs(tx, ctx, vault, site, |v| blob_hashes(v, blobs))?;
+    crate::bundles::site_bundle_blobs(tx, ctx, vault, site, |v| file_hashes(v, blobs))?;
     let changed = crate::sync::stub_site_ops(tx, ctx, fx, vault, site)?;
     let mut rows = 0;
     for table in [
@@ -256,7 +243,7 @@ fn used_blobs(
         .query_map(params![vault], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     for site in sites {
-        crate::bundles::site_bundle_blobs(tx, ctx, vault, &site, |v| blob_hashes(v, used))?;
+        crate::bundles::site_bundle_blobs(tx, ctx, vault, &site, |v| file_hashes(v, used))?;
     }
     Ok(())
 }
@@ -275,7 +262,7 @@ pub(crate) fn stays_here(ctx: &Ctx, kind: &str, site: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{
         bundles::{ClientBundle, OriginState, Stamp},
@@ -283,12 +270,12 @@ mod tests {
     };
     use serde_json::json;
 
-    const V: &str = "personal";
+    pub(crate) const V: &str = "personal";
 
-    struct Node(SyncStore, #[allow(dead_code)] tempfile::TempDir);
+    pub(crate) struct Node(pub(crate) SyncStore, #[allow(dead_code)] tempfile::TempDir);
 
     /// Stores of one Identity: they share its key.
-    async fn nodes<const N: usize>(names: [&str; N]) -> Result<[Node; N]> {
+    pub(crate) async fn nodes<const N: usize>(names: [&str; N]) -> Result<[Node; N]> {
         let mut out = Vec::new();
         for name in names {
             let dir = tempfile::tempdir()?;
@@ -318,7 +305,7 @@ mod tests {
         Ok(out.try_into().map_err(|_| "count").unwrap())
     }
 
-    async fn relay(from: &Node, to: &Node) -> Result<()> {
+    pub(crate) async fn relay(from: &Node, to: &Node) -> Result<()> {
         let have = to.0.my_cursors(vec![V.into()]).await?;
         for op in from.0.ops_since(vec![V.into()], have, 10_000).await? {
             if op.origin_node != to.0.node_id() {

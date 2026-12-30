@@ -2573,8 +2573,13 @@ impl SyncStore {
         Ok(())
     }
 
+    /// Where the files of site databases are.
+    pub(crate) fn idb_dir(&self) -> PathBuf {
+        self.data_dir.join("idb_blobs")
+    }
+
     pub async fn missing_idb_blobs(&self, hashes: Vec<String>) -> Result<Vec<String>> {
-        let dir = self.data_dir.join("idb_blobs");
+        let dir = self.idb_dir();
         tokio::task::spawn_blocking(move || {
             let mut missing = Vec::new();
             for h in hashes {
@@ -2596,7 +2601,7 @@ impl SyncStore {
         erased: HashSet<String>,
         used: HashSet<String>,
     ) -> Result<()> {
-        let dir = self.data_dir.join("idb_blobs");
+        let dir = self.idb_dir();
         tokio::task::spawn_blocking(move || {
             let entries = match std::fs::read_dir(&dir) {
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -2630,7 +2635,7 @@ impl SyncStore {
     pub async fn put_idb_blob(&self, hash: String, data: Vec<u8>) -> Result<()> {
         let lower = hash.to_ascii_lowercase();
         Self::validate_blob_hash(&lower)?;
-        let dir = self.data_dir.join("idb_blobs");
+        let dir = self.idb_dir();
         let ctx = self.ctx.clone();
         tokio::task::spawn_blocking(move || {
             std::fs::create_dir_all(&dir)?;
@@ -2644,7 +2649,7 @@ impl SyncStore {
     pub async fn get_idb_blob(&self, hash: String) -> Result<Vec<u8>> {
         let lower = hash.to_ascii_lowercase();
         Self::validate_blob_hash(&lower)?;
-        let path = self.data_dir.join("idb_blobs").join(&lower);
+        let path = self.idb_dir().join(&lower);
         let ctx = self.ctx.clone();
         tokio::task::spawn_blocking(move || {
             let sealed = std::fs::read(&path)

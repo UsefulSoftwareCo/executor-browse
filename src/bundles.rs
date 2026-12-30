@@ -2316,6 +2316,7 @@ impl SyncStore {
         source: Source,
     ) -> Result<BundleOutcome> {
         let site = validate_site_key(&site)?;
+        let databases = self.idb_dir();
         self.write(move |tx, ctx, fx| {
             if crate::local_sites::stays_here(ctx, OP_SITE_BUNDLE, &site) {
                 // Its files were never stored, so they cannot be looked up.
@@ -2356,9 +2357,11 @@ impl SyncStore {
                 );
                 SiteBundle { cookies, ..head }
             } else {
+                let mut origins = bundle.origins;
+                crate::site_databases::keep_unseen(&databases, &head, &mut origins);
                 SiteBundle {
                     cookies,
-                    origins: bundle.origins,
+                    origins,
                     opfs_manifests: resolve_opfs_refs(
                         tx,
                         &keys,

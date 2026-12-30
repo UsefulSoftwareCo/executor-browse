@@ -8,6 +8,7 @@ pub mod items;
 pub mod local_sites;
 pub mod p2p;
 pub mod protocol;
+pub mod site_databases;
 pub mod sync;
 pub mod transfer;
 

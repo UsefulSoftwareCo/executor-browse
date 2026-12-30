@@ -1095,7 +1095,7 @@ impl Hub {
     async fn bundle_update(&self, vault: &str, site: &str) -> Result<Option<Value>> {
         Ok(self
             .store
-            .bundle_view(vault.to_string(), site.to_string())
+            .bundle_for_browser(vault.to_string(), site.to_string())
             .await?
             .map(|v| {
                 json!({
