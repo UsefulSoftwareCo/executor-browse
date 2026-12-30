@@ -624,6 +624,38 @@ kbd {
   text-align: left;
   font-size: 13px;
 }
+.tab-main,
+.favorite-main {
+  position: relative;
+}
+.agent-pointer {
+  position: absolute;
+  left: 18px;
+  top: 17px;
+  width: 12px;
+  height: 12px;
+  color: var(--accent);
+}
+.favorite .agent-pointer {
+  left: calc(50% + 2px);
+  top: calc(50% + 1px);
+}
+.agent-pointer svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  fill: currentColor;
+  stroke: var(--chrome);
+  stroke-width: 2.5;
+  paint-order: stroke;
+}
+.tab-row.needs-you {
+  color: light-dark(#76420b, #ffd48a);
+  background-color: light-dark(#ffebce, #583e23);
+}
+.tab-row.needs-you .tab-title {
+  font-weight: 600;
+}
 .tab-title {
   flex: 1;
   min-width: 0;

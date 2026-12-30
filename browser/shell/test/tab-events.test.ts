@@ -1,16 +1,16 @@
 import { expect, it } from "@effect/vitest";
-import { Array, Effect, Layer, Option, Schema } from "effect";
+import { Array, Effect, Layer, Option, Result, Schema } from "effect";
 import { HtmlScene, TestGlobalEvents, TestHtmlHost } from "effect/ui/html/testing";
 import { Locator, TestHost } from "effect/ui/testing";
 import { Shell } from "@squishy/shell";
 import { ShellApp } from "../src/app.ts";
 import { Bus } from "../src/bus.ts";
-import { tabMime } from "../src/layouts.ts";
+import { agentTabMime, tabMime } from "../src/layouts.ts";
 import { type Model, Msg } from "../src/model.ts";
 import { Overlay, OverlayMsg } from "../src/overlay.ts";
 import { spotlightEntries } from "../src/spotlight.ts";
 import { tabSearch } from "../src/tab-search.ts";
-import { memoryBus, memoryWorkspace, recordingBridge } from "./support.ts";
+import { contexts, memoryBus, memoryWorkspace, recordingBridge } from "./support.ts";
 
 const props = { viewport: { width: 1280, height: 800 }, origin: "squishy-shell://app", native: true };
 
@@ -1065,6 +1065,108 @@ it("a large sidebar reveals keyboard selections and accepts drops from offscreen
   scene.expect(selected).toHaveText(/Document 2/);
   switchTo("lastTab", 1199, 3);
   scene.expect(selected).toHaveText(/Document 1199/);
+});
+
+const agent = (i: number, extra: Partial<Shell.Tab> = {}): Shell.Tab => ({
+  ...page(i),
+  active: false,
+  agent: "opened",
+  lastActiveAt: 0,
+  ...extra,
+});
+
+/** The person's 0 and 3 around agents' 1 and 2 in the strip, as agents open them in between. */
+const mixed = [{ ...page(0), active: true }, agent(1), agent(2), { ...page(3), active: false }];
+
+const titles = (scene: ReturnType<typeof sidebarScene>["scene"], locator = Locator.className("tab-row")) =>
+  Array.map(scene.all(locator), (row) => /Document \d+/.exec(Locator.textOf(row))?.[0]);
+
+const asked = (scene: ReturnType<typeof sidebarScene>["scene"], name: string) =>
+  Array.filterMap(scene.pending, ({ command }) =>
+    command.name === name ? Result.succeed(command.args) : Result.failVoid,
+  );
+
+it("agents' tabs have their own section below the person's, only while there are any", () => {
+  const { scene, advance } = sidebarScene(mixed);
+  const label = Locator.className("list-label");
+  expect(titles(scene)).toEqual(["Document 0", "Document 3", "Document 1", "Document 2"]);
+  expect(titles(scene, Locator.inside(Locator.className("agent-tabs"), Locator.className("tab-row")))).toEqual([
+    "Document 1",
+    "Document 2",
+  ]);
+  scene.expect(label).toHaveCount(2);
+  advance();
+
+  // Pinning one makes it the person's, and a tab an agent only borrows stays theirs.
+  const taken = [mixed[0], agent(1, { pinned: true }), { ...mixed[3], agent: "borrowed" as const }];
+  scene.subscription("shell/tabs", Msg.TabsChanged({ tabs: taken, revision: 1 }));
+  scene.expect(label).toHaveCount(0);
+  scene.expect(Locator.className("agent-tabs")).toBeAbsent();
+  expect(titles(scene)).toEqual(["Document 0", "Document 3"]);
+  scene.expect(Locator.className("favorite-main")).toHaveCount(1);
+  scene.expect(Locator.className("agent-pointer")).toHaveCount(1);
+});
+
+it("shortcuts, closing and dragging keep to the list they start in", () => {
+  const press = (tabs: readonly Shell.Tab[], id: string) => {
+    const { scene } = sidebarScene(tabs);
+    scene.subscription("shell/shortcut", Msg.Shortcut({ id }));
+
+    return scene;
+  };
+
+  // Ctrl+Tab and Cmd+9 skip agents' tabs the person has never opened.
+  expect(asked(press(mixed, "nextTab"), "tabs.focus")).toEqual([{ tabId: "3" }]);
+  expect(asked(press(mixed, "lastTab"), "tabs.focus")).toEqual([{ tabId: "3" }]);
+  expect(asked(press(mixed, "tab3"), "tabs.focus")).toEqual([]);
+
+  // One they opened joins Ctrl+Tab.
+  const visited = [mixed[0], agent(1, { lastActiveAt: 5 }), agent(2)];
+  expect(asked(press(visited, "nextTab"), "tabs.focus")).toEqual([{ tabId: "1" }]);
+
+  // The tab shown after closing one comes from the same list, though an agent's is next to it.
+  expect(asked(press(mixed, "closeTab"), "tabs.close")).toEqual([{ tabId: "0", nextTabId: "3" }]);
+  const onAgent = [{ ...page(0), active: false }, agent(1), agent(2, { active: true }), mixed[3]];
+  expect(asked(press(onAgent, "closeTab"), "tabs.close")).toEqual([{ tabId: "2", nextTabId: "1" }]);
+
+  for (const [tabId, closed] of [
+    ["0", ["3"]],
+    ["1", ["2"]],
+  ] as const) {
+    const { scene } = sidebarScene(mixed);
+    scene.subscription("shell/bus", Msg.Received({ message: Bus.cases.CloseGroup.make({ tabId, below: false }) }));
+    expect(Array.map(asked(scene, "tabs.close"), (args) => (args as { tabId: string }).tabId)).toEqual(closed);
+  }
+
+  const { scene, advance } = sidebarScene(mixed);
+  const area = { x: 15, y: 30, width: 200, height: 33 };
+  const row = (i: number) => Locator.attr("title", page(i).url);
+  expect(() => scene.drop(row(3), { data: { [agentTabMime]: "1" }, ...area })).toThrow(/nothing .* accepts/);
+  expect(() => scene.drop(row(2), { data: { [tabMime]: "0" }, ...area })).toThrow(/nothing .* accepts/);
+  scene.drop(row(2), { data: { [agentTabMime]: "1" }, ...area });
+  expect(asked(scene, "tabs.move")).toEqual([{ tabId: "1", index: 2 }]);
+  advance();
+});
+
+it("a page that needs the person is marked in the section, and in the toolbar while that is out of sight", () => {
+  const waiting = agent(2, { title: "🔑 Needs you: Document 2" });
+  const { scene, advance } = sidebarScene([mixed[0], agent(1), waiting]);
+  const notice = Locator.className("agent-notice");
+  expect(titles(scene, Locator.className("needs-you"))).toEqual(["Document 2"]);
+  scene.expect(notice).toHaveCount(1);
+  scene.click(notice);
+  expect(asked(scene, "tabs.focus")).toEqual([{ tabId: "2" }]);
+  advance();
+
+  // The same words on one of the person's own pages are only a title.
+  const own = { ...waiting, agent: undefined };
+  scene.subscription("shell/tabs", Msg.TabsChanged({ tabs: [mixed[0], own], revision: 1 }));
+  scene.expect(notice).toHaveCount(0);
+  scene.expect(Locator.className("needs-you")).toHaveCount(0);
+
+  const elsewhere = { ...waiting, contextId: contexts.work };
+  scene.subscription("shell/tabs", Msg.TabsChanged({ tabs: [mixed[0], elsewhere], revision: 2 }));
+  scene.expect(Locator.inside(Locator.className("topbar"), notice)).toHaveCount(1);
 });
 
 it("Tab Search keeps the selected recent session when open tabs arrive or close", () => {

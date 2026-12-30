@@ -302,7 +302,15 @@ it("hides setup and personal history in Incognito", () => {
 
 it("only enables Space editing once profile preferences can be saved", () => {
   const scene = start();
-  const actions = ["Customize Space", "New Space"];
+  const actions = ["New Space"];
+
+  const customizes = () => {
+    keepPending(scene);
+    scene.click(label("Default"));
+
+    return Array.some(scene.pending, ({ command }) => command.name === "HtmlCommand.measure");
+  };
+
   const editor = HtmlScene.start(SpaceName, { label: "Default", disabled: true });
   expect(editor.get(label("Edit Space name")).attrs?.disabled).toBeDefined();
 
@@ -318,11 +326,14 @@ it("only enables Space editing once profile preferences can be saved", () => {
     expect(scene.get(label(name)).attrs?.disabled).toBeDefined();
   }
 
+  expect(customizes()).toBe(false);
   scene.resolve(LoadWorkspace, defaults).keepPending("hosting");
 
   for (const name of actions) {
     expect(scene.get(label(name)).attrs?.disabled).toBeUndefined();
   }
+
+  expect(customizes()).toBe(true);
 });
 
 it("waits for the window privacy state before revealing any history", () => {

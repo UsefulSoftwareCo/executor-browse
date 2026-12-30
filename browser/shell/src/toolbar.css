@@ -157,54 +157,70 @@
   width: 100%;
   margin-top: 3px;
 }
-.space-header {
+.list-label {
   display: flex;
   align-items: center;
-  gap: 3px;
-  min-height: 26px;
-  padding: 0 5px;
-  margin-bottom: 4px;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 24px;
+  padding: 0 9px;
+}
+.list-label h2 {
+  margin: 0;
   color: var(--muted);
-  font-size: 13px;
+  font-size: 10.5px;
   font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
 }
-.space-appearance,
+.list-label .agent-notice {
+  height: 20px;
+  padding: 0 7px;
+  font-size: 11px;
+}
+.list-label.waiting {
+  position: sticky;
+  z-index: 1;
+  inset-block: 0;
+  background: var(--chrome);
+}
+.agent-tabs {
+  display: contents;
+}
+.agent-tabs .list-label {
+  margin-top: 8px;
+}
+.space-title {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-bottom: 8px;
+}
 .space-name {
-  border-radius: 6px;
-}
-.space-appearance {
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: 24px;
-  height: 26px;
-}
-.space-name {
+  flex: 1;
   min-width: 0;
   min-height: 26px;
   padding: 4px 5px;
+  border-radius: 6px;
+  font-weight: 600;
   text-align: left;
 }
 button.space-name {
   cursor: text;
 }
-.space-appearance:enabled:hover,
 button.space-name:enabled:hover {
   background: var(--hover);
-  color: var(--fg);
 }
 input.space-name {
-  flex: 1;
   outline: 1px solid var(--accent);
   color: var(--fg);
   background: var(--panel);
 }
 .space-name span {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
+  display: block;
   overflow: hidden;
-  overflow-wrap: anywhere;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .space-icon {
   display: grid;
@@ -217,11 +233,6 @@ input.space-name {
   font-weight: 650;
   line-height: 1;
   pointer-events: none;
-}
-.space-header .space-icon,
-.space-header svg {
-  width: 16px;
-  height: 16px;
 }
 .space-strip {
   display: grid;

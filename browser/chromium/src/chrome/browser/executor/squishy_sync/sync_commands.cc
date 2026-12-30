@@ -14,6 +14,7 @@
 #include "base/strings/strcat.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/supports_user_data.h"
+#include "chrome/browser/executor/agent_tabs/agent_tab.h"
 #include "chrome/browser/executor/context_partition.h"
 #include "chrome/browser/executor/squishy_sync/context_storage.h"
 #include "chrome/browser/executor/squishy_sync/oauth_flow.h"
@@ -113,6 +114,9 @@ void OpenTab(Profile* profile,
         base::unexpected(std::string("The tab could not be opened")));
     return;
   }
+  // The shell hears of the tab in a later task, so it never shows as the
+  // person's own first.
+  executor::AgentTab::MarkOpened(contents);
   base::DictValue result = DescribeTab(contents, tab);
   int window_id = 0;
   if (BrowserWindowInterface* browser = tab->GetBrowserWindowInterface()) {
@@ -428,6 +432,12 @@ void RunSyncCommand(Profile* profile,
     if (!tab.has_value()) {
       std::move(callback).Run(base::unexpected(tab.error()));
       return;
+    }
+    // Reading a page or taking its picture leaves the person's tab alone.
+    const std::string* asked = params.FindString("action");
+    if (reuse || (method == "browser_action" && asked &&
+                  *asked != "screenshot")) {
+      executor::AgentTab::NoteAction((*tab)->GetContents());
     }
     // Keep focus, text insertion and optional Enter together. A second
     // command must not take focus in the middle of that sequence.

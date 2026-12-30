@@ -23,7 +23,6 @@ import { Bus, onBus, post, ShellBus } from "./bus.ts";
 import { clampSidebarWidth } from "./sidebar.ts";
 import { browserLayout, browserView, type Live } from "./layouts.ts";
 import { defaults, type BookmarksBarMode, type Preferences } from "./workspace.ts";
-import { SpaceEdit } from "./panel-message.ts";
 import { LoadWorkspace, onPreferences, SavePreferences, type Changes } from "./persist.ts";
 import {
   type Message,
@@ -35,6 +34,7 @@ import {
   bookmarkStar,
   extensionsButton,
   newSpaceRef,
+  spaceRef,
   panelRef,
   pinnedTabRef,
   omniboxBox,
@@ -45,7 +45,9 @@ import {
   defaultContextId,
   isBlankUrl,
   settingsUrl,
+  isAgentTab,
   orderedTabs,
+  visitedTabs,
   patchMetadata,
   pendingTab,
   reconcileTabs,
@@ -777,14 +779,18 @@ const ShellAppRoot = Html.component({
       }
 
       const contextId = contextOf(tabId);
+      const members = Array.filter(tabs, (tab) => tab.contextId === contextId);
+      const agents = Array.some(members, (tab) => tab.id === tabId && isAgentTab(tab));
 
-      return Option.orElse(
+      // Closing a tab stays in its list, the person's own or the agents', while that has another.
+      return Option.firstSomeOf([
         successor(
-          Array.filter(tabs, (tab) => tab.contextId === contextId),
+          Array.filter(members, (tab) => isAgentTab(tab) === agents),
           tabId,
         ),
-        () => successor(tabs, tabId),
-      );
+        successor(members, tabId),
+        successor(tabs, tabId),
+      ]);
     };
 
     const openPage = (url: string, contextId: string) =>
@@ -1086,7 +1092,9 @@ const ShellAppRoot = Html.component({
                   return m;
                 }
 
-                const rows = orderedTabs(tabs, contextOf(tabId));
+                const all = orderedTabs(tabs, contextOf(tabId));
+                const agents = Array.some(all, (tab) => tab.id === tabId && isAgentTab(tab));
+                const rows = Array.filter(all, (tab) => isAgentTab(tab) === agents);
 
                 const index = Array.findFirstIndex(rows, (tab) => tab.id === tabId);
 
@@ -1133,13 +1141,14 @@ const ShellAppRoot = Html.component({
           ),
         Shortcut: ({ id }) => {
           const at = (index: number) => {
-            const tab = orderedTabs(tabs, m.activeSpaceId).at(index);
+            const own = Array.filter(orderedTabs(tabs, m.activeSpaceId), (tab) => !isAgentTab(tab));
+            const tab = own.at(index);
 
             return tab === undefined ? m : selectTab(tab.id);
           };
 
           const cycle = (step: 1 | -1) => {
-            const order = orderedTabs(tabs, m.activeSpaceId);
+            const order = visitedTabs(tabs, m.activeSpaceId);
 
             const index = Option.getOrElse(
               Array.findFirstIndex(order, (tab) => tab.id === target?.id),
@@ -1262,8 +1271,6 @@ const ShellAppRoot = Html.component({
               }).run(post(Bus.cases.Tabs.make({ tabs: initial, revision: m.tabsRevision })))
             : m,
         SelectSpace: ({ contextId }) => selectSpace(contextId),
-        RenameSpace: ({ id, label }) =>
-          $.run(...save({ space: SpaceEdit.cases.RenameSpace.make({ id, label }) })),
         DragSpace: ({ contextId }) => ({ ...m, dropSpaceId: contextId }),
         TabsChanged: (event) => {
           if (event.revision !== undefined && event.revision < m.tabsRevision) {
@@ -1493,6 +1500,7 @@ const ShellAppRoot = Html.component({
             Option.isNone(moving) ||
             Option.isNone(anchor) ||
             moving.value.pinned !== anchor.value.pinned ||
+            isAgentTab(moving.value) !== isAgentTab(anchor.value) ||
             tabId === target
           ) {
             return { ...m, dragMarker: null };
@@ -1526,7 +1534,7 @@ const ShellAppRoot = Html.component({
           ),
         Bookmark: ({ tabId }) => $.run(measureStar, post(Bus.cases.Bookmark.make({ tabId }))),
         BookmarkCapacity: ({ count }) => ({ ...m, bookmarkCapacity: count }),
-        OpenPanel: ({ kind, tabId, newSpace }) => {
+        OpenPanel: ({ kind, tabId, newSpace, contextId = m.activeSpaceId }) => {
           if (kind === "spaces" && (incognito || m.preferences !== "ready")) {
             return m;
           }
@@ -1534,14 +1542,17 @@ const ShellAppRoot = Html.component({
           const options =
             kind === "spaces" ? { newSpace: newSpace === true, spaceIcons: m.spaceIcons ?? {} } : {};
 
+          const anchor =
+            newSpace === true ? newSpaceRef : kind === "spaces" ? spaceRef(contextId) : panelRef(kind);
+
           return $.run(
-            HtmlCommand.measure(newSpace === true ? newSpaceRef : panelRef(kind), (rect) =>
+            HtmlCommand.measure(anchor, (rect) =>
               Msg.ShowOverlay({
                 message: Bus.cases.BrowserPanel.make({
                   kind,
                   tabId,
                   ...options,
-                  contextId: m.activeSpaceId,
+                  contextId,
                   ...Option.getOrElse(rect, () => zeroRect),
                 }),
               }),

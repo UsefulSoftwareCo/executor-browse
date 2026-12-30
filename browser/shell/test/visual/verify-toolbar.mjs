@@ -134,8 +134,7 @@ const measure = Effect.fn("measure")(
         }
 
         return {
-          headerCount: document.querySelectorAll(".space-header").length,
-          heading: document.querySelector(".space-scroll > .space-header:first-child")?.getAttribute("title"),
+          labels: document.querySelectorAll(".space-scroll h2").length,
           active: document.querySelector('.space-button[aria-selected="true"]')?.getAttribute("aria-label"),
           buttons,
           strip: [strip.left, strip.top, strip.width, strip.height, strip.bottom],
@@ -167,8 +166,7 @@ const measure = Effect.fn("measure")(
 
     if (expanded === true) {
       assert.equal(layout.left, 228);
-      assert.equal(layout.headerCount, 1);
-      assert.equal(layout.heading, layout.active);
+      assert.equal(layout.labels, 0);
       assert.deepEqual(layout.buttons, [
         [67, 26, ""],
         [97, 26, ""],
@@ -685,12 +683,12 @@ const verify = Effect.fn("verify")(
     yield* Effect.promise(() => page.getByRole("button", { name: "Cancel", exact: true }).click());
 
     yield* Effect.promise(() => page.getByRole("tab", { name: "Work" }).click());
-    yield* Effect.promise(() => page.locator('.space-header[title="Work"]').waitFor());
+    yield* Effect.promise(() => page.getByRole("tab", { name: "Work", selected: true }).waitFor());
     yield* Effect.promise(() => page.getByText("No tabs", { exact: true }).waitFor());
     yield* measure(page, true);
     yield* Effect.promise(() => page.getByRole("tab", { name: "Default" }).click());
     yield* Effect.promise(() => page.keyboard.press("Alt+2"));
-    yield* Effect.promise(() => page.locator('.space-header[title="Work"]').waitFor());
+    yield* Effect.promise(() => page.getByRole("tab", { name: "Work", selected: true }).waitFor());
     yield* Effect.promise(() => page.getByText("No tabs", { exact: true }).waitFor());
     yield* measure(page, true);
     yield* Effect.promise(() => page.keyboard.press("ControlOrMeta+k"));

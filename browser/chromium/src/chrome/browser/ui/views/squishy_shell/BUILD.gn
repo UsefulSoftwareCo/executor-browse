@@ -217,6 +217,7 @@ if (is_mac || is_linux || is_win) {
       "//chrome/browser/executor:agent_registry",
       "//chrome/browser/executor:api",
       "//chrome/browser/executor:context_partition",
+      "//chrome/browser/executor/agent_tabs",
       "//chrome/browser/executor/malleable_config",
       "//chrome/browser/executor/squishy_sync",
       "//chrome/browser/extensions",

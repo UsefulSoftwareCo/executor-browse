@@ -117,7 +117,10 @@ export const TabSnapshot = S.Struct({
   sslState: S.Literals(["secure", "insecure", "neutral", "error"]),
   openerTabId: S.optional(S.String),
   memoryBytes: S.optional(S.Finite),
+  /** `0` for a tab an agent opened that has never been in front. */
   lastActiveAt: S.Finite,
+  /** An agent opened the tab, or is using one of the person's right now. */
+  agent: S.optional(S.Literals(["opened", "borrowed"])),
   /** The tab's position in its window's strip, when the host reports it. */
   index: S.optional(S.Int),
 });
