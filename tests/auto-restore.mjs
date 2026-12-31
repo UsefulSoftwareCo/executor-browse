@@ -69,6 +69,8 @@ function browser(f, { hydrate = "ok" } = {}) {
     }
     // These pages were opened for the first time in this browser.
     if (func?.name === "storageBefore") return [{ documentId: page.documentId, result: false }];
+    if (func?.name === "readStored") return [{ documentId: page.documentId, result: { ...local(new URL(page.url).origin) } }];
+    if (func?.name === "loadedAt") return [{ documentId: page.documentId, result: Infinity }];
     if (func?.name === "captureOriginStorage") {
       const [source, filesOnly] = args;
       if (filesOnly) return captured([], page.documentId);
@@ -174,6 +176,8 @@ test("a clean tab applies a remote storage and cookie update with no popup click
   b.open(8, origin + "/inbox", { active: true });
   b.local(origin).theme = "local";
   await socket.receive(bundle());
+  await f.tick();
+  await answerOffer(socket);
   assert.deepEqual((await status(f)).pendingReloadOrigins, [origin]);
   await f.tick();
   assert.deepEqual(b.log.hydrations, 1);
@@ -236,6 +240,8 @@ for (const [name, mode] of [["was undone", "rollback"], ["needs recovery", "inte
     b.open(8, origin + "/", { active: true });
     b.local(origin).theme = "local";
     await socket.receive(bundle());
+    await f.tick();
+    await answerOffer(socket);
     await f.tick();
     const failed = (await status(f)).error;
     assert.match(failed, /locked|interrupted/i);
@@ -363,6 +369,8 @@ test("typing that starts during the backup stops the restore before it changes a
   };
   b.local(origin).theme = "local";
   await socket.receive(bundle());
+  await f.tick();
+  await answerOffer(socket);
   await f.tick();
   assert.equal(b.log.hydrations, 0);
   assert.deepEqual(b.local(origin), { theme: "local" });
@@ -574,7 +582,7 @@ test("a probe that cannot run or answers unexpectedly counts as busy", async () 
   }
 });
 
-test("a fresh sign-in stops a multi-origin restore before the first inbox mutation", async () => {
+test("a fresh sign-in is offered to sq before a multi-origin restore changes the inbox", async () => {
   const { f, socket, b } = await linked();
   const inbox = "https://mail.google.com";
   const accounts = "https://accounts.google.com";
@@ -594,12 +602,13 @@ test("a fresh sign-in stops a multi-origin restore before the first inbox mutati
   assert.equal(b.log.hydrations, 0);
   assert.deepEqual(b.local(inbox), { theme: "local" });
   assert.equal(f.cookies[0].value, "just-signed-in");
-  assert.deepEqual((await status(f)).pendingReloadOrigins, [inbox, accounts]);
-  assert.match((await status(f)).failedRestores[inbox], /Cookies changed/);
+  const [offer] = socket.sent.filter((m) => m.tag === "SiteBundlePush");
+  assert.equal(offer.cookies[0].value, "just-signed-in");
+  assert.deepEqual(offer.origins.map((o) => o.origin), [inbox]);
   assert.equal(f.stored["recovery:personal"], undefined);
 });
 
-test("sliding cookie expiry during navigation allows auto-restore, while a changed cookie value rejects", async () => {
+test("a later cookie expiry allows auto-restore, while a changed cookie value is offered to sq first", async () => {
   const future = Math.floor(Date.now() / 1000) + 3600;
   // Benign sliding expiry extension (same value, newer expirationDate) succeeds.
   {
@@ -612,19 +621,20 @@ test("sliding cookie expiry during navigation allows auto-restore, while a chang
     b.open(8, origin + "/", { active: true, html: "<input id=q>" });
     b.page(8).win.document.querySelector("#q").focus();
     await socket.receive(bundle());
-    await answerOffer(socket);
     await f.tick();
     assert.equal(b.log.hydrations, 0);
-    // Simulate navigation response extending the exact same cookie's expirationDate.
-    f.cookies[0].expirationDate = future + 60;
     await b.navigate(8);
+    await f.tick();
+    // Simulate a response extending the exact same cookie's expirationDate.
+    f.cookies[0].expirationDate = future + 60;
+    await answerOffer(socket);
     await f.tick();
     assert.equal(b.log.hydrations, 1);
     assert.deepEqual(b.log.reloads, [8]);
     assert.deepEqual(b.local(origin), { theme: "remote" });
     assert.deepEqual((await status(f)).pendingReloadOrigins, []);
   }
-  // Real cookie value change while pending still aborts with changed-during-restore.
+  // A new cookie value is somebody's session, however often it changes.
   {
     const { f, socket, b } = await linked();
     f.cookies.push({
@@ -635,14 +645,14 @@ test("sliding cookie expiry during navigation allows auto-restore, while a chang
     b.open(8, origin + "/", { active: true, html: "<input id=q>" });
     b.page(8).win.document.querySelector("#q").focus();
     await socket.receive(bundle());
-    await answerOffer(socket);
-    await f.tick();
-    assert.equal(b.log.hydrations, 0);
-    f.cookies[0].value = "v2-local";
     await b.navigate(8);
+    await f.tick();
+    f.cookies[0].value = "v2-local";
+    await answerOffer(socket);
     await f.tick();
     assert.deepEqual(b.log.reloads, []);
     assert.equal(b.log.hydrations, 0);
     assert.equal(f.cookies.find((c) => c.name === "sid").value, "v2-local");
+    assert.deepEqual(socket.sent.filter((m) => m.tag === "SiteBundlePush").map((m) => m.cookies[0].value), ["v1", "v2-local"]);
   }
 });

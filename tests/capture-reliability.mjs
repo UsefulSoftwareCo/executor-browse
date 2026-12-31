@@ -745,7 +745,8 @@ test("lasting or unverifiable capture failures keep the warning without holding 
     await sync(f);
     await f.tick();
     assert.equal(pushes(socket).length, 1);
-    assert.deepEqual(f.cookies.map((c) => c.value), ["remote-login"]);
+    // This jar keeps every write.
+    assert.deepEqual([...new Set(f.cookies.map((c) => c.value))], ["remote-login"]);
   }
 });
 

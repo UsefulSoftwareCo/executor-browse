@@ -392,23 +392,30 @@ test("local takeover live views never reach tab, command, bookmark or history sy
 });
 
 test("detection between the remote comparison and Chrome's first write keeps the local cookie", async () => {
-  const { f } = await fixture();
-  const socket = await connect(f);
-  f.cookies.push(cookie);
-  const read = f.chrome.cookies.getAll;
-  let snapshots = 0;
-  f.chrome.cookies.getAll = async (options) => {
-    const cookies = await read(options);
-    if (options.partitionKey && ++snapshots === 2) f.headers("Secure-Session-Registration");
-    return cookies;
-  };
-  await socket.receive(update);
-  snapshots = 0;
-  await answerOffer(socket);
-  assert.equal(snapshots, 2);
-  assert.deepEqual(f.cookies, [cookie]);
-  assert.ok(!f.calls.some(([name]) => ["cookies.set", "cookies.remove"].includes(name)));
-  assert.equal((await status(f)).error, "");
+  // Whichever look at the cookies it falls into, up to the last one before the first write.
+  let last = 0;
+  for (let at = 1; ; at++) {
+    const { f } = await fixture();
+    const socket = await connect(f);
+    f.cookies.push(cookie);
+    await socket.receive(update);
+    const read = f.chrome.cookies.getAll;
+    let snapshots = 0;
+    f.chrome.cookies.getAll = async (options) => {
+      const cookies = await read(options);
+      const written = f.calls.some(([name]) => ["cookies.set", "cookies.remove"].includes(name));
+      if (options.partitionKey && !written && ++snapshots === at) f.headers("Secure-Session-Registration");
+      return cookies;
+    };
+    await answerOffer(socket);
+    await f.tick();
+    if (snapshots < at) break;
+    last = at;
+    assert.deepEqual(f.cookies, [cookie], "look " + at);
+    assert.ok(!f.calls.some(([name]) => ["cookies.set", "cookies.remove"].includes(name)), "look " + at);
+    assert.equal((await status(f)).error, "");
+  }
+  assert.ok(last >= 2);
 });
 
 test("the manifest requests observation only", () => {

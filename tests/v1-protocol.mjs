@@ -317,12 +317,13 @@ test("FlushRequest groups cookies and open origins, persists the applied base an
 
 test("a staged origin is restricted to its target document and restore errors reach badge and popup", async () => {
   const f = await worker(enabled());
+  f.keepOffers();
   const s = await connect(f);
   f.tabs.push({ id: 8, url, active: true });
-  await s.receive(bundle);
   const sender = { tab: { id: 8 }, frameId: 0, documentId: "doc", url };
   let called = false;
-  f.chrome.scripting.executeScript = async ({ files }) => {
+  f.chrome.scripting.executeScript = async ({ files, func }) => {
+    if (func?.name === "readStored") return [{ result: { a: "original" } }];
     if (!files)
       return captured({ origin, localStorage: { a: "original" }, indexedDb: [], opfs: [], opfsComplete: true }, "doc");
     assert.deepEqual([...files], ["hydrate.js"]);
@@ -342,6 +343,7 @@ test("a staged origin is restricted to its target document and restore errors re
     assert.equal((await f.message(complete, sender)).ok, false);
     return [{ result: { ok: false } }];
   };
+  await s.receive(bundle);
   const response = await f.message({ type: "applyPendingOrigin", origin });
   assert.equal(called, true);
   assert.equal(response.ok, false);
@@ -495,7 +497,7 @@ test("store manifest resolves bundled scripts and actual PNG dimensions", () => 
   const manifest = JSON.parse(load("manifest.json"));
   assert.ok(manifest.description.length <= 132);
   assert.doesNotMatch(manifest.description, /everything|lossless/i);
-  assert.equal(manifest.version, "0.10.10");
+  assert.equal(manifest.version, "0.10.11");
   assert.equal(manifest.name, "Executor Browse");
   assert.equal(manifest.action.default_title, manifest.name);
   assert.equal(manifest.homepage_url, "https://executor.sh/browse");
@@ -570,6 +572,7 @@ test("cookie-only updates replace the bound site but never an unrelated or exclu
   const removed = [];
   f.chrome.cookies.remove = async (details) => {
     removed.push(details);
+    f.cookies.splice(f.cookies.indexOf(previous), 1);
     return details;
   };
   const msg = { ...bundle, origins: [], cookies: [incoming] };
@@ -911,6 +914,7 @@ test("a local cookie set during an incoming update is not silently removed", asy
 
 test("a sign-in during the first origin's restore requests rollback before reload", async () => {
   const f = await worker(enabled());
+  f.keepOffers();
   const socket = await connect(f);
   f.tabs.push({ id: 8, url, active: true });
   const sibling = { ...bundle.origins[0], origin: "https://login.example.co.uk" };
@@ -936,6 +940,7 @@ test("a sign-in during the first origin's restore requests rollback before reloa
 
 test("a restored file timestamp does not echo, but a later offline storage edit is saved", async () => {
   const f = await worker(enabled());
+  f.keepOffers();
   const socket = await connect(f);
   f.tabs.push({ id: 8, url, active: true });
   const file = { path: "test", size: 1, b64: "YQ==", lastModified: 10 };
@@ -1207,13 +1212,15 @@ test("an interrupted first download retries the same version without publishing 
 
 test("a restore that fails and rolls back can be dismissed, and a newer version replaces it", async () => {
   const f = await worker(enabled());
+  f.keepOffers();
   const s = await connect(f);
   f.tabs.push({ id: 8, url, active: true });
   const sender = { tab: { id: 8 }, frameId: 0, documentId: "doc", url };
   const failure = "A database uniqueness constraint prevented the restore.";
   const raw = "Unable to add key to index 'email': at least one key does not satisfy the uniqueness requirements.";
   let restores = 0;
-  f.chrome.scripting.executeScript = async ({ files }) => {
+  f.chrome.scripting.executeScript = async ({ files, func }) => {
+    if (func?.name === "readStored") return [{ result: { a: "original" } }];
     if (!files)
       return captured({ origin, localStorage: { a: "original" }, indexedDb: [], opfs: [], opfsComplete: true }, "doc");
     restores++;
@@ -1272,10 +1279,12 @@ test("a restore that fails and rolls back can be dismissed, and a newer version 
 
 test("an interrupted restore keeps its recovery copy and cannot be dismissed", async () => {
   const f = await worker(enabled());
+  f.keepOffers();
   const s = await connect(f);
   f.tabs.push({ id: 8, url, active: true });
   const sender = { tab: { id: 8 }, frameId: 0, documentId: "doc", url };
-  f.chrome.scripting.executeScript = async ({ files }) => {
+  f.chrome.scripting.executeScript = async ({ files, func }) => {
+    if (func?.name === "readStored") return [{ result: { a: "original" } }];
     if (!files)
       return captured({ origin, localStorage: { a: "original" }, indexedDb: [], opfs: [], opfsComplete: true }, "doc");
     const data = await f.message({ type: "getHydrationData", origin }, sender);
