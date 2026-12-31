@@ -1,4 +1,5 @@
 import { Array, Effect, Layer, Option, Schema as S, String as Str } from "effect";
+import { AsyncResult } from "effect/reactivity";
 import { Command } from "effect/ui";
 import { BookmarkNode, Shell, type Method, type Params } from "@squishy/shell";
 import { isBlankUrl, settingsUrl } from "./tabs.ts";
@@ -19,6 +20,11 @@ export function barItems(tree: readonly Shell.Bookmark[]) {
 
   return bar !== undefined && bar.url === undefined ? children(bar) : tree;
 }
+
+/** The bar keeps its place until the first read finishes, so saved pages don't push the page down. */
+export const barIsEmpty = (bookmarks: AsyncResult.AsyncResult<readonly Shell.Bookmark[], string>) =>
+  !AsyncResult.isInitial(bookmarks) &&
+  (!AsyncResult.isSuccess(bookmarks) || barItems(bookmarks.value).length === 0);
 
 export function flattenBookmarks(tree: readonly Shell.Bookmark[]): Shell.Bookmark[] {
   return Array.flatMap(tree, (node) =>

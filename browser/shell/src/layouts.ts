@@ -17,18 +17,18 @@ import {
 } from "./sidebar.ts";
 import { Array, Effect, Option, Schema, Stream } from "effect";
 import { Component, Mount } from "effect/ui";
-import { SpaceName } from "./space-name.ts";
 import { SpaceTabs } from "./components/space-tabs.ts";
 import { Shell } from "@squishy/shell";
 import {
   contextColor,
   activeTab,
+  isAgentTab,
+  needsYou,
   displayUrl,
   isBlankUrl,
   settingsPageTitle,
   settingsUrl,
   spaceList,
-  spaceOf,
   tabTitle,
   withoutClosingTabs,
   zoomPercent,
@@ -39,6 +39,7 @@ import {
   bookmarkStar,
   extensionsButton,
   newSpaceRef,
+  spaceRef,
   panelRef,
   pinnedTabRef,
   omniboxBox,
@@ -49,6 +50,7 @@ export interface Live {
   readonly tabs: readonly Shell.Tab[];
   readonly history: readonly Shell.HistoryItem[];
   readonly bookmarks: readonly Shell.Bookmark[];
+  readonly barEmpty: boolean;
   readonly extensions: readonly Shell.Extension[];
   readonly incognito?: boolean;
   readonly windowState?: Shell.WindowState;
@@ -217,6 +219,11 @@ function tabIcon(h: H, tab: Shell.Tab) {
       : favicon(h, tab);
 }
 
+/** An agent is using this tab of the person's right now. */
+const agentPointer = (h: H, tab: Shell.Tab) =>
+  tab.agent === "borrowed" &&
+  h.span.class("agent-pointer").attr("title", "An agent is using this tab").children(icon(h, "pointer"));
+
 /** The speaker on an audible or muted tab, which mutes and unmutes it. */
 function audioButton(h: H, tab: Shell.Tab) {
   return (
@@ -232,6 +239,11 @@ function audioButton(h: H, tab: Shell.Tab) {
 
 export const tabMime = "application/x-malleable-tab";
 
+export const agentTabMime = "application/x-malleable-agent-tab";
+
+/** A row takes only rows of its own list: the person's tabs and the agents' don't mix. */
+const listMime = (tab: Shell.Tab) => (isAgentTab(tab) ? agentTabMime : tabMime);
+
 /**
  * A tab dropped on `target`: before it when dropped on its first half, else after it. Rows stack,
  * so the vertical half counts; strip tabs sit side by side, so the horizontal half does.
@@ -239,7 +251,7 @@ export const tabMime = "application/x-malleable-tab";
 const dropOn =
   (target: Shell.Tab, axis: "x" | "y") =>
   ({ data, x, y, width, height }: { data: Readonly<Record<string, string>> } & Shell.Rect) =>
-    Option.match(Option.fromNullishOr(data[tabMime]), {
+    Option.match(Option.fromNullishOr(data[listMime(target)]), {
       onNone: () => undefined,
       onSome: (tabId) =>
         Msg.Reorder({ tabId, target: target.id, after: axis === "y" ? y >= height / 2 : x >= width / 2 }),
@@ -248,9 +260,9 @@ const dropOn =
 function tabRow(h: H, tab: Shell.Tab, active: boolean, dragMarker: Model["dragMarker"]) {
   return h.li
     .key(tab.id)
-    .class("tab-row", active && "active", tab.discarded && "discarded")
-    .draggable({ [tabMime]: tab.id }, { effectAllowed: "move" })
-    .dropTarget({ accepts: [tabMime], dropEffect: "move" })
+    .class("tab-row", active && "active", tab.discarded && "discarded", needsYou(tab) && "needs-you")
+    .draggable({ [listMime(tab)]: tab.id }, { effectAllowed: "move" })
+    .dropTarget({ accepts: [listMime(tab)], dropEffect: "move" })
     .attr("data-insert", dragMarker?.edge)
     .on("dragover", dragOver({ dragMarker }, marker(tab.id, "y")))
     .on("dragleave", clearMarker)
@@ -264,7 +276,7 @@ function tabRow(h: H, tab: Shell.Tab, active: boolean, dragMarker: Model["dragMa
         .attr("aria-current", active ? "page" : undefined)
         .attr("title", tab.url === settingsUrl ? settingsPageTitle : tab.url)
         .on("click", Msg.Focus({ tabId: tab.id }))
-        .children(tabIcon(h, tab), h.span.class("tab-title").children(tabTitle(tab))),
+        .children(tabIcon(h, tab), agentPointer(h, tab), h.span.class("tab-title").children(tabTitle(tab))),
       audioButton(h, tab),
       h.button
         .class("icon", "close")
@@ -298,7 +310,9 @@ function spaceSwitcher(h: H, m: Model, active: string, tabs: readonly Shell.Tab[
         kit.list(h.div).children(
           Array.map(choices, (space, index) => {
             const { id, label } = space;
-            const title = index < 9 ? label + " (" + shortcutLabel("Alt+" + (index + 1), isMac) + ")" : label;
+            const name = index < 9 ? label + " (" + shortcutLabel("Alt+" + (index + 1), isMac) + ")" : label;
+            const current = id === active;
+            const customize = Msg.OpenPanel({ kind: "spaces", contextId: id });
 
             return kit
               .tab({
@@ -307,16 +321,19 @@ function spaceSwitcher(h: H, m: Model, active: string, tabs: readonly Shell.Tab[
                 value: id,
               })
               .class("space-button")
-              .attr("title", title)
+              .ref(spaceRef(id))
+              .attr("title", name + (current ? "\nClick to rename or customize" : "\nRight-click to customize"))
+              .on("click", () => (current ? customize : undefined))
+              .on("contextmenu", customize, { preventDefault: true })
               .attr("aria-label", label)
               .attr("data-active", id === active ? "true" : undefined)
               .attr("data-dragging", id === m.dropSpaceId ? "true" : undefined)
               .style({ "--context": contextColor(id, m.spaces) })
-              .dropTarget({ accepts: [tabMime], dropEffect: "move" })
+              .dropTarget({ accepts: [tabMime, agentTabMime], dropEffect: "move" })
               .on("dragenter", Msg.DragSpace({ contextId: id }))
               .on("dragleave", Msg.DragSpace({ contextId: null }))
               .on("drop", ({ data }) => {
-                const tabId = data[tabMime];
+                const tabId = data[tabMime] ?? data[agentTabMime];
 
                 return tabId === undefined
                   ? Msg.DragSpace({ contextId: null })
@@ -356,8 +373,8 @@ function pinned(
             .key(tab.id)
             .class("favorite", tab.id === activeTabId && "active")
             .style({ "--context": contextColor(tab.contextId, m.spaces) })
-            .draggable({ [tabMime]: tab.id }, { effectAllowed: "move" })
-            .dropTarget({ accepts: [tabMime], dropEffect: "move" })
+            .draggable({ [listMime(tab)]: tab.id }, { effectAllowed: "move" })
+            .dropTarget({ accepts: [listMime(tab)], dropEffect: "move" })
             .attr("data-insert", m.dragMarker?.id === tab.id ? m.dragMarker.edge : undefined)
             .on("dragover", dragOver(m, marker(tab.id, "x")))
             .on("dragleave", clearMarker)
@@ -372,7 +389,7 @@ function pinned(
                 .attr("aria-current", tab.id === activeTabId ? "page" : undefined)
                 .attr("aria-label", tabTitle(tab))
                 .on("click", Msg.Focus({ tabId: tab.id }))
-                .children(tabIcon(h, tab)),
+                .children(tabIcon(h, tab), agentPointer(h, tab)),
               audioButton(h, tab),
             ),
         ),
@@ -409,6 +426,14 @@ function topToolbar(h: H, m: Model, live: Live, tab: Option.Option<Shell.Tab>) {
   const state = live.windowState;
   const controls = m.native && state?.drawWindowControls === true && !state.fullscreen;
 
+  // The sidebar shows it, unless that is hidden or shows another Space.
+  const outOfView = Option.getOrUndefined(
+    Array.findFirst(
+      live.tabs,
+      (item) => needsYou(item) && (m.sidebarCollapsed || item.contextId !== m.activeSpaceId),
+    ),
+  );
+
   return h.header.class("topbar", "drag", controls && "with-window-controls").children(
     h.div
       .class("toolbar-start")
@@ -431,6 +456,13 @@ function topToolbar(h: H, m: Model, live: Live, tab: Option.Option<Shell.Tab>) {
     h.div
       .class("tools", "no-drag")
       .children(
+        outOfView !== undefined &&
+          h.button
+            .class("agent-notice")
+            .attr("aria-label", tabTitle(outOfView))
+            .attr("title", tabTitle(outOfView))
+            .on("click", Msg.Focus({ tabId: outOfView.id }))
+            .children("🔑"),
         h.div.class("agent-slot").children(
           live.pendingAgents > 0 &&
             h.button
@@ -498,10 +530,12 @@ function tabList(
   space: string,
   selected: string,
   marker: Model["dragMarker"],
+  list = "tabs",
 ) {
   const keys = Array.map(tabs, (tab) => tab.id);
 
   return VirtualList(h, {
+    key: list,
     props: {
       keys,
       dataset: space,
@@ -525,58 +559,60 @@ function tabList(
   });
 }
 
+/** Below the person's own tabs, and only while agents have some open. */
+function agentTabs(
+  h: H,
+  tabs: readonly Shell.Tab[],
+  space: string,
+  selected: string,
+  dragMarker: Model["dragMarker"],
+) {
+  const waiting = Array.findFirst(tabs, needsYou);
+
+  return h.section
+    .key("agents")
+    .class("agent-tabs")
+    .attr("aria-label", "Agents")
+    .children(
+      // While a page waits for the person this stays in view however far the list is scrolled.
+      h.div.class("list-label", Option.isSome(waiting) && "waiting").children(
+        h.h2("Agents"),
+        Option.isSome(waiting) &&
+          h.button
+            .class("agent-notice")
+            .attr("title", tabTitle(waiting.value))
+            .on("click", Msg.Focus({ tabId: waiting.value.id }))
+            .children("🔑 Needs you"),
+      ),
+      tabList(h, tabs, space, selected, dragMarker, "agents"),
+    );
+}
+
 function spaceScroll(
   h: H,
   tabs: Model["tabs"],
   closing: Model["closing"],
   space: string,
   spaces: Model["spaces"],
-  icons: Model["spaceIcons"],
-  incognito: boolean,
-  canEdit: boolean,
   selected: string,
   dragMarker: Model["dragMarker"],
 ) {
   const listed = Array.filter(withoutClosingTabs(tabs ?? [], closing), (tab) => tab.contextId === space);
-
-  const current = spaceOf(space, spaces);
+  const agents = Array.filter(listed, isAgentTab);
+  const own = Array.filter(listed, (tab) => !tab.pinned && !isAgentTab(tab));
 
   return h.div.class("space-scroll").children(
-    !incognito &&
-      h.h2
-        .class("space-header")
-        .attr("title", current.label)
-        .style({ "--context": contextColor(space, spaces) })
-        .children(
-          h.button
-            .class("space-appearance")
-            .ref(panelRef("spaces"))
-            .attr("aria-label", "Customize Space")
-            .attr("title", "Customize Space")
-            .disabled(!canEdit)
-            .on("click", Msg.OpenPanel({ kind: "spaces" }))
-            .children(spaceIcon(h, current, icons?.[space])),
-          SpaceName(h, {
-            key: space,
-            props: { label: current.label, disabled: !canEdit },
-            onEmit: { Renamed: ({ label }) => Msg.RenameSpace({ id: space, label }) },
-          }),
-        ),
     pinned(h, { spaces, dragMarker }, listed, selected),
+    agents.length > 0 && h.div.class("list-label").children(h.h2("Tabs")),
     listed.length === 0
       ? h.div.class("space-empty").children("No tabs")
-      : tabList(
-          h,
-          Array.filter(listed, (tab) => !tab.pinned),
-          space,
-          selected,
-          dragMarker,
-        ),
+      : tabList(h, own, space, selected, dragMarker),
     h.button
       .class("new-tab-row")
       .attr("title", "New tab (" + keyHints.newTab + ")")
       .on("click", Msg.NewTab({ contextId: space }))
       .children(icon(h, "plus"), h.span("New Tab")),
+    agents.length > 0 && agentTabs(h, agents, space, selected, dragMarker),
   );
 }
 
@@ -593,9 +629,6 @@ function sidebar(h: H, m: Model, live: Live, shown: Option.Option<Shell.Tab>) {
         m.closing,
         space,
         m.spaces,
-        m.spaceIcons,
-        live.incognito === true,
-        m.preferences === "ready",
         selected,
         m.dragMarker,
       ),
@@ -610,10 +643,13 @@ const bookmarksBarHeight = 30;
 
 const dividerWidth = 8;
 
-export function browserLayout(m: Model, tabs: readonly Shell.Tab[]) {
+export function browserLayout(m: Model, tabs: readonly Shell.Tab[], barEmpty: boolean) {
   const tab = Option.filter(activeTab(tabs), (item) => item.contextId === m.activeSpaceId);
   const blank = Option.exists(tab, (item) => isBlankUrl(item.url));
-  const barVisible = m.bookmarksBarMode === "always" || (m.bookmarksBarMode === "new-tab" && blank);
+
+  const barVisible =
+    !barEmpty && (m.bookmarksBarMode === "always" || (m.bookmarksBarMode === "new-tab" && blank));
+
   const left = m.sidebarCollapsed ? 0 : clampSidebarWidth(m.sidebarWidth, m.viewport.width);
   const top = 40 + (barVisible ? bookmarksBarHeight : 0);
 
@@ -712,7 +748,7 @@ function splitHandle(h: H, m: Model, layout: Layout, ratio: number) {
 }
 
 export function browserView(h: H, m: Model, live: Live) {
-  const layout = browserLayout(m, live.tabs);
+  const layout = browserLayout(m, live.tabs, live.barEmpty);
   const { tab, barVisible, stage, slot, panes, bounds, visible } = layout;
   const shown = Option.getOrUndefined(tab);
 
@@ -770,10 +806,15 @@ export function browserView(h: H, m: Model, live: Live) {
                       openRevision: m.settingsOpen?.revision,
                       previewSpaces: m.native ? undefined : spaceList(live.tabs, m.spaces),
                       canImport: m.preferences === "ready" && live.incognito === false,
+                      setupShown:
+                        m.preferences === "ready" && live.incognito === false
+                          ? m.setupDismissed !== true
+                          : undefined,
                     },
                     onEmit: {
                       Closed: () => Msg.CloseTab({ tabId: item.id }),
                       Import: () => Msg.OpenImport(),
+                      ShowSetup: ({ shown }) => Msg.ShowSetup({ shown }),
                     },
                   })
                 : blank

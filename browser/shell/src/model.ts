@@ -83,6 +83,11 @@ export const Model = S.Struct({
   /** Tabs asked to close that the bridge still lists, so a quick second ⌘W closes the next tab. */
   closing: S.Array(S.String),
   closingTarget: S.optional(S.String),
+  /**
+   * Closing tabs the host has answered for but still lists, while their pages run their unload
+   * handlers. They stay hidden until they go, their page asks to stay or it takes too long.
+   */
+  unloading: S.Array(S.Struct({ tabId: S.String, previousSplit: S.NullOr(Split), targetSpaceId: S.optional(S.String) })),
 });
 
 export type Model = typeof Model.Type;
@@ -98,6 +103,7 @@ export const Msg = UiSchema.TaggedEnum({
   OpenImport: {},
   CloseImport: {},
   ImportResult: { completed: S.Boolean },
+  ShowSetup: { shown: S.Boolean },
   ImportExtension: { extensionId: S.String },
   HostingChanged: {},
   AgentAccessChanged: {},
@@ -108,7 +114,12 @@ export const Msg = UiSchema.TaggedEnum({
   ToggleBookmarksBar: {},
   ShowOverlay: { message: Bus },
   ShowFolder: { node: Bus.cases.BookmarkFolder.fields.node, mode: BookmarksBarMode, tabId: S.String },
-  OpenPanel: { kind: PanelKind, newSpace: S.optionalKey(S.Boolean), tabId: S.optional(S.String) },
+  OpenPanel: {
+    kind: PanelKind,
+    newSpace: S.optionalKey(S.Boolean),
+    tabId: S.optional(S.String),
+    contextId: S.optional(S.String),
+  },
   MoveBookmark: { id: S.String, parentId: S.String, index: S.optionalKey(S.Int) },
   DragMarker: { marker: S.NullOr(DragMarker) },
   SplitReady: { source: S.String, tabId: S.String },
@@ -116,7 +127,6 @@ export const Msg = UiSchema.TaggedEnum({
   ToggleSidebar: {},
   InitialTabs: { tabs: S.Array(Shell.Tab) },
   SelectSpace: { contextId: S.String },
-  RenameSpace: { id: S.String, label: S.String },
   DragSpace: { contextId: S.NullOr(S.String) },
   TabsChanged: { tabs: S.Array(Shell.Tab), revision: S.optional(S.Finite) },
   TabUpdated: { tab: Shell.Tab, revision: S.optional(S.Finite) },
@@ -138,6 +148,7 @@ export const Msg = UiSchema.TaggedEnum({
     previousSplit: S.NullOr(Split),
     targetSpaceId: S.optional(S.String),
   },
+  CloseHeld: { tabId: S.String },
   NewTab: { contextId: S.String },
   /** The create reply binds the pending editor session to an authoritative tab ID. */
   NewTabOpened: { opId: S.Int, tabId: S.String },
@@ -183,6 +194,8 @@ export const bookmarkRef = (id: string) => Html.ref("bookmark-" + id, "button");
 export const pinnedTabRef = (id: string) => Html.ref("pinned-tab-" + id, "button");
 
 export const newSpaceRef = Html.ref("new-space", "button");
+
+export const spaceRef = (id: string) => Html.ref("space-" + id, "button");
 
 export const panelRef = (kind: PanelKind) => Html.ref("panel-" + kind, "button");
 

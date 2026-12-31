@@ -24,7 +24,9 @@
 #include "base/task/sequenced_task_runner.h"
 #include "base/types/expected.h"
 #include "base/types/expected_macros.h"
+#include "chrome/browser/executor/agent_input_attribution.h"
 #include "chrome/browser/executor/agent_registry.h"
+#include "chrome/browser/executor/agent_tabs/agent_tab.h"
 #include "chrome/browser/executor/context_partition.h"
 #include "chrome/browser/executor/malleable_config/malleable_config.h"
 #include "chrome/browser/lifetime/browser_shutdown.h"
@@ -1686,6 +1688,26 @@ void SquishyShellHost::OnAddNewContents(content::WebContents* source,
   if (*disposition == WindowOpenDisposition::NEW_POPUP ||
       *disposition == WindowOpenDisposition::NEW_WINDOW) {
     *disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
+  }
+  // What an agent's tab opens is the agent's too, unless the person's own click
+  // or key press there caused it. An agent's click on an element is a script,
+  // not input, so theirs must also have come after its latest action.
+  const std::optional<base::TimeTicks> person_input =
+      executor::PersonInputTime(source);
+  const executor::AgentTab::Kind kind = executor::AgentTab::KindOf(source);
+  if (kind != executor::AgentTab::Kind::kNone &&
+      !(person_input &&
+        *person_input > executor::AgentTab::LastActionTime(source))) {
+    if (kind == executor::AgentTab::Kind::kBorrowed) {
+      // The person's tab, so the new one is theirs too, and only borrowed.
+      executor::AgentTab::NoteAction(new_contents);
+    } else {
+      executor::AgentTab::MarkOpened(new_contents);
+      // A person on another tab stays there.
+      if (source != browser()->GetTabStripModel()->GetActiveWebContents()) {
+        *disposition = WindowOpenDisposition::NEW_BACKGROUND_TAB;
+      }
+    }
   }
   std::optional<std::string> opener_tab_id;
   if (tabs::TabInterface* opener =

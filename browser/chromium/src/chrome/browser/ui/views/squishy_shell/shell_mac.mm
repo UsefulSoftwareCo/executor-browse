@@ -230,6 +230,20 @@ void ShowForFullscreen(NSWindow* window) {
   }
 }
 
+// AppKit draws the window's light top edge in a view beside the titlebar view.
+// Both should fill the container, but full screen resizes it to AppKit's own
+// height and back to the shell's taller one, which leaves that view short. The
+// edge then shows as a line across the toolbar. Nil if AppKit has no such view.
+NSView* TitlebarEdgeView(NSView* container) {
+  Class edge = NSClassFromString(@"_NSTitlebarDecorationView");
+  for (NSView* view in container.subviews) {
+    if (edge && [view isKindOfClass:edge]) {
+      return view;
+    }
+  }
+  return nil;
+}
+
 }  // namespace
 
 struct TrafficLights::State : std::enable_shared_from_this<State> {
@@ -298,6 +312,9 @@ struct TrafficLights::State : std::enable_shared_from_this<State> {
     NSView* container = titlebar_view.superview;
     if (origin && titlebar_view && container) {
       Watch([@[ container, titlebar_view ] arrayByAddingObjectsFromArray:buttons]);
+      if (NSView* edge = TitlebarEdgeView(container)) {
+        Watch(@[ edge ]);
+      }
     }
     if (!spacing && buttons.count > 1) {
       const CGFloat measured = NSMinX(buttons[1].frame) - NSMinX(close.frame);
@@ -354,6 +371,10 @@ struct TrafficLights::State : std::enable_shared_from_this<State> {
     }
     if (!NSEqualRects(titlebar_view.frame, container.bounds)) {
       titlebar_view.frame = container.bounds;
+    }
+    NSView* edge = TitlebarEdgeView(container);
+    if (edge && !NSEqualRects(edge.frame, container.bounds)) {
+      edge.frame = container.bounds;
     }
 
     const CGFloat step = spacing.value_or(NSWidth(close.frame) + 6);

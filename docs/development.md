@@ -12,7 +12,7 @@ target/debug/sq --help
 cargo test --locked --lib
 ```
 
-For a release binary, run `cargo build --release --locked --bin sq`. The [local installer](../install) also installs the build for your user. Browser packaging uses `target/release/sq` unless you select a binary with `SQ_BIN`.
+For a release binary, run `cargo build --release --locked --bin sq`. The [local installer](../install) also installs the build for your user. Browser packaging needs a build [stamped with the current version](../release/browser/README.md#prepare-a-release).
 
 ## How the pieces fit
 
@@ -43,6 +43,15 @@ node scripts/conformance-oracle.mjs --bin target/debug/sq
 python3 tests/pairing.py target/debug/sq
 ```
 
+The sync simulations open many databases and allow two seconds per case. On Linux they use memory in `/dev/shm`. On macOS, give them a memory disk. Otherwise the limit measures your disk and they can fail with `TooSlow`.
+
+```sh
+disk=$(hdiutil attach -nomount ram://1048576 | awk '{print $1}')
+diskutil erasevolume HFS+ sq-tests "$disk"
+SQUISHY_SIM_TMP=/Volumes/sq-tests cargo test --locked
+hdiutil detach "$disk"
+```
+
 For the shell and Chrome extension, use Bun and Node.js.
 
 ```sh
@@ -58,6 +67,7 @@ For installer and site changes, use Bash and Python 3.11+ with `cryptography` 40
 python3 -B tests/auto-release.py
 python3 -B tests/release.py
 python3 -B tests/publish.py
+python3 -B tests/bundled-sq.py
 bash tests/bootstrap.sh
 python3 site/test-site.py
 node --test site/test-setup.mjs site/test-daylight.mjs site/test-browser-demo.mjs site/test-brand.mjs

@@ -288,6 +288,122 @@ it.effect("the page menu offers actions for links, editable fields and images", 
   }),
 );
 
+it.effect("a notification names its extension or site, and closes by itself unless it asks to stay", () =>
+  Effect.gen(function* () {
+    const id = "aeblfdkhhhdcdjpifhhbdiojplfjncoa";
+    const password = {
+      id,
+      name: "Password manager",
+      iconDataUrl: "data:image/png;base64,ZXh0",
+      enabled: true,
+      pinned: false,
+      badgeText: "",
+      badgeColor: "",
+      hasPopup: true,
+      version: "1",
+    };
+    const { calls, emit, install } = recordingBridge({ ...native, "extensions.list": () => [password] });
+    yield* install;
+    const { layer } = yield* memoryBus;
+    yield* open("https://maps.example/", contexts.personal);
+
+    yield* Effect.gen(function* () {
+      const root = yield* TestHost.mount(Overlay, props);
+      yield* TestHost.settle;
+      const show = (item: { id: string; origin?: string; body?: string; requireInteraction?: boolean }) =>
+        Effect.gen(function* () {
+          emit(
+            Shell.Event.cases.NotificationCreated.make({
+              origin: "https://ci.example",
+              title: "Title " + item.id,
+              body: "Body",
+              ...item,
+            }),
+          );
+          yield* TestHost.settle;
+        });
+      const cards = () => root.all(Locator.className("notification"));
+      const wait = (seconds: number) =>
+        TestClock.adjust(Duration.seconds(seconds)).pipe(Effect.andThen(TestHost.settle));
+
+      yield* show({ id: "ext", origin: "chrome-extension://" + id, requireInteraction: false });
+      expect(root.text()).toContain("Password manager");
+      expect(root.text()).not.toContain("chrome-extension");
+      expect(cards()[0]?.children?.length).toBeGreaterThan(0);
+      yield* wait(5.9);
+      expect(cards()).toHaveLength(1);
+      yield* wait(0.2);
+      expect(cards()).toHaveLength(0);
+
+      // An extension that is no longer there: still no address.
+      yield* show({ id: "gone", origin: "chrome-extension://" + "p".repeat(32), requireInteraction: false });
+      expect(root.text()).toContain("Title gone");
+      expect(root.text()).not.toContain("chrome-extension");
+      yield* wait(6.1);
+
+      // One that asks to stay does, and so does one from a host that does not say.
+      yield* show({ id: "stay", requireInteraction: true });
+      yield* show({ id: "unknown" });
+      expect(root.text()).toContain("https://ci.example");
+      yield* wait(60);
+      expect(cards()).toHaveLength(2);
+      Locator.fire(root.get(label("Dismiss notification Title stay")), "click");
+      Locator.fire(root.get(label("Dismiss notification Title unknown")), "click");
+      yield* TestHost.settle;
+
+      // The pointer holds it. It gets its full time again afterwards.
+      yield* show({ id: "held", requireInteraction: false });
+      yield* wait(5);
+      Locator.fire(cards()[0], "pointerenter");
+      yield* TestHost.settle;
+      yield* wait(60);
+      expect(cards()).toHaveLength(1);
+      Locator.fire(cards()[0], "pointerleave");
+      yield* TestHost.settle;
+      yield* wait(5);
+      expect(cards()).toHaveLength(1);
+
+      // An update replaces the card and starts its time again.
+      yield* show({ id: "held", body: "Newer", requireInteraction: false });
+      expect(cards()).toHaveLength(1);
+      expect(root.text()).toContain("Newer");
+      yield* wait(5);
+      expect(cards()).toHaveLength(1);
+      yield* wait(1.1);
+      expect(cards()).toHaveLength(0);
+
+      // The pointer and the keyboard hold different cards at the same time.
+      yield* show({ id: "pointer", requireInteraction: false });
+      yield* show({ id: "keyboard", requireInteraction: false });
+      Locator.fire(cards()[0], "pointerenter");
+      Locator.fire(cards()[1], "focusin");
+      yield* TestHost.settle;
+      yield* wait(60);
+      expect(cards()).toHaveLength(2);
+      Locator.fire(cards()[1], "focusout");
+      yield* TestHost.settle;
+      yield* wait(6.1);
+      expect(root.text()).toContain("Title pointer");
+      expect(cards()).toHaveLength(1);
+
+      // Closed while held: the next one with that id is not.
+      Locator.fire(root.get(label("Dismiss notification Title pointer")), "click");
+      yield* TestHost.settle;
+      yield* show({ id: "pointer", requireInteraction: false });
+      yield* wait(6.1);
+      expect(cards()).toHaveLength(0);
+
+      // Closing by itself is not the person closing it.
+      expect(paramsOf(calls, "notifications.close")).toEqual([
+        { id: "stay" },
+        { id: "unknown" },
+        { id: "pointer" },
+      ]);
+      expect(paramsOf(calls, "notifications.click")).toEqual([]);
+    }).pipe(Effect.provide(services(layer)));
+  }),
+);
+
 it.effect("permission banners, notifications and page dialogs answer the native host", () =>
   Effect.gen(function* () {
     const { calls, emit, install } = recordingBridge(native);

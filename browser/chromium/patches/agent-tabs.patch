@@ -1,0 +1,83 @@
+diff --git a/chrome/browser/sessions/BUILD.gn b/chrome/browser/sessions/BUILD.gn
+--- a/chrome/browser/sessions/BUILD.gn
++++ b/chrome/browser/sessions/BUILD.gn
+@@ -79,6 +79,7 @@
+ 
+   deps = [
+     "//chrome/browser/executor:context_partition",
++    "//chrome/browser/executor/agent_tabs",
+     "//chrome/browser/glic",
+     "//chrome/browser/lifetime",
+   ]
+diff --git a/chrome/browser/sessions/session_service_base.cc b/chrome/browser/sessions/session_service_base.cc
+--- a/chrome/browser/sessions/session_service_base.cc
++++ b/chrome/browser/sessions/session_service_base.cc
+@@ -21,6 +21,7 @@
+ #include "build/build_config.h"
+ #include "chrome/browser/apps/app_service/web_contents_app_id_utils.h"
+ #include "chrome/browser/browser_process.h"
++#include "chrome/browser/executor/agent_tabs/agent_tab.h"
+ #include "chrome/browser/executor/context_partition.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/sessions/session_service_base_observer.h"
+@@ -294,6 +295,14 @@
+         session_tab_helper->session_id(), executor::kContextIdSessionKey,
+         *context_id));
+   }
++  // Executor Browser: an agent's tab is still the agent's after a restart
++  // (agent-tabs.patch).
++  if (executor::AgentTab::KindOf(contents) ==
++      executor::AgentTab::Kind::kOpened) {
++    ScheduleCommand(sessions::CreateAddTabExtraDataCommand(
++        session_tab_helper->session_id(), executor::AgentTab::kSessionKey,
++        "1"));
++  }
+ 
+   // Record the association between the SessionStorageNamespaceHandle and the
+   // tab.
+@@ -657,6 +666,11 @@
+         sessions::CreateAddTabExtraDataCommand(
+             session_id, executor::kContextIdSessionKey, *context_id));
+   }
++  if (executor::AgentTab::KindOf(tab) == executor::AgentTab::Kind::kOpened) {
++    command_storage_manager()->AppendRebuildCommand(
++        sessions::CreateAddTabExtraDataCommand(
++            session_id, executor::AgentTab::kSessionKey, "1"));
++  }
+ 
+   for (int i = min_index; i < max_index; ++i) {
+     NavigationEntry* entry = (i == pending_index)
+diff --git a/chrome/browser/ui/BUILD.gn b/chrome/browser/ui/BUILD.gn
+--- a/chrome/browser/ui/BUILD.gn
++++ b/chrome/browser/ui/BUILD.gn
+@@ -473,6 +473,7 @@
+       "//base",
+       "//chrome/browser/apps/app_service",
+       "//chrome/browser/executor:context_partition",
++      "//chrome/browser/executor/agent_tabs",
+       "//chrome/browser/glic",
+       "//chrome/browser/profiles:profile",
+       "//chrome/browser/sessions",
+diff --git a/chrome/browser/ui/browser_tabrestore.cc b/chrome/browser/ui/browser_tabrestore.cc
+--- a/chrome/browser/ui/browser_tabrestore.cc
++++ b/chrome/browser/ui/browser_tabrestore.cc
+@@ -12,6 +12,7 @@
+ #include "base/logging.h"
+ #include "build/build_config.h"
+ #include "chrome/browser/apps/app_service/web_contents_app_id_utils.h"
++#include "chrome/browser/executor/agent_tabs/agent_tab.h"
+ #include "chrome/browser/executor/context_partition.h"
+ #include "chrome/browser/glic/glic_tab_restore_helper.h"
+ #include "chrome/browser/profiles/profile.h"
+@@ -98,6 +99,11 @@
+   apps::SetAppIdForWebContents(browser->GetProfile(), web_contents.get(),
+                                extension_app_id);
+ 
++  // Executor Browser: see SessionServiceBase::TabInserted() (agent-tabs.patch).
++  if (extra_data.contains(executor::AgentTab::kSessionKey)) {
++    executor::AgentTab::MarkOpened(web_contents.get());
++  }
++
+   glic::RestoreGlicStateFromExtraData(web_contents.get(), extra_data);
+   send_tab_to_self::SendTabToSelfActivationTracker::RestoreFromExtraData(
+       web_contents.get(), extra_data);

@@ -1,0 +1,16 @@
+# Copyright 2026 The Malleable Authors
+# Use of this source code is governed by the MIT license that can be
+# found in the LICENSE file.
+
+# Which tabs agents opened or are using. A leaf: session restore, the sync
+# client and the shell depend on it.
+source_set("agent_tabs") {
+  sources = [
+    "agent_tab.cc",
+    "agent_tab.h",
+  ]
+  public_deps = [
+    "//base",
+    "//content/public/browser",
+  ]
+}

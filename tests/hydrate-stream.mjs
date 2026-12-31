@@ -59,12 +59,14 @@ async function restore(t, scenario) {
             ok: true,
             restoreId: "r",
             localStorage: { key: "incoming" },
-            opfsComplete: true,
-            originalOpfs,
-            opfs: [...incoming].map(([path, data]) => ({
-              path, size: data.length, lastModified: 10,
-              ...(scenario === "cancel" ? { backupId: "recovery" } : { rootHash: "root" }),
-            })),
+            ...(scenario === "kept" ? { opfsComplete: false, keepFiles: true, opfs: [] } : {
+              opfsComplete: true,
+              originalOpfs,
+              opfs: [...incoming].map(([path, data]) => ({
+                path, size: data.length, lastModified: 10,
+                ...(scenario === "cancel" ? { backupId: "recovery" } : { rootHash: "root" }),
+              })),
+            }),
           };
           if (msg.type === "hydrationComplete") reports.push(msg);
           if (msg.type !== "readRestoreChunk") return { ok: true };
@@ -152,3 +154,12 @@ for (const scenario of ["edited", "added", "missing"]) {
     assert.equal(key, "original");
   });
 }
+
+test("a restore that keeps this browser's files applies the rest without touching them", async (t) => {
+  const { result, reports, events, paths, key } = await restore(t, "kept");
+  assert.deepEqual(result, { ok: true });
+  assert.deepEqual(reports.map((msg) => msg.ok), [true]);
+  assert.deepEqual(events, []);
+  assert.deepEqual(paths, ["obsolete", "saved"]);
+  assert.equal(key, "incoming");
+});

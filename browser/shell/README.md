@@ -19,7 +19,11 @@ After building, run `node test/visual/verify-settings.mjs` with Playwright Chrom
 
 ## Window and keyboard behavior
 
-The sidebar groups vertical tabs and pinned favorites by Space. Drag a tab to reorder it or move it to another Space. The toolbar and overlays follow the system’s light or dark appearance automatically.
+The sidebar groups vertical tabs and pinned favorites by Space. Drag a tab to reorder it or move it to another Space. Click the current Space at the bottom to rename or customize it, or right-click any other.
+
+Tabs that agents open are listed under **Agents**, below your own tabs. The section shows only while there are any. Your tabs never move there: one an agent uses gets a small pointer on its icon. A tab opened from an agent's page is the agent's, unless you followed the link yourself. Each list keeps to itself when you drag, close or number tabs, and Ctrl+Tab reaches an agent's tab once you have opened it. Pin one to make it yours. A page that needs you, such as for a passkey, stands out, and its notice stays in view in a long list or a hidden sidebar.
+
+The toolbar and overlays follow the system’s light or dark appearance automatically.
 
 | Shortcut | Action                                                                |
 | -------- | --------------------------------------------------------------------- |
@@ -27,7 +31,7 @@ The sidebar groups vertical tabs and pinned favorites by Space. Drag a tab to re
 | ⌘K       | Search tabs, bookmarks, history, Spaces and browser commands          |
 | ⌘⇧A      | Search tabs                                                           |
 | ⌘⇧S      | Toggle the sidebar                                                    |
-| ⌘⇧Y      | Toggle the bookmarks bar                                              |
+| ⌘⇧Y      | Toggle the bookmarks bar, which takes no space until a page is saved  |
 | ⌘⇧C      | Copy the page URL                                                     |
 | ⌘⇧R      | Reload without the cache                                              |
 | ⌘⇧O      | Move the selected tab to a new native window when another tab remains |
@@ -63,7 +67,7 @@ Open **Executor Browse Settings** from the More menu or search for it with ⌘K.
 - Review the client name, request ID and Identities before approving. Agents can control tabs and use signed-in accounts. Admin access includes all current and future Identities. To revoke a grant, open **Agents → Manage**. Save a new token privately before leaving this panel.
 - In **Sync**, turn on sync to create a single-use pairing code. Choose the Identities to share. On the second device, choose **Enter pairing code**, paste the code or drop its QR image, then choose **Connect and sync**. Devices keep their copies after you disconnect. Revoke agent access separately.
 - **Identities** controls which Spaces share sign-ins and site data.
-- In **Advanced**, apply an absolute path to a trusted built UI directory or choose **Recover Stock UI** to clear the override.
+- In **Advanced**, choose whether new tabs show the setup shortcuts. You can also apply an absolute path to a trusted built UI directory or choose **Recover Stock UI** to clear the override.
 
 The browser preview simulates these controls in memory. The native shell sends the commands through Chromium’s bridge.
 

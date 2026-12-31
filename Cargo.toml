@@ -36,7 +36,7 @@ zeroize = "1"
 clap = { version = "4", features = ["derive", "env"] }
 jsonc-parser = { version = "0.34.2", features = ["cst", "serde_json"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
-rustix = { version = "1", features = ["process"] }
+rustix = { version = "1", features = ["process", "system"] }
 tempfile = "3"
 tokio-tungstenite = "0.26"
 toml_edit = "0.25"

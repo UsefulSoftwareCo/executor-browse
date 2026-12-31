@@ -17,6 +17,7 @@ export const SetupStep = S.Literals(["import", "agent", "sync"]);
 
 export const Preferences = S.Struct({
   completedSetup: SetupStep.pipe(S.Array, S.optionalKey),
+  setupDismissed: S.optionalKey(S.Boolean),
   sidebarWidth: S.Finite,
   sidebarCollapsed: S.Boolean,
   bookmarksBarMode: BookmarksBarMode,
@@ -43,6 +44,7 @@ export type PreferenceUpdate = typeof PreferenceUpdate.Type;
 
 export const defaults: Preferences = {
   completedSetup: [],
+  setupDismissed: false,
   sidebarWidth: defaultSidebarWidth,
   sidebarCollapsed: false,
   bookmarksBarMode: "new-tab",

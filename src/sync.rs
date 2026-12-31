@@ -71,6 +71,7 @@ pub fn forbidden(msg: impl Into<String>) -> anyhow::Error {
 pub fn api_err(err: anyhow::Error) -> ApiError {
     match err.downcast_ref::<HttpError>() {
         Some(HttpError(status, msg)) => (*status, msg.clone()),
+        None if err.is::<crate::browser::PageDialog>() => (StatusCode::CONFLICT, format!("{err}")),
         None => (StatusCode::INTERNAL_SERVER_ERROR, format!("{err:#}")),
     }
 }

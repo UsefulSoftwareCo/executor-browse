@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import vm from "node:vm";
 import { Window } from "happy-dom";
-import { captured, connect, enabled, load, settle, worker } from "./worker-fixture.mjs";
+import { captured, connect, enabled, load, settle, worker, answerOffer } from "./worker-fixture.mjs";
 
 const vaultId = "personal";
 const siteKey = "example.org";
@@ -67,6 +67,8 @@ function browser(f, { hydrate = "ok" } = {}) {
       log.probes.push({ tabId: target.tabId, ...result });
       return [{ documentId: page.documentId, result: structuredClone(result) }];
     }
+    // These pages were opened for the first time in this browser.
+    if (func?.name === "storageBefore") return [{ documentId: page.documentId, result: false }];
     if (func?.name === "captureOriginStorage") {
       const [source, filesOnly] = args;
       if (filesOnly) return captured([], page.documentId);
@@ -187,6 +189,102 @@ test("a clean tab applies a remote storage and cookie update with no popup click
   await f.tick();
   assert.equal(b.log.hydrations, 1);
   assert.deepEqual(b.log.reloads, [8]);
+});
+
+// The sync Chrome's alarm starts every minute. With `works` false, Chrome can't read cookies.
+async function scheduledSync(f, works = true) {
+  const { getAll } = f.chrome.cookies;
+  const before = f.stored.lastSyncAt;
+  let refused = false;
+  if (!works) f.chrome.cookies.getAll = async () => {
+    refused = true;
+    throw Error("Cookie store unavailable");
+  };
+  f.advance(1000);
+  f.emit("alarm", { name: "squishy-sync" });
+  const finished = () => refused || f.stored.lastSyncAt !== before;
+  for (const until = Date.now() + 10000; !finished() && Date.now() < until;) await settle();
+  await settle();
+  assert.equal(finished(), true, "the sync ran");
+  assert.equal(refused, !works);
+  f.chrome.cookies.getAll = getAll;
+}
+
+test("a sync error clears once syncing works again, even while a site waits for a reload", async () => {
+  const { f, socket, b } = await linked();
+  b.open(8, origin + "/compose", { active: true, html: "<form><textarea id=draft></textarea></form>" });
+  b.type(8, "#draft", "Hello");
+  await socket.receive(bundle());
+  await f.tick();
+  await scheduledSync(f, false);
+  await scheduledSync(f, false);
+  let state = await status(f);
+  assert.match(state.error, /Sync failed/, "a problem that still happens stays visible");
+  assert.equal(f.badge, "!");
+
+  await scheduledSync(f);
+  state = await status(f);
+  assert.equal(state.error, "");
+  assert.notEqual(f.badge, "!");
+  assert.deepEqual(state.pendingReloadOrigins, [origin], "the site still waits for its reload");
+  assert.equal(b.page(8).win.document.querySelector("#draft").value, "Hello");
+});
+
+for (const [name, mode] of [["was undone", "rollback"], ["needs recovery", "interrupted"]]) {
+  test("syncing never hides why a restore that " + name + " failed", async () => {
+    const { f, socket, b } = await linked({ hydrate: mode });
+    b.open(8, origin + "/", { active: true });
+    b.local(origin).theme = "local";
+    await socket.receive(bundle());
+    await f.tick();
+    const failed = (await status(f)).error;
+    assert.match(failed, /locked|interrupted/i);
+    await scheduledSync(f);
+    assert.equal((await status(f)).error, failed);
+
+    // A later, unrelated error ends on its own and leaves the restore's reason.
+    await scheduledSync(f, false);
+    assert.match((await status(f)).error, /Sync failed/);
+    await scheduledSync(f);
+    const state = await status(f);
+    assert.equal(state.error, failed);
+    assert.equal(f.badge, "!");
+    assert.equal(state.recoveryOrigin, mode === "interrupted" ? origin : undefined);
+
+    // Settling the site ends it. Excluding one also reconnects to sq.
+    if (mode === "interrupted") {
+      await f.message({ type: "excludeSite", host: siteKey, excluded: true });
+      await connect(f);
+      await scheduledSync(f);
+    } else await f.message({ type: "dismissPending", origin });
+    assert.equal((await status(f)).error, "");
+  });
+}
+
+test("restoring one site never hides that another site's restore failed", async () => {
+  let mode = "rollback";
+  const { f, socket, b } = await linked({ hydrate: () => mode });
+  const second = "https://app.second.test";
+  b.open(8, origin + "/");
+  b.open(9, second + "/", { active: true });
+  await socket.receive(bundle());
+  await f.tick();
+  await socket.receive({
+    ...bundle(), siteKey: "second.test", cookies: [],
+    origins: [{ origin: second, localStorage: { theme: "remote" }, indexedDb: [], opfsComplete: true }],
+  });
+  await f.tick();
+  assert.deepEqual(Object.keys((await status(f)).failedRestores).sort(), [origin, second].sort());
+
+  mode = "ok";
+  assert.equal((await f.message({ type: "applyPendingOrigin", origin: second })).ok, true);
+  for (const check of [async () => {}, () => scheduledSync(f)]) {
+    await check();
+    const state = await status(f);
+    assert.deepEqual(Object.keys(state.failedRestores), [origin]);
+    assert.equal(state.error, state.failedRestores[origin]);
+    assert.equal(f.badge, "!");
+  }
 });
 
 test("a background tab of the origin is restored when it is the only open one", async () => {
@@ -514,6 +612,7 @@ test("sliding cookie expiry during navigation allows auto-restore, while a chang
     b.open(8, origin + "/", { active: true, html: "<input id=q>" });
     b.page(8).win.document.querySelector("#q").focus();
     await socket.receive(bundle());
+    await answerOffer(socket);
     await f.tick();
     assert.equal(b.log.hydrations, 0);
     // Simulate navigation response extending the exact same cookie's expirationDate.
@@ -536,6 +635,7 @@ test("sliding cookie expiry during navigation allows auto-restore, while a chang
     b.open(8, origin + "/", { active: true, html: "<input id=q>" });
     b.page(8).win.document.querySelector("#q").focus();
     await socket.receive(bundle());
+    await answerOffer(socket);
     await f.tick();
     assert.equal(b.log.hydrations, 0);
     f.cookies[0].value = "v2-local";

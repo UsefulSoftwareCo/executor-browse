@@ -11,6 +11,7 @@
 #include <set>
 #include <string>
 
+#include "base/callback_list.h"
 #include "base/memory/raw_ref.h"
 #include "base/memory/weak_ptr.h"
 #include "base/scoped_multi_source_observation.h"
@@ -122,6 +123,7 @@ class TabsBridge : public BridgeModule,
   // One LoadObserver per WebContents in the strip, none for any other.
   void ObserveLoads();
   std::string FaviconDataUrl(content::WebContents* contents);
+  void OnAgentTabChanged(content::WebContents* contents);
 
   void List(const base::DictValue& params, RpcCallback callback);
   void Create(const base::DictValue& params, RpcCallback callback);
@@ -164,6 +166,7 @@ class TabsBridge : public BridgeModule,
       zoom_observations_{this};
   std::map<content::WebContents*, std::unique_ptr<LoadObserver>>
       load_observers_;
+  base::CallbackListSubscription agent_tabs_;
   base::WeakPtrFactory<TabsBridge> weak_factory_{this};
 };
 

@@ -565,7 +565,7 @@ test("navigation during verification holds the remote head and stops file bytes 
     return [{ documentId: "doc", result: { ok: true, value: "YQ==" } }];
   };
   await socket.receive(frame("SiteBundleUpdate", {
-    nodeId: "peer", epoch: 3, cookies: [cookie], origins: [storage],
+    nodeId: "peer", epoch: 3, cookies: [cookie], origins: [{ ...storage, localStorage: { draft: "remote" } }],
   }));
   assert.deepEqual(f.cookies, []);
   assert.deepEqual((await status(f)).pendingReloadOrigins, []);

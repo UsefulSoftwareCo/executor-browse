@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import vm from "node:vm";
-import { captured, connect, enabled, load, settle, worker } from "./worker-fixture.mjs";
+import { captured, connect, enabled, load, settle, worker, answerOffer } from "./worker-fixture.mjs";
 
 const sitePolicy = vm.runInNewContext(load("public-suffixes.js") + "\n" + load("site-policy.js") + "\nsitePolicy", { URL });
 const siteKey = "example.org";
@@ -403,6 +403,8 @@ test("detection between the remote comparison and Chrome's first write keeps the
     return cookies;
   };
   await socket.receive(update);
+  snapshots = 0;
+  await answerOffer(socket);
   assert.equal(snapshots, 2);
   assert.deepEqual(f.cookies, [cookie]);
   assert.ok(!f.calls.some(([name]) => ["cookies.set", "cookies.remove"].includes(name)));

@@ -5,6 +5,7 @@ importScripts("site-policy.js");
 importScripts("health.js");
 importScripts("capture.js");
 importScripts("opfs.js");
+importScripts("origins.js");
 importScripts("bundles.js");
 importScripts("auto-restore.js");
 importScripts("state.js");
@@ -268,6 +269,21 @@ async function allowBoundSite(siteKey) {
   return status();
 }
 
+// Sites synced without a cookie Chrome refused. This is read from the saved
+// site data, so a notice ends with the next version, the cookie's expiry or an
+// exclusion. It names the site and the reason, never the cookie.
+function cookieNotices() {
+  return [...(current?.versions || [])].flatMap(([siteKey, version]) => {
+    const held = heldCookies(version);
+    if (!held.length) return [];
+    const cookies = held.length === 1 ? "one cookie" : held.length + " cookies";
+    const reason = held.every((item) => item.reason === "partition")
+      ? " because of how the other device stored " + (held.length === 1 ? "it" : "them")
+      : "";
+    return "Chrome didn’t accept " + cookies + " for " + siteKey + reason + ". The rest of the site’s cookies are up to date.";
+  });
+}
+
 function status() {
   const { consented, paused, vaultId } = config;
   const recoveryOrigin = current && [...current.pending].find(([, item]) => item.recovery)?.[0];
@@ -287,6 +303,7 @@ function status() {
     boundSites: consented ? boundSites : [],
     pendingTakeovers: pendingTakeovers(),
     conflicts: [...conflicts.values()],
+    cookieNotices: cookieNotices(),
     recoveryOrigin,
     captureWarnings: [...(current?.captureWarnings || [])]
       .filter(([, warning]) => !warning.dismissed && allowed(warning.issue.origin))
@@ -316,6 +333,14 @@ function report(session, reason) {
   if (reason instanceof CompanionUnavailable) session.connectionError = reason.message;
   else error = publicReason(reason);
   paint();
+}
+
+// An earlier error is over once a sync or a restore works. A failed restore is
+// not: its site still holds the update, so its reason stays until that is settled.
+// A site that only waits for a reload has no reason and keeps nothing here.
+function clearError(s) {
+  const unsettled = [...s.pending.values()].flatMap((item) => item.error || []);
+  if (!unsettled.includes(error)) error = unsettled[0] || "";
 }
 
 function cleanToken(raw) {
@@ -445,6 +470,7 @@ function stop() {
   revision++;
   chrome.cookies.onChanged.removeListener(onCookieChanged);
   const s = current;
+  if (s?.timers.has("mark")) setMark(s).catch(() => {});
   current = null;
   for (const [ctrl, timer] of controllers) {
     clearTimeout(timer);
@@ -485,7 +511,7 @@ async function lostLink(s) {
   await paint();
 }
 
-async function start(prepared, restoredAccess = false) {
+async function start(prepared, restoredAccess = false, workerStart = false) {
   if (!enabled() || current) return;
   const s = (current = {
     socket: null,
@@ -493,6 +519,10 @@ async function start(prepared, restoredAccess = false) {
     timers: new Map(),
     unsubscribe: [],
     restores: new Map(),
+    autoRestored: new Map(),
+    autoReloading: new Set(),
+    offers: new Map(),
+    visited: new Set(),
     pending: new Map(),
     accepted: null,
     sites: new Map(),
@@ -502,6 +532,8 @@ async function start(prepared, restoredAccess = false) {
     deferredBundles: new Map(),
     // The newest version per site the user chose not to restore.
     dismissed: new Map(),
+    mark: 0,
+    savedMark: 0,
     conflictRevision: 0,
     connectionError: "",
     failedSites: new Set(),
@@ -516,13 +548,16 @@ async function start(prepared, restoredAccess = false) {
   guard(s);
   const oldScripts = await chrome.scripting.getRegisteredContentScripts();
   guard(s);
-  const ids = oldScripts.map((x) => x.id).filter((id) => id.startsWith("sq-hydrate-"));
+  const ids = oldScripts.map((x) => x.id).filter((id) => /^sq-(hydrate|before)-/.test(id));
   if (ids.length) await chrome.scripting.unregisterContentScripts({ ids });
   guard(s);
   try {
-    s.browserSession = await browserSession();
+    const session = await browserSession();
     guard(s);
+    s.browserSession = session.id;
     await loadState(s, prepared);
+    guard(s);
+    await findRewound(s, session.started, workerStart);
   } catch (e) {
     if (s !== current) return;
     stop();
@@ -738,6 +773,8 @@ function connect(s) {
     for (const site of s.captures.keys()) cancelCapture(s, site);
     s.sentBundles.clear();
     s.deferredBundles.clear();
+    // What sq never answered has to be offered again.
+    for (const offer of s.offers.values()) if (!offer.state) offer.tries = 0;
     if (++s.failures >= 2) summary = null;
     // Only the first two failures change the badge. Repeating the same
     // toolbar calls keeps Chrome awake even during a prolonged outage.
@@ -782,7 +819,7 @@ async function sync(s) {
     await itemTask(s, () => syncItems(s));
     await captureSites(s);
     guard(s);
-    if (!s.pending.size && !s.failedSites.size) error = "";
+    if (!s.failedSites.size) clearError(s);
     lastSyncAt = Date.now();
     await chrome.storage.local.set({ lastSyncAt });
   } finally {
@@ -1240,7 +1277,7 @@ const ready = (async () => {
   }
   await setToolbarPopup();
   if (enabled()) {
-    await start();
+    await start(undefined, false, true);
   } else {
     chrome.cookies.onChanged.removeListener(onCookieChanged);
     await chrome.alarms.clear(ALARM);

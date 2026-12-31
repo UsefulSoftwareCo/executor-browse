@@ -53,7 +53,14 @@ const mount = Effect.gen(function* () {
       Effect.andThen(TestHost.settle),
     );
 
-  return { base, overlay, toolbar, click, pageClick };
+  /** The button of the Space in front opens its panel. */
+  const customizeSpace = Effect.suspend(() => {
+    const button = base.get(Locator.and(byClass("space-button"), Locator.attr("data-active", "true")));
+
+    return Effect.sync(() => Locator.fire(button, "click", {})).pipe(Effect.andThen(TestHost.settle));
+  });
+
+  return { base, overlay, toolbar, customizeSpace, click, pageClick };
 });
 
 const fixture = Effect.gen(function* () {
@@ -314,7 +321,7 @@ it.effect("the footer opens a new Space directly and icons can be set and reset 
   Effect.gen(function* () {
     const { layer, workspace } = yield* fixture;
     yield* Effect.gen(function* () {
-      const { base, overlay, toolbar, click } = yield* mount;
+      const { base, overlay, toolbar, customizeSpace, click } = yield* mount;
       yield* toolbar("New Space");
       expect(overlay.all(label("Space name"))).toHaveLength(1);
       expect(overlay.all(label("Search Space icons"))).toHaveLength(0);
@@ -327,13 +334,13 @@ it.effect("the footer opens a new Space directly and icons can be set and reset 
       expect(overlay.all(label("Space name"))).toHaveLength(0);
       expect(base.all(label("Manage Spaces"))).toHaveLength(0);
       expect(base.all(text("🎧"))).toHaveLength(0);
-      yield* toolbar("Customize Space");
+      yield* customizeSpace;
       expect(overlay.all(label("Delete Default"))).toHaveLength(0);
       yield* click(text("Emoji"));
       yield* click(text("🚀"));
       expect(workspace.latest()?.spaceIcons).toEqual({ default: "🚀" });
-      expect(base.all(text("🚀"))).toHaveLength(2);
-      yield* toolbar("Customize Space");
+      expect(base.all(text("🚀"))).toHaveLength(1);
+      yield* customizeSpace;
       expect(overlay.get(Locator.and(Locator.tag("button"), text("🚀"))).attrs?.["aria-pressed"]).toBe(
         "true",
       );
@@ -348,7 +355,7 @@ it.effect("starter icons can be chosen independently of the Space name and survi
   Effect.gen(function* () {
     const { layer, workspace } = yield* fixture;
     yield* Effect.gen(function* () {
-      const { base, overlay, toolbar, click } = yield* mount;
+      const { base, overlay, toolbar, customizeSpace, click } = yield* mount;
       yield* toolbar("New Space");
       yield* click(label("Change Space icon and color"));
       yield* click(label("Home"));
@@ -362,19 +369,20 @@ it.effect("starter icons can be chosen independently of the Space name and survi
 
       expect(workspace.latest()?.spaceIcons?.[created.id]).toBe("icon:home");
       yield* toolbar("Studio");
-      yield* toolbar("Customize Space");
+      yield* customizeSpace;
       expect(overlay.get(label("Home")).attrs?.["aria-pressed"]).toBe("true");
       yield* click(label("Blue"));
       expect(overlay.get(label("Blue")).attrs?.["aria-pressed"]).toBe("true");
       yield* click(label("Briefcase"));
       expect(overlay.all(label("Search Space icons"))).toHaveLength(0);
       expect(workspace.latest()?.spaces).toContainEqual({ ...created, color: "#3b82f6" });
-      yield* toolbar("Edit Space name");
-      Locator.fire(base.get(label("Space name")), "input", { value: "Design" });
+      yield* customizeSpace;
+      yield* click(label("Edit Space name"));
+      Locator.fire(overlay.get(label("Space name")), "input", { value: "Design" });
       yield* TestHost.settle;
-      Locator.fire(base.get(label("Space name")), "blur", {});
+      Locator.fire(overlay.get(label("Space name")), "blur", {});
       yield* TestHost.settle;
-      expect(base.get(byClass("space-header")).attrs?.title).toBe("Design");
+      expect(base.all(label("Design"))).toHaveLength(1);
       expect(workspace.latest()?.spaceIcons?.[created.id]).toBe("icon:briefcase");
     }).pipe(Effect.provide(layer));
   }),
@@ -384,29 +392,29 @@ it.effect("Space search filters icons, prioritizes starter aliases and accepts p
   Effect.gen(function* () {
     const { layer, workspace } = yield* fixture;
     yield* Effect.gen(function* () {
-      const { overlay, toolbar, click } = yield* mount;
+      const { overlay, customizeSpace, click } = yield* mount;
       const input = () => overlay.get(label("Search Space icons"));
 
       const search = (value: string) =>
         Effect.sync(() => Locator.fire(input(), "input", { value })).pipe(Effect.andThen(TestHost.settle));
 
-      yield* toolbar("Customize Space");
+      yield* customizeSpace;
       yield* search("unmatchedzzzz");
       expect(overlay.all(text("No matches"))).toHaveLength(1);
       yield* search("work");
       Locator.fire(input(), "keydown", { key: "Enter", alt: false, ctrl: false, meta: false, shift: false });
       yield* TestHost.settle;
       expect(workspace.latest()?.spaceIcons?.default).toBe("icon:briefcase");
-      yield* toolbar("Customize Space");
+      yield* customizeSpace;
       yield* search("Telescope");
       expect(overlay.all(label("Home"))).toHaveLength(0);
       yield* click(label("Telescope"));
       expect(workspace.latest()?.spaceIcons?.default).toBe("lucide:telescope");
-      yield* toolbar("Customize Space");
+      yield* customizeSpace;
       yield* search("👩🏽‍💻");
       yield* click(text("👩🏽‍💻"));
       expect(workspace.latest()?.spaceIcons?.default).toBe("👩🏽‍💻");
-      yield* toolbar("Customize Space");
+      yield* customizeSpace;
       yield* search("octopus");
       yield* click(label("Octopus"));
       expect(workspace.latest()?.spaceIcons?.default).toBe("🐙");
@@ -418,11 +426,12 @@ it.effect("inline Space names save on blur and preserve the previous label on Es
   Effect.gen(function* () {
     const { layer, workspace } = yield* fixture;
     yield* Effect.gen(function* () {
-      const { base, toolbar } = yield* mount;
-      const input = () => base.get(label("Space name"));
+      const { base, overlay, customizeSpace, click } = yield* mount;
+      const input = () => overlay.get(label("Space name"));
 
       for (const value of ["Discard", "   ", "Home"]) {
-        yield* toolbar("Edit Space name");
+        yield* customizeSpace;
+        yield* click(label("Edit Space name"));
         Locator.fire(input(), "input", { value });
         yield* TestHost.settle;
 
@@ -439,7 +448,7 @@ it.effect("inline Space names save on blur and preserve the previous label on Es
         }
 
         yield* TestHost.settle;
-        expect(base.get(byClass("space-header")).attrs?.title).toBe(value === "Home" ? "Home" : "Default");
+        expect(base.all(label(value === "Home" ? "Home" : "Default"))).toHaveLength(1);
       }
 
       expect(workspace.latest()?.spaces).toContainEqual(
@@ -454,8 +463,8 @@ it.effect("Spaces uses a stable UUID for rename, switching, persistence and empt
   Effect.gen(function* () {
     const { layer, workspace } = yield* fixture;
     yield* Effect.gen(function* () {
-      const { base, overlay, toolbar, click } = yield* mount;
-      const manage = toolbar("Customize Space");
+      const { base, overlay, toolbar, customizeSpace, click } = yield* mount;
+      const manage = customizeSpace;
 
       const name = (value: string) =>
         Effect.sync(() => Locator.fire(overlay.get(label("Space name")), "input", { value })).pipe(
@@ -485,11 +494,12 @@ it.effect("Spaces uses a stable UUID for rename, switching, persistence and empt
       expect(created.id).toMatch(/^[a-f0-9-]{36}$/);
       expect(workspace.latest()?.spaceIcons?.[created.id]).toBe("🎨");
       yield* toolbar("Studio");
-      yield* toolbar("Edit Space name");
-      expect(base.get(label("Space name")).props?.value).toBe("Studio");
-      Locator.fire(base.get(label("Space name")), "input", { value: "  Studio B " });
+      yield* manage;
+      yield* click(label("Edit Space name"));
+      expect(overlay.get(label("Space name")).props?.value).toBe("Studio");
+      Locator.fire(overlay.get(label("Space name")), "input", { value: "  Studio B " });
       yield* TestHost.settle;
-      Locator.fire(base.get(label("Space name")), "keydown", {
+      Locator.fire(overlay.get(label("Space name")), "keydown", {
         key: "Enter",
         alt: false,
         ctrl: false,
@@ -498,9 +508,9 @@ it.effect("Spaces uses a stable UUID for rename, switching, persistence and empt
       });
       yield* TestHost.settle;
       expect(base.model()?.spaces).toContainEqual({ ...created, label: "Studio B" });
-      expect(base.all(text("🎨"))).toHaveLength(2);
+      expect(base.all(text("🎨"))).toHaveLength(1);
       expect(base.model()?.activeSpaceId).toBe(created.id);
-      expect(base.get(byClass("space-header")).attrs?.title).toBe("Studio B");
+      expect(base.all(label("Studio B"))).toHaveLength(1);
       expect(base.all(text("No tabs"))).toHaveLength(1);
       yield* TestClock.adjust(Duration.seconds(1));
       expect(workspace.latest()?.spaces).toContainEqual({ ...created, label: "Studio B" });
@@ -704,7 +714,7 @@ it.effect("panels and Tab Search trade focus with the editor without retaining f
       expect(overlay.model()?.spotlight.tabsOnly).toBe(true);
       expect(keyboardFocus()).toBeUndefined();
       yield* Effect.forEach(
-        ["Secure connection", "Downloads", "More", "Customize Space", "Folder", "Bookmark this tab"],
+        ["Secure connection", "Downloads", "More", "Default", "Folder", "Bookmark this tab"],
         (name) =>
           Effect.gen(function* () {
             yield* edit;
@@ -798,9 +808,9 @@ it.effect("a detached tab still prevents deletion of its Space", () =>
     const work = yield* open("https://work.test", false, contexts.work);
     yield* Effect.promise(() => Shell.invoke("tabs.detach", { tabId: work.id }));
     yield* Effect.gen(function* () {
-      const { base, toolbar, click } = yield* mount;
+      const { base, toolbar, customizeSpace, click } = yield* mount;
       yield* toolbar("Work");
-      yield* toolbar("Customize Space");
+      yield* customizeSpace;
       yield* click(label("Delete Work"));
       yield* click(text("Delete"));
       expect(params("tabs.list")).toContainEqual({ allWindows: true });

@@ -416,6 +416,7 @@ export interface ShellEvents {
     title: string;
     body: string;
     iconDataUrl?: string;
+    requireInteraction?: boolean;
   };
   DownloadUpdated: { download: DownloadItem };
   ExtensionUpdated: { extensions: ReadonlyArray<ExtensionInfo> };

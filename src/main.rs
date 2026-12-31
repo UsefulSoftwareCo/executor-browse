@@ -165,6 +165,9 @@ enum Cmd {
         tab: Option<String>,
         #[arg(long)]
         force_hydrate: bool,
+        /// Open behind the tab the person is using. Then pass --tab to every later command.
+        #[arg(long)]
+        background: bool,
     },
     /// List open tabs on the routed browser (or synced tabs from all devices with --synced).
     Tabs {
@@ -211,6 +214,16 @@ enum Cmd {
         selector: Option<String>,
         #[arg(long)]
         enter: bool,
+    },
+    /// Answer the alert, confirm or prompt that holds a headless tab.
+    Dialog {
+        #[arg(value_parser = ["accept", "dismiss"])]
+        answer: String,
+        /// Text for a prompt.
+        #[arg(long)]
+        text: Option<String>,
+        #[arg(long)]
+        tab: Option<String>,
     },
     /// Close a tab.
     CloseTab { tab_id: String },
@@ -997,9 +1010,9 @@ async fn main() -> Result<()> {
             ConflictCmd::Restore { conflict_id } => client.post(&format!("/v1/conflicts/{conflict_id}/restore"), json!({ "vaultId": identity })).await?,
             ConflictCmd::Dismiss { conflict_id } => client.post(&format!("/v1/conflicts/{conflict_id}/dismiss"), json!({ "vaultId": identity })).await?,
         },
-        Cmd::Open { url, tab, force_hydrate } => {
+        Cmd::Open { url, tab, force_hydrate, background } => {
             client
-                .tool("browser_open_tab", json!({ "url": url, "tabId": tab, "forceHydrate": force_hydrate }), &route)
+                .tool("browser_open_tab", json!({ "url": url, "tabId": tab, "forceHydrate": force_hydrate, "active": !background }), &route)
                 .await?
         }
         Cmd::Tabs { synced, q } => {
@@ -1038,6 +1051,10 @@ async fn main() -> Result<()> {
                     &route,
                 )
                 .await?
+        }
+        Cmd::Dialog { answer, text, tab } => {
+            let args = json!({ "action": "dialog", "accept": answer == "accept", "text": text, "tabId": tab });
+            client.tool("browser_action", args, &route).await?
         }
         Cmd::CloseTab { tab_id } => client.tool("browser_close_tab", json!({ "tabId": tab_id }), &route).await?,
         Cmd::Fetch { url, method, headers, body, via } => {

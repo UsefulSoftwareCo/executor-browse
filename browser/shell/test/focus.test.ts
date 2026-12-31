@@ -11,6 +11,7 @@ import { SpaceChange } from "../src/panel-message.ts";
 import { Msg } from "../src/model.ts";
 import { defaults, type WorkspaceSnapshot } from "../src/workspace.ts";
 import {
+  askToLeave,
   type Call,
   contexts,
   memoryBus,
@@ -598,6 +599,8 @@ it.live("beforeunload restores a split on Stay and a later Leave removes the tab
       root.send(Msg.ResizeSplit({ ratio: 0.35 }));
       root.send(Msg.Shortcut({ id: "closeTab" }));
       yield* TestHost.settle;
+      emit(askToLeave(second.id));
+      yield* TestHost.settle;
       expect(root.model()?.closing).toEqual([]);
       expect(root.model()?.split).toEqual({ primaryTabId: first.id, secondaryTabId: second.id, ratio: 0.35 });
       expect(root.all(Locator.tag("malleable-pane"))).toHaveLength(2);
@@ -609,10 +612,193 @@ it.live("beforeunload restores a split on Stay and a later Leave removes the tab
   }),
 );
 
+it.live("rapid closing sends one request per tab and never brings a leaving tab back", () =>
+  Effect.gen(function* () {
+    // As Chromium does for pages with unload handlers: it answers, and the tab goes later.
+    const { calls, emit, install } = recordingBridge({ ...native, "tabs.close": () => undefined });
+    yield* install;
+    const { layer } = yield* memoryBus;
+    const tabs = yield* Effect.forEach([0, 1, 2, 3], (n) => open("https://" + n + ".test/", "default", n === 0));
+    yield* Effect.gen(function* () {
+      const root = yield* TestHost.mount(ShellApp, props);
+      yield* TestHost.settle;
+      const rows = () => Array.map(root.all(Locator.className("tab-main")), (row) => row.attrs?.title);
+
+      for (const _ of [0, 1]) {
+        root.send(Msg.Shortcut({ id: "closeTab" }));
+        yield* TestHost.settle;
+      }
+
+      root.send(Msg.CloseTab({ tabId: tabs[0].id }));
+      yield* TestHost.settle;
+      expect(paramsOf(calls, "tabs.close")).toEqual([
+        { tabId: tabs[0].id, nextTabId: tabs[1].id },
+        { tabId: tabs[1].id, nextTabId: tabs[2].id },
+      ]);
+      expect(rows()).toEqual([tabs[2].url, tabs[3].url]);
+
+      emit(Shell.Event.cases.TabsChanged.make({ tabs: [{ ...tabs[2], active: true }, tabs[3]] }));
+      yield* TestHost.settle;
+      expect(root.model()?.closing).toEqual([]);
+      expect(root.model()?.unloading).toEqual([]);
+      expect(rows()).toEqual([tabs[2].url, tabs[3].url]);
+    }).pipe(Effect.provide(services(layer)));
+  }),
+);
+
+it.effect("a tab that never leaves comes back and can be closed again", () =>
+  Effect.gen(function* () {
+    const { calls, install } = recordingBridge({ ...native, "tabs.close": () => undefined });
+    yield* install;
+    const { layer } = yield* memoryBus;
+    yield* open("https://stays.test/", "default");
+    const tab = yield* open("https://slow.test/", "default");
+    yield* Effect.gen(function* () {
+      const root = yield* TestHost.mount(ShellApp, props);
+      yield* TestHost.settle;
+      root.send(Msg.CloseTab({ tabId: tab.id }));
+      yield* TestHost.settle;
+      expect(root.all(Locator.className("tab-row"))).toHaveLength(1);
+      yield* TestClock.adjust("2 seconds");
+      yield* TestHost.settle;
+      expect(root.all(Locator.className("tab-row"))).toHaveLength(2);
+      root.send(Msg.CloseTab({ tabId: tab.id }));
+      yield* TestHost.settle;
+      expect(paramsOf(calls, "tabs.close")).toHaveLength(2);
+    }).pipe(Effect.provide(services(layer)));
+  }),
+);
+
+it.live("a tab that has already gone counts as closed, and a close that really fails is reported", () =>
+  Effect.gen(function* () {
+    const live = new Map<string, Shell.Tab>();
+
+    const act = ({ tabId, nextTabId }: { readonly tabId: string; readonly nextTabId?: string | undefined }) => {
+      const missing = Array.findFirst([tabId, nextTabId], (id) => id !== undefined && !live.has(id));
+
+      return Option.isSome(missing)
+        ? Promise.reject(new Error("No tab " + missing.value))
+        : Promise.reject(new Error("The tab is busy"));
+    };
+
+    const { calls, emit, install } = recordingBridge({
+      ...native,
+      "tabs.list": () => Array.fromIterable(live.values()),
+      "tabs.focus": act,
+      "tabs.close": (params) =>
+        params.tabId === "busy" || !live.has(params.tabId) || (params.nextTabId && !live.has(params.nextTabId))
+          ? act(params)
+          : void live.delete(params.tabId),
+    });
+
+    yield* install;
+    const { layer } = yield* memoryBus;
+
+    const page = yield* open("https://page.test/", "default");
+
+    for (const [index, id] of ["first", "next", "gone", "busy"].entries()) {
+      live.set(id, { ...page, id, index, title: id, active: index === 0 });
+    }
+
+    yield* Effect.gen(function* () {
+      const root = yield* TestHost.mount(ShellApp, props);
+      yield* TestHost.settle;
+      const errors = () => root.all(Locator.text(" failed: "));
+
+      // The strip hasn't told the shell yet that these two have gone.
+      live.delete("gone");
+      live.delete("next");
+      root.send(Msg.CloseTab({ tabId: "gone" }));
+      root.send(Msg.Focus({ tabId: "gone" }));
+      yield* TestHost.settle;
+      expect(errors()).toHaveLength(0);
+
+      root.send(Msg.CloseTab({ tabId: "first" }));
+      yield* TestHost.settle;
+      expect(paramsOf(calls, "tabs.close").slice(1)).toEqual([
+        { tabId: "first", nextTabId: "next" },
+        { tabId: "first" },
+      ]);
+      expect(live.has("first")).toBe(false);
+      expect(errors()).toHaveLength(0);
+
+      emit(Shell.Event.cases.TabsChanged.make({ tabs: Array.fromIterable(live.values()) }));
+      yield* TestHost.settle;
+      root.send(Msg.CloseTab({ tabId: "busy" }));
+      yield* TestHost.settle;
+      expect(errors().length).toBeGreaterThan(0);
+      expect(root.all(Locator.className("tab-row"))).toHaveLength(1);
+    }).pipe(Effect.provide(services(layer)));
+  }),
+);
+
+it.live("moving a tab that is closing or has gone does nothing, and a move that really fails is reported", () =>
+  Effect.gen(function* () {
+    const live = new Set<string>();
+
+    const refuse = ({ tabId }: { readonly tabId: string }) =>
+      Promise.reject(new Error(live.has(tabId) ? "The tab could not be moved" : "No tab " + tabId));
+
+    const { calls, install } = recordingBridge({
+      ...native,
+      "tabs.close": () => undefined,
+      "tabs.move": refuse,
+      "tabs.moveToContext": refuse,
+      "tabs.list": (): readonly Shell.Tab[] => Array.filter(tabs, (tab) => live.has(tab.id)),
+    });
+
+    yield* install;
+    const { layer } = yield* memoryBus;
+
+    const tabs: readonly Shell.Tab[] = [
+      yield* open("https://a.test/", "default"),
+      yield* open("https://b.test/", "default", false),
+      yield* open("https://c.test/", "default", false),
+      yield* open("https://work.test/", contexts.work, false),
+    ];
+
+    const [a, b, c, work] = Array.map(tabs, (tab) => {
+      live.add(tab.id);
+
+      return tab.id;
+    });
+
+    yield* Effect.gen(function* () {
+      const root = yield* TestHost.mount(ShellApp, props);
+      yield* TestHost.settle;
+
+      const move = (tabId: string) =>
+        Effect.gen(function* () {
+          root.send(Msg.Reorder({ tabId, target: a, after: false }));
+          root.send(Msg.Reorder({ tabId, target: work, after: false }));
+          root.send(Msg.MoveTab({ tabId, contextId: contexts.work }));
+          yield* TestHost.settle;
+        });
+
+      const sent = () => [...paramsOf(calls, "tabs.move"), ...paramsOf(calls, "tabs.moveToContext")].length;
+      const errors = () => root.all(Locator.text(" failed: "));
+
+      // Moving a tab to another Space reopens its page there, which would undo the close.
+      root.send(Msg.CloseTab({ tabId: b }));
+      yield* move(b);
+      expect(sent()).toBe(0);
+
+      live.delete(c);
+      yield* move(c);
+      expect(sent()).toBe(3);
+      expect(errors()).toHaveLength(0);
+
+      live.add(c);
+      yield* move(c);
+      expect(errors().length).toBeGreaterThan(0);
+    }).pipe(Effect.provide(services(layer)));
+  }),
+);
+
 it.live("Stay cancels an optimistic switch to another Space", () =>
   Effect.gen(function* () {
     const pending = Promise.withResolvers<void>();
-    const { install } = recordingBridge({ ...native, "tabs.close": () => pending.promise });
+    const { install, emit } = recordingBridge({ ...native, "tabs.close": () => pending.promise });
     yield* install;
     const { layer } = yield* memoryBus;
     yield* open("https://home.test/", "default");
@@ -625,6 +811,8 @@ it.live("Stay cancels an optimistic switch to another Space", () =>
       expect(root.model()?.activeSpaceId).toBe("default");
       expect(root.model()?.closing).toEqual([work.id]);
       pending.resolve();
+      yield* TestHost.settle;
+      emit(askToLeave(work.id));
       yield* TestHost.settle;
       expect(root.model()?.activeSpaceId).toBe(contexts.work);
       expect(root.model()?.closing).toEqual([]);

@@ -133,6 +133,7 @@ if (is_mac || is_linux || is_win) {
       "//chrome/browser:after_startup_task_utils",
       "//chrome/browser/bookmarks",
       "//chrome/browser/executor:context_partition",
+      "//chrome/browser/executor/agent_tabs",
       "//chrome/browser/executor/malleable_config",
       "//chrome/browser/history",
       "//chrome/browser/lifetime",

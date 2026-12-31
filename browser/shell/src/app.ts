@@ -1,7 +1,7 @@
 import { browserPages, shortcuts } from "./shortcuts.ts";
 import { refreshAccess, refreshHosting, refreshOnExpiry } from "./settings-page.ts";
 import { refreshImport } from "./import-service.ts";
-import { refreshBookmarks } from "./bookmarks.ts";
+import { barIsEmpty, refreshBookmarks } from "./bookmarks.ts";
 import {
   Array,
   Effect,
@@ -23,7 +23,6 @@ import { Bus, onBus, post, ShellBus } from "./bus.ts";
 import { clampSidebarWidth } from "./sidebar.ts";
 import { browserLayout, browserView, type Live } from "./layouts.ts";
 import { defaults, type BookmarksBarMode, type Preferences } from "./workspace.ts";
-import { SpaceEdit } from "./panel-message.ts";
 import { LoadWorkspace, onPreferences, SavePreferences, type Changes } from "./persist.ts";
 import {
   type Message,
@@ -35,6 +34,7 @@ import {
   bookmarkStar,
   extensionsButton,
   newSpaceRef,
+  spaceRef,
   panelRef,
   pinnedTabRef,
   omniboxBox,
@@ -45,7 +45,9 @@ import {
   defaultContextId,
   isBlankUrl,
   settingsUrl,
+  isAgentTab,
   orderedTabs,
+  visitedTabs,
   patchMetadata,
   pendingTab,
   reconcileTabs,
@@ -79,9 +81,9 @@ const bridge = <A, R>(command: Command.Unmatched<A, string, R, "Effect">) =>
 
 export { shortcuts };
 
-const overlayStage = (m: Model, tabs: readonly Shell.Tab[]) =>
+const overlayStage = (m: Model, tabs: readonly Shell.Tab[], barEmpty: boolean) =>
   Bus.cases.Stage.make({
-    rect: browserLayout(m, tabs).active,
+    rect: browserLayout(m, tabs, barEmpty).active,
     contextId: m.activeSpaceId,
     pendingTabId: Option.getOrUndefined(m.selecting)?.id,
   });
@@ -145,6 +147,30 @@ function pendingAfterUpdate(model: Model, incoming: readonly Shell.Tab[]) {
   const closing = Array.filter(model.closing, (id) => live.has(id) || !previous.has(id));
 
   return { creating, closing, completed };
+}
+
+/**
+ * Chromium picks the next tab itself once a page with unload handlers has gone, and may pick one
+ * in another Space. Returns the tab the close asked for when that isn't the one now active.
+ */
+function missedTarget(model: Model, incoming: readonly Shell.Tab[], closing: readonly string[]) {
+  const target = model.closingTarget;
+  const before = Option.getOrUndefined(activeTab(model.tabs ?? []));
+  const now = Option.getOrUndefined(activeTab(incoming));
+  const has = (id: string) => Array.some(incoming, (tab) => tab.id === id);
+
+  return before !== undefined &&
+    Array.contains(model.closing, before.id) &&
+    !has(before.id) &&
+    target !== undefined &&
+    has(target) &&
+    !Array.contains(closing, target) &&
+    now?.id !== target &&
+    Array.some(model.tabs ?? [], (tab) => tab.id === now?.id) &&
+    !Array.contains(closing, now?.id ?? "") &&
+    Option.isNone(model.selecting)
+    ? target
+    : undefined;
 }
 
 function activationAfterUpdate(model: Model, incoming: readonly Shell.Tab[], before?: Shell.Tab) {
@@ -303,6 +329,7 @@ const ShellAppRoot = Html.component({
       selectionVersion: 0,
       selecting: Option.none(),
       closing: [],
+      unloading: [],
     }).run(
       ...Array.map(shortcuts, (shortcut) => bridge(Shell.RegisterShortcut.make(shortcut))),
       post(Bus.cases.Ready.make({})),
@@ -354,7 +381,7 @@ const ShellAppRoot = Html.component({
 
     const stage =
       model.sidebarDrag === null && model.splitDrag === null
-        ? [stageSubscription(overlayStage(model, tabs))]
+        ? [stageSubscription(overlayStage(model, tabs, barIsEmpty(queries.bookmarks)))]
         : [];
 
     return [
@@ -371,6 +398,12 @@ const ShellAppRoot = Html.component({
           ),
         ),
       ),
+      ...Array.map(model.unloading, ({ tabId }) =>
+        Subscription.make("shell/unloading", tabId, () =>
+          Effect.sleep("2 seconds").pipe(Effect.as(Msg.CloseHeld({ tabId })), Stream.fromEffect),
+        ),
+      ),
+      model.closing.length > 0 && Shell.onDialog(({ tabId }) => Msg.CloseHeld({ tabId })),
       Shell.onTabs((changed, revision) => Msg.TabsChanged({ tabs: changed, revision })),
       Shell.onTabUpdated(({ tab, revision }) => Msg.TabUpdated({ tab, revision })),
       HtmlSubscription.shortcuts([
@@ -566,12 +599,16 @@ const ShellAppRoot = Html.component({
         : closed.run(bridge(Shell.Navigate.make({ tabId: box.tabId, url: absolute(url) })));
     };
 
+    /** A tab picked while others are still closing is the one to end up on. */
+    const afterClosing = (tabId: string) => (m.closing.length === 0 ? undefined : tabId);
+
     const focus = (tabId: string, claim = false) => {
       const leaving = m.omnibox.kind !== "idle";
 
       const next = {
         ...m,
         activeSpaceId: incognito ? defaultContextId : contextOf(tabId),
+        closingTarget: afterClosing(tabId),
         omnibox: leaving ? clearedOmnibox(m.omnibox) : m.omnibox,
         selecting: Option.filter(m.selecting, (selection) => selection.id === tabId),
       };
@@ -604,7 +641,13 @@ const ShellAppRoot = Html.component({
           : { id: tabId, from, pending: Array.append(prior.pending ?? [], prior.id) };
 
       const version = m.selectionVersion + 1;
-      const next = { ...m, selectionVersion: version, selecting: Option.some(selecting) };
+
+      const next = {
+        ...m,
+        selectionVersion: version,
+        selecting: Option.some(selecting),
+        closingTarget: afterClosing(tabId),
+      };
 
       return (m.omnibox.kind !== "idle" ? dismissOmnibox(next) : $.set(next)).run(
         Shell.FocusTab.make({ tabId }).pipe(
@@ -644,6 +687,7 @@ const ShellAppRoot = Html.component({
         splitDrag: null,
         pendingSplit: undefined,
         selecting: Option.none(),
+        closingTarget: undefined,
       };
 
       return (m.omnibox.kind === "idle" ? $.set(next) : dismissOmnibox(next)).run(...change);
@@ -699,20 +743,54 @@ const ShellAppRoot = Html.component({
       }).run(...closes);
     };
 
+    /** Stops hiding a tab whose close is over, whether or not it went. */
+    const releaseClosing = (
+      { tabId, previousSplit, targetSpaceId }: Model["unloading"][number],
+      reason?: string,
+    ) => {
+      const closing = Array.filter(m.closing, (id) => id !== tabId);
+
+      const next = {
+        ...m,
+        closing,
+        closingTarget: closing.length === 0 ? undefined : m.closingTarget,
+        unloading: Array.filter(m.unloading, (item) => item.tabId !== tabId),
+      };
+
+      const visible = openTabs(listed, next);
+      const restored = Option.getOrUndefined(activeTab(visible));
+
+      if (restored !== undefined && Array.contains(m.closing, tabId)) {
+        if (restored.id === tabId && m.activeSpaceId === targetSpaceId) {
+          next.activeSpaceId = restored.contextId;
+        }
+
+        if (m.split === null && inSplit(previousSplit, tabId) && restored.contextId === next.activeSpaceId) {
+          next.split = splitAfterUpdate({ ...next, split: previousSplit }, visible, restored).split;
+        }
+      }
+
+      return reason === undefined ? next : $.set(next).run(notify(reason, true));
+    };
+
     const nextFocus = (tabId: string) => {
       if (inSplit(m.split, tabId)) {
         return Array.findFirst(tabs, (tab) => tab.id !== tabId && inSplit(m.split, tab.id));
       }
 
       const contextId = contextOf(tabId);
+      const members = Array.filter(tabs, (tab) => tab.contextId === contextId);
+      const agents = Array.some(members, (tab) => tab.id === tabId && isAgentTab(tab));
 
-      return Option.orElse(
+      // Closing a tab stays in its list, the person's own or the agents', while that has another.
+      return Option.firstSomeOf([
         successor(
-          Array.filter(tabs, (tab) => tab.contextId === contextId),
+          Array.filter(members, (tab) => isAgentTab(tab) === agents),
           tabId,
         ),
-        () => successor(tabs, tabId),
-      );
+        successor(members, tabId),
+        successor(tabs, tabId),
+      ]);
     };
 
     const openPage = (url: string, contextId: string) =>
@@ -817,7 +895,11 @@ const ShellAppRoot = Html.component({
 
     const setBookmarksBar = (mode?: BookmarksBarMode) => {
       const blank = target !== undefined && isBlankUrl(target.url);
-      const shown = m.bookmarksBarMode === "always" || (blank && m.bookmarksBarMode === "new-tab");
+
+      // An empty bar isn't on screen, so toggling it asks to show it.
+      const shown =
+        !barIsEmpty($.queries.bookmarks) &&
+        (m.bookmarksBarMode === "always" || (blank && m.bookmarksBarMode === "new-tab"));
 
       return customize({ bookmarksBarMode: mode ?? (shown ? (blank ? "never" : "new-tab") : "always") });
     };
@@ -942,29 +1024,19 @@ const ShellAppRoot = Html.component({
         ExitSplit: () => ({ ...m, split: null, splitDrag: null, pendingSplit: undefined }),
         Failed: ({ reason }) => $.run(notify(reason, true)),
         CloseFinished: ({ tabId, reason, previousSplit, targetSpaceId }) => {
-          // Chromium flushes a completed removal before replying. A beforeunload prompt
-          // can leave the tab live, in which case a later Leave gets its own snapshot.
-          const closing = Array.filter(m.closing, (id) => id !== tabId);
-          const next = { ...m, closing, closingTarget: closing.length === 0 ? undefined : m.closingTarget };
-          const visible = openTabs(listed, next);
-          const restored = Option.getOrUndefined(activeTab(visible));
+          const entry = { tabId, previousSplit, targetSpaceId };
 
-          if (restored !== undefined && Array.contains(m.closing, tabId)) {
-            if (restored.id === tabId && m.activeSpaceId === targetSpaceId) {
-              next.activeSpaceId = restored.contextId;
-            }
-
-            if (
-              m.split === null &&
-              inSplit(previousSplit, tabId) &&
-              restored.contextId === next.activeSpaceId
-            ) {
-              next.split = splitAfterUpdate({ ...next, split: previousSplit }, visible, restored).split;
-            }
-          }
-
-          return reason === undefined ? next : $.set(next).run(notify(reason, true));
+          // The host answers before a page with unload handlers has gone. Showing its row again
+          // until then would put it back under the pointer, ready to be closed twice.
+          return reason === undefined && Array.contains(m.closing, tabId)
+            ? { ...m, unloading: [...m.unloading, entry] }
+            : releaseClosing(entry, reason);
         },
+        CloseHeld: ({ tabId }) =>
+          Option.match(
+            Array.findFirst(m.unloading, (item) => item.tabId === tabId),
+            { onNone: () => m, onSome: (entry) => releaseClosing(entry) },
+          ),
         Received: ({ message }) =>
           Match.value(message).pipe(
             Match.tags({
@@ -1020,7 +1092,9 @@ const ShellAppRoot = Html.component({
                   return m;
                 }
 
-                const rows = orderedTabs(tabs, contextOf(tabId));
+                const all = orderedTabs(tabs, contextOf(tabId));
+                const agents = Array.some(all, (tab) => tab.id === tabId && isAgentTab(tab));
+                const rows = Array.filter(all, (tab) => isAgentTab(tab) === agents);
 
                 const index = Array.findFirstIndex(rows, (tab) => tab.id === tabId);
 
@@ -1056,7 +1130,7 @@ const ShellAppRoot = Html.component({
                     ? $.set(m)
                     : $.run(post(Bus.cases.Tabs.make({ tabs, revision: m.tabsRevision })));
 
-                const startup = initial.run(shareSpaces(m.spaces), post(overlayStage(m, tabs)));
+                const startup = initial.run(shareSpaces(m.spaces), post(overlayStage(m, tabs, barIsEmpty($.queries.bookmarks))));
 
                 return m.omnibox.kind !== "idle" && m.omnibox.anchor !== undefined
                   ? startup.run(post(omniboxMessage(m.omnibox)))
@@ -1067,13 +1141,14 @@ const ShellAppRoot = Html.component({
           ),
         Shortcut: ({ id }) => {
           const at = (index: number) => {
-            const tab = orderedTabs(tabs, m.activeSpaceId).at(index);
+            const own = Array.filter(orderedTabs(tabs, m.activeSpaceId), (tab) => !isAgentTab(tab));
+            const tab = own.at(index);
 
             return tab === undefined ? m : selectTab(tab.id);
           };
 
           const cycle = (step: 1 | -1) => {
-            const order = orderedTabs(tabs, m.activeSpaceId);
+            const order = visitedTabs(tabs, m.activeSpaceId);
 
             const index = Option.getOrElse(
               Array.findFirstIndex(order, (tab) => tab.id === target?.id),
@@ -1196,16 +1271,22 @@ const ShellAppRoot = Html.component({
               }).run(post(Bus.cases.Tabs.make({ tabs: initial, revision: m.tabsRevision })))
             : m,
         SelectSpace: ({ contextId }) => selectSpace(contextId),
-        RenameSpace: ({ id, label }) =>
-          $.run(...save({ space: SpaceEdit.cases.RenameSpace.make({ id, label }) })),
         DragSpace: ({ contextId }) => ({ ...m, dropSpaceId: contextId }),
         TabsChanged: (event) => {
           if (event.revision !== undefined && event.revision < m.tabsRevision) {
             return m;
           }
 
-          const incoming = reconcileTabs(listed, event.tabs);
-          const { creating, closing, completed } = pendingAfterUpdate(m, incoming);
+          const { creating, closing, completed } = pendingAfterUpdate(m, event.tabs);
+          const missed = missedTarget(m, event.tabs, closing);
+
+          const incoming = reconcileTabs(
+            listed,
+            missed === undefined
+              ? event.tabs
+              : Array.map(event.tabs, (tab) => ({ ...tab, active: tab.id === missed })),
+          );
+
           const activation = activationAfterUpdate(m, incoming, active);
           const { visible, now, activated, revealPin } = activation;
           const { split, pendingSplit, focus } = splitAfterUpdate(m, visible, now);
@@ -1228,6 +1309,7 @@ const ShellAppRoot = Html.component({
             creating,
             closing,
             closingTarget: closing.length === 0 ? undefined : m.closingTarget,
+            unloading: Array.filter(m.unloading, ({ tabId }) => Array.contains(closing, tabId)),
           };
 
           const changed = leavesOmnibox(m.omnibox, tabs, incoming, activation, next.selecting)
@@ -1256,7 +1338,11 @@ const ShellAppRoot = Html.component({
                 )
               : sync;
 
-          return focus === undefined ? revealed : revealed.run(bridge(Shell.FocusTab.make({ tabId: focus })));
+          const focusing = focus ?? missed;
+
+          return focusing === undefined
+            ? revealed
+            : revealed.run(bridge(Shell.FocusTab.make({ tabId: focusing })));
         },
         TabUpdated: ({ tab, revision }) => {
           if (revision !== undefined && revision < m.tabsRevision) {
@@ -1290,6 +1376,7 @@ const ShellAppRoot = Html.component({
             ? customize({ completedSetup: [...steps, "import"] }).run(refreshed)
             : $.run(refreshed);
         },
+        ShowSetup: ({ shown }) => customize({ setupDismissed: !shown }),
         ImportExtension: ({ extensionId }) =>
           /^[a-p]{32}$/.test(extensionId)
             ? $.run(
@@ -1406,13 +1493,14 @@ const ShellAppRoot = Html.component({
             ),
           ),
         Reorder: ({ tabId, target, after }) => {
-          const moving = Array.findFirst(listed, (tab) => tab.id === tabId);
-          const anchor = Array.findFirst(listed, (tab) => tab.id === target);
+          const moving = Array.findFirst(tabs, (tab) => tab.id === tabId);
+          const anchor = Array.findFirst(tabs, (tab) => tab.id === target);
 
           if (
             Option.isNone(moving) ||
             Option.isNone(anchor) ||
             moving.value.pinned !== anchor.value.pinned ||
+            isAgentTab(moving.value) !== isAgentTab(anchor.value) ||
             tabId === target
           ) {
             return { ...m, dragMarker: null };
@@ -1425,7 +1513,8 @@ const ShellAppRoot = Html.component({
             : $.set(joined).run(
                 Shell.MoveToContext.make({ tabId, contextId: anchor.value.contextId }).pipe(
                   Command.match({
-                    onSuccess: (moved) => Msg.Place({ tabId: moved.id, target, after }),
+                    onSuccess: (moved) =>
+                      moved === null ? Component.noop : Msg.Place({ tabId: moved.id, target, after }),
                     onFailure: (reason) => Msg.Failed({ reason }),
                   }),
                 ),
@@ -1445,7 +1534,7 @@ const ShellAppRoot = Html.component({
           ),
         Bookmark: ({ tabId }) => $.run(measureStar, post(Bus.cases.Bookmark.make({ tabId }))),
         BookmarkCapacity: ({ count }) => ({ ...m, bookmarkCapacity: count }),
-        OpenPanel: ({ kind, tabId, newSpace }) => {
+        OpenPanel: ({ kind, tabId, newSpace, contextId = m.activeSpaceId }) => {
           if (kind === "spaces" && (incognito || m.preferences !== "ready")) {
             return m;
           }
@@ -1453,14 +1542,17 @@ const ShellAppRoot = Html.component({
           const options =
             kind === "spaces" ? { newSpace: newSpace === true, spaceIcons: m.spaceIcons ?? {} } : {};
 
+          const anchor =
+            newSpace === true ? newSpaceRef : kind === "spaces" ? spaceRef(contextId) : panelRef(kind);
+
           return $.run(
-            HtmlCommand.measure(newSpace === true ? newSpaceRef : panelRef(kind), (rect) =>
+            HtmlCommand.measure(anchor, (rect) =>
               Msg.ShowOverlay({
                 message: Bus.cases.BrowserPanel.make({
                   kind,
                   tabId,
                   ...options,
-                  contextId: m.activeSpaceId,
+                  contextId,
                   ...Option.getOrElse(rect, () => zeroRect),
                 }),
               }),
@@ -1503,8 +1595,8 @@ const ShellAppRoot = Html.component({
         Mute: ({ tabId, muted }) => $.run(bridge(Shell.SetMuted.make({ tabId, muted }))),
 
         MoveTab: ({ tabId, contextId }) =>
-          incognito
-            ? m
+          incognito || Array.contains(m.closing, tabId)
+            ? { ...m, dropSpaceId: null }
             : $.set({ ...m, dropSpaceId: null }).run(bridge(Shell.MoveToContext.make({ tabId, contextId }))),
         ResetZoom: ({ tabId }) => $.run(bridge(Shell.SetZoom.make({ tabId, zoomFactor: 1 }))),
         TabMenu: ({ tabId, x, y }) => $.run(tabMenu(tabId, x, y)),
@@ -1607,6 +1699,7 @@ const ShellAppRoot = Html.component({
       ...windowInfo,
       history: AsyncResult.isSuccess(history) ? history.value : [],
       bookmarks: AsyncResult.isSuccess(bookmarks) ? bookmarks.value : [],
+      barEmpty: barIsEmpty(bookmarks),
       tabs: openTabs(m.tabs ?? [], m),
       extensions: toolbarExtensions(AsyncResult.isSuccess(extensions) ? extensions.value : [], m),
       pendingAgents: AsyncResult.isSuccess(access) ? access.value.pending.length : 0,

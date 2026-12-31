@@ -8,7 +8,6 @@
 
 use std::{
     collections::{BTreeSet, HashMap},
-    net::TcpListener as StdTcpListener,
     path::{Path, PathBuf},
     process::Stdio,
     sync::{Arc, Mutex},
@@ -41,13 +40,38 @@ const PNG_PREFIX: &str = "iVBORw0KGgo";
 // so killing it would orphan Chromium; the harness therefore manages the whole process tree.
 // ---------------------------------------------------------------------------------------------
 
-fn free_port() -> Result<u16> {
-    let listener = StdTcpListener::bind("127.0.0.1:0")?;
-    Ok(listener.local_addr()?.port())
+/// The port in the address that `sq serve --port 0` prints.
+fn announced_port(address: &str) -> Result<u16> {
+    let port = address.trim().strip_prefix("http://127.0.0.1:");
+    let port = port.with_context(|| format!("sq announced {address:?}"))?;
+    Ok(port.parse()?)
+}
+
+/// Every process as `(pid, ppid, state)`.
+fn all_processes() -> Vec<(u32, u32, char)> {
+    let output = std::process::Command::new("ps")
+        .args(["-axo", "pid=,ppid=,state="])
+        .output()
+        .expect("ps");
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            Some((
+                fields.next()?.parse().ok()?,
+                fields.next()?.parse().ok()?,
+                fields.next()?.chars().next()?,
+            ))
+        })
+        .collect()
 }
 
 /// Returns `(ppid, state)` for a live process, or `None` if it no longer exists.
 fn proc_stat(pid: u32) -> Option<(u32, char)> {
+    if !cfg!(target_os = "linux") {
+        let (_, ppid, state) = all_processes().into_iter().find(|p| p.0 == pid)?;
+        return Some((ppid, state));
+    }
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     // Format: pid (comm) state ppid ... — comm may contain spaces/parens, so split at the last ')'.
     let rest = &stat[stat.rfind(')')? + 2..];
@@ -62,6 +86,10 @@ fn proc_alive(pid: u32) -> bool {
 }
 
 fn direct_children(pid: u32) -> Vec<u32> {
+    if !cfg!(target_os = "linux") {
+        let children = all_processes().into_iter().filter(|p| p.1 == pid);
+        return children.map(|p| p.0).collect();
+    }
     let Ok(entries) = std::fs::read_dir("/proc") else {
         return Vec::new();
     };
@@ -252,12 +280,11 @@ impl Daemon {
     }
 
     async fn start_with(data_dir: &Path, configure: impl FnOnce(&mut Command)) -> Result<Self> {
-        let port = free_port()?;
         let mut command = Command::new(env!("CARGO_BIN_EXE_sq"));
         command
             .arg("serve")
             .arg("--port")
-            .arg(port.to_string())
+            .arg("0")
             .arg("--data-dir")
             .arg(data_dir)
             .arg("--lazy-browser")
@@ -274,11 +301,8 @@ impl Daemon {
             .await
             .context("timed out waiting for sq serve to announce its URL")??
             .context("sq serve exited before announcing its URL")?;
+        let port = announced_port(&announced)?;
         let base = format!("http://127.0.0.1:{port}");
-        ensure!(
-            announced.trim() == base,
-            "sq announced {announced:?}, expected {base:?}"
-        );
         // Keep draining stdout so the daemon never blocks on a full pipe.
         tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
         let token = std::fs::read_to_string(data_dir.join("local.token"))
@@ -1495,6 +1519,159 @@ fn profile_cookie_names(db: &Path) -> Result<Vec<String>> {
     Ok(names)
 }
 
+/// A browser that outlived a killed sq keeps the profile's storage to itself, so the next sq ends
+/// it first. What a site saved there is still there afterwards.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_browser_left_by_a_killed_sq_is_closed_before_the_next_one_starts() -> Result<()> {
+    let data = tempfile::tempdir()?;
+    let app = start_app().await?;
+    let mut first = Daemon::start(data.path()).await?;
+    let opened = first.api.open(&app.app_url(), None).await?;
+    let tab = opened["tabId"].as_str().context("tabId")?;
+    first
+        .api
+        .eval(tab, "localStorage.setItem('saved', 'yes')")
+        .await?;
+    let left = descendants(first.pid);
+    ensure!(!left.is_empty(), "no browser is running");
+    first.child.kill().await?;
+    first.stopped = true;
+    ensure!(
+        left.iter().any(|&pid| proc_alive(pid)),
+        "the browser went away by itself"
+    );
+
+    let second = Daemon::start(data.path()).await?;
+    let opened = second.api.open(&app.app_url(), None).await;
+    let survivors: Vec<u32> = left
+        .iter()
+        .copied()
+        .filter(|&pid| proc_alive(pid))
+        .collect();
+    // Clean up before any check can fail.
+    signal(&survivors, "KILL");
+    let opened = opened?;
+    ensure!(survivors.is_empty(), "still running: {survivors:?}");
+    let tab = opened["tabId"].as_str().context("tabId")?;
+    let saved = second
+        .api
+        .eval(tab, "localStorage.getItem('saved')")
+        .await?;
+    assert_eq!(saved, "yes");
+    second.stop_cleanly().await
+}
+
+/// A browser that does not close when asked gets ten seconds before it is ended.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_leftover_browser_that_hangs_is_ended_after_a_wait() -> Result<()> {
+    let data = tempfile::tempdir()?;
+    let app = start_app().await?;
+    let mut first = Daemon::start(data.path()).await?;
+    first.api.open(&app.app_url(), None).await?;
+    let tree = descendants(first.pid);
+    signal(&tree, "STOP");
+    first.child.kill().await?;
+    first.stopped = true;
+
+    let second = Daemon::start(data.path()).await?;
+    let begun = Instant::now();
+    let opened = second.api.open(&app.app_url(), None).await;
+    let waited = begun.elapsed();
+    let gone = wait_for_exit(&tree, Duration::from_secs(5)).await;
+    signal(&tree, "KILL");
+    opened?;
+    ensure!(gone, "the first browser is still running");
+    ensure!(waited >= Duration::from_secs(10), "waited only {waited:?}");
+    second.stop_cleanly().await
+}
+
+/// The same options and the same profile do not prove that sq started a browser.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_browser_that_sq_did_not_note_is_left_alone() -> Result<()> {
+    let data = tempfile::tempdir()?;
+    let app = start_app().await?;
+    let mut first = Daemon::start(data.path()).await?;
+    first.api.open(&app.app_url(), None).await?;
+    let browsers = direct_children(first.pid);
+    let tree = descendants(first.pid);
+    first.child.kill().await?;
+    first.stopped = true;
+    let note = data
+        .path()
+        .join("profiles")
+        .join(VAULT)
+        .join("sq-browser.json");
+    std::fs::remove_file(note)?;
+
+    let second = Daemon::start(data.path()).await?;
+    let opened = second.api.open(&app.app_url(), None).await;
+    let alive = browsers.iter().all(|&pid| proc_alive(pid));
+    let started = direct_children(second.pid);
+    signal(&tree, "KILL");
+    let error = format!("{:#}", opened.err().context("a second browser started")?);
+    ensure!(alive, "the browser was closed");
+    ensure!(started.is_empty(), "{started:?} started as well");
+    ensure!(error.contains("Another program"), "{error}");
+    // It works again once that browser is gone.
+    wait_for_exit(&tree, Duration::from_secs(10)).await;
+    second.api.open(&app.app_url(), None).await?;
+    second.stop_cleanly().await
+}
+
+/// Right after an update, the browser of the older sq may still be closing.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_browser_that_is_just_closing_is_waited_for() -> Result<()> {
+    let data = tempfile::tempdir()?;
+    let app = start_app().await?;
+    let mut first = Daemon::start(data.path()).await?;
+    first.api.open(&app.app_url(), None).await?;
+    let browsers = direct_children(first.pid);
+    let tree = descendants(first.pid);
+    first.child.kill().await?;
+    first.stopped = true;
+    let profile = data.path().join("profiles").join(VAULT);
+    std::fs::remove_file(profile.join("sq-browser.json"))?;
+
+    let second = Daemon::start(data.path()).await?;
+    let closing = async {
+        sleep(Duration::from_secs(2)).await;
+        signal(&browsers, "TERM");
+    };
+    let url = app.app_url();
+    let (opened, ()) = tokio::join!(second.api.open(&url, None), closing);
+    signal(&tree, "KILL");
+    opened?;
+    second.stop_cleanly().await
+}
+
+/// Without its note, the next sq could not tell that the browser is ours. So it must not stay.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_browser_that_cannot_be_noted_is_not_kept() -> Result<()> {
+    let data = tempfile::tempdir()?;
+    let app = start_app().await?;
+    let daemon = Daemon::start(data.path()).await?;
+    let note = data
+        .path()
+        .join("profiles")
+        .join(VAULT)
+        .join("sq-browser.json");
+    std::fs::create_dir_all(&note)?;
+    let opened = daemon.api.open(&app.app_url(), None).await;
+    ensure!(opened.is_err(), "it started without a note");
+    let left = descendants(daemon.pid);
+    let gone = wait_for_exit(&left, Duration::from_secs(5)).await;
+    signal(&left, "KILL");
+    ensure!(gone, "still running: {left:?}");
+    std::fs::remove_dir(&note)?;
+    daemon.api.open(&app.app_url(), None).await?;
+    daemon.stop_cleanly().await
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn offline_logout_is_not_undone_by_the_agent_browser_profile() -> Result<()> {
     let data = tempfile::tempdir()?;
@@ -1510,13 +1687,14 @@ async fn offline_logout_flow(data_dir: &Path, app: &TestApp) -> Result<()> {
     assert_eq!(app.log.last().status, 200, "{:?}", app.log.last());
     // Chromium flushes the signed-in session to its profile on disk.
     // Chromium writes its cookie jar to the profile within about 30 seconds.
-    let profile_cookies = data_dir
-        .join("profiles")
-        .join(VAULT)
-        .join("Default/Cookies");
+    let profile = data_dir.join("profiles").join(VAULT).join("Default");
     let deadline = Instant::now() + Duration::from_secs(90);
     loop {
-        let persisted = profile_cookie_names(&profile_cookies).unwrap_or_default();
+        // Some builds keep the jar in a folder of its own.
+        let persisted = ["Network/Cookies", "Cookies"]
+            .iter()
+            .find_map(|jar| profile_cookie_names(&profile.join(jar)).ok())
+            .unwrap_or_default();
         if persisted.iter().any(|n| n == "session_id") {
             break;
         }
@@ -2258,9 +2436,8 @@ fn site_cookie(value: &str) -> Value {
 }
 
 async fn start_no_browser_daemon(data_dir: &Path) -> Result<Daemon> {
-    let port = free_port()?;
     let mut child = Command::new(env!("CARGO_BIN_EXE_sq"))
-        .args(["serve", "--port", &port.to_string(), "--data-dir"])
+        .args(["serve", "--port", "0", "--data-dir"])
         .arg(data_dir)
         .args(["--no-browser", "--name", "v1-test"])
         .env("SQUISHY_P2P_LOOPBACK", "1")
@@ -2274,10 +2451,7 @@ async fn start_no_browser_daemon(data_dir: &Path) -> Result<Daemon> {
     let announced = timeout(Duration::from_secs(30), lines.next_line())
         .await??
         .context("sq exited before announcing")?;
-    ensure!(
-        announced == format!("http://127.0.0.1:{port}"),
-        "unexpected announce {announced}"
-    );
+    let port = announced_port(&announced)?;
     tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
     let token = std::fs::read_to_string(data_dir.join("local.token"))?
         .trim()
@@ -3986,5 +4160,194 @@ async fn visible_browser_keeps_the_active_tab() -> Result<()> {
     let before = active().await?;
     api.open(&url, None).await?;
     assert_eq!(active().await?, before, "a new tab became active");
+    daemon.stop_cleanly().await
+}
+
+#[tokio::test]
+async fn headless_snapshots_hide_private_fields() -> Result<()> {
+    let data = tempfile::tempdir()?;
+    let app = start_app().await?;
+    let daemon = Daemon::start(data.path()).await?;
+    let api = &daemon.api;
+    let opened = api.open(&app.app_url(), None).await?;
+    let tab = opened["tabId"].as_str().context("tabId")?;
+    api.eval(
+        tab,
+        r#"document.body.innerHTML = `
+            <input aria-label="user" value="ada" autocomplete="username">
+            <input aria-label="password" type="password" value="secret-1">
+            <input aria-label="empty" type="password">
+            <input aria-label="shown password" value="secret-2" autocomplete="section-a current-password">
+            <input aria-label="code" value="secret-3" autocomplete="one-time-code">
+            <input aria-label="card" value="secret-4" autocomplete="billing cc-number">
+            <textarea placeholder="backup code" autocomplete="one-time-code">secret-5</textarea>`; true"#,
+    )
+    .await?;
+    let body = json!({ "target": "headless", "tabId": tab });
+    let snapshot = api.post("/v1/tools/browser_snapshot", &body).await?;
+    assert!(!snapshot.to_string().contains("secret"), "{snapshot}");
+    let value = |name: &str| {
+        let elements = snapshot["elements"].as_array().unwrap();
+        let field = elements.iter().find(|el| el["name"] == name).unwrap();
+        field["value"].as_str().unwrap().to_string()
+    };
+    assert_eq!(value("user"), "ada");
+    assert_eq!(value("empty"), "");
+    for name in ["password", "shown password", "code", "card", "backup code"] {
+        assert_eq!(value(name), "••••", "{name}");
+    }
+    daemon.stop_cleanly().await
+}
+
+/// A dialog holds its page, so the caller learns about it at once and can answer it.
+#[tokio::test]
+async fn headless_dialogs_are_reported_and_answered() -> Result<()> {
+    let data = tempfile::tempdir()?;
+    let app = start_app().await?;
+    let daemon = Daemon::start(data.path()).await?;
+    let api = &daemon.api;
+    let opened = api.open(&app.app_url(), None).await?;
+    let tab = opened["tabId"].as_str().context("tabId")?;
+    let action = "/v1/tools/browser_action";
+    let act = |extra: Value| {
+        let mut body = json!({ "target": "headless", "tabId": tab });
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        async move { timeout(Duration::from_secs(8), api.post(action, &body)).await? }
+    };
+    api.eval(
+        tab,
+        r#"document.body.innerHTML = '<button id="b">b</button>'; window.log = [];
+        b.onclick = () => { log.push(confirm('Sure?')); log.push(prompt('Name?', 'Ada')); }; true"#,
+    )
+    .await?;
+    let refused = act(json!({ "action": "dialog", "accept": true })).await;
+    assert!(
+        refused
+            .unwrap_err()
+            .to_string()
+            .contains("No dialog is open")
+    );
+
+    let clicked = act(json!({ "action": "click", "selector": "#b" })).await?;
+    assert_eq!(
+        clicked["dialog"],
+        json!({ "type": "confirm", "message": "Sure?" })
+    );
+    // Nothing else reaches the page, and nothing waits for it.
+    let body = json!({ "target": "headless", "tabId": tab, "expression": "1" });
+    for tool in ["browser_eval", "browser_snapshot", "browser_screenshot"] {
+        let held = timeout(
+            Duration::from_secs(8),
+            api.post(&format!("/v1/tools/{tool}"), &body),
+        )
+        .await?;
+        let held = held.unwrap_err().to_string();
+        assert!(
+            held.contains("Sure?") && held.contains("409"),
+            "{tool}: {held}"
+        );
+    }
+    // Another tab keeps working.
+    let other = api.open(&app.app_url(), None).await?;
+    let other = other["tabId"].as_str().context("other tab")?;
+    assert_eq!(api.eval(other, "1 + 1").await?, 2);
+
+    let next = act(json!({ "action": "dialog", "accept": false })).await?;
+    assert_eq!(
+        next["dialog"],
+        json!({ "type": "prompt", "message": "Name?", "defaultText": "Ada" })
+    );
+    let done = act(json!({ "action": "dialog", "accept": true, "text": "Grace" })).await?;
+    assert!(done["dialog"].is_null(), "{done}");
+    assert_eq!(api.eval(tab, "log.join()").await?, "false,Grace");
+    daemon.stop_cleanly().await
+}
+
+/// The person at a live sign-in view answers the page's dialogs, also after reconnecting.
+#[tokio::test]
+async fn live_view_answers_dialogs() -> Result<()> {
+    let page = "<body style='height:100vh' onclick=\"location.href = '/done?' + confirm('Sure?')\">";
+    let routes = Router::new()
+        .route("/", get(move || async move { axum::response::Html(page) }))
+        .route("/done", get(|| async { "done" }))
+        .route(
+            "/greeting",
+            get(|| async { axum::response::Html("<script>alert('Hi')</script>hello") }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let site = format!("http://{}", listener.local_addr()?);
+    let server = tokio::spawn(async move { axum::serve(listener, routes).await });
+
+    let data = tempfile::tempdir()?;
+    let daemon = Daemon::start(data.path()).await?;
+    let started = daemon
+        .api
+        .post("/v1/takeover/start", &json!({ "url": format!("{site}/") }))
+        .await?;
+    let live = started["liveUrl"].as_str().context("liveUrl")?;
+    let (address, token) = live.split_once('#').context("token")?;
+    let socket = format!("{}/ws", address.replacen("http", "ws", 1));
+    let view = || async {
+        let (mut ws, _) = tokio_tungstenite::connect_async(&socket).await?;
+        ws_send(&mut ws, json!({ "type": "auth", "token": token })).await?;
+        anyhow::Ok(ws)
+    };
+    async fn until(ws: &mut Ws, kind: &str) -> Result<Value> {
+        loop {
+            let msg = ws_next(ws, Duration::from_secs(10))
+                .await?
+                .with_context(|| format!("the view never sent {kind}"))?;
+            if msg["type"] == kind {
+                return Ok(msg);
+            }
+        }
+    }
+    let mut first = view().await?;
+    until(&mut first, "frame").await?;
+    for event in ["down", "up"] {
+        let click = json!({ "type": "mouse", "event": event, "x": 200, "y": 200 });
+        ws_send(&mut first, click).await?;
+    }
+    let asked = until(&mut first, "dialog").await?;
+    assert_eq!(
+        asked["dialog"],
+        json!({ "type": "confirm", "message": "Sure?" })
+    );
+    // The view restarts an idle stream every few seconds. It has to outlast a slow answer.
+    assert!(ws_drain(&mut first, Duration::from_secs(5)).await?.is_empty());
+    drop(first);
+
+    let mut second = view().await?;
+    assert_eq!(until(&mut second, "dialog").await?["dialog"], asked["dialog"]);
+    ws_send(&mut second, json!({ "type": "dialog", "accept": true })).await?;
+    let moved = until(&mut second, "url").await?;
+    assert_eq!(moved["url"], format!("{site}/done?true"));
+    until(&mut second, "frame").await?;
+    drop(second);
+    let finish = format!("{address}/finish");
+    let ended = reqwest::Client::new().post(finish).header("x-takeover-token", token);
+    ensure!(ended.send().await?.status().is_success());
+
+    // Here the page asks before anyone has watched it.
+    let started = daemon
+        .api
+        .post(
+            "/v1/takeover/start",
+            &json!({ "url": format!("{site}/greeting") }),
+        )
+        .await?;
+    let live = started["liveUrl"].as_str().context("liveUrl")?;
+    let (address, token) = live.split_once('#').context("token")?;
+    let socket = format!("{}/ws", address.replacen("http", "ws", 1));
+    let (mut cold, _) = tokio_tungstenite::connect_async(socket).await?;
+    ws_send(&mut cold, json!({ "type": "auth", "token": token })).await?;
+    assert_eq!(until(&mut cold, "dialog").await?["dialog"]["message"], "Hi");
+    ws_send(&mut cold, json!({ "type": "dialog", "accept": true })).await?;
+    let first = ws_next(&mut cold, Duration::from_millis(2500)).await?;
+    assert_eq!(first.context("no picture after the answer")?["type"], "frame");
+    drop(cold);
+    server.abort();
     daemon.stop_cleanly().await
 }

@@ -191,19 +191,32 @@ export function tabDetail(tab: Tab, spaces: readonly WorkspaceSpace[]) {
   return url === "" ? space : space + " · " + url;
 }
 
-/** The sidebar and shortcuts share the strip order within each group. */
+/** Whether the tab is listed under Agents. One the person pins is theirs from then on. */
+export const isAgentTab = (tab: Tab) => tab.agent === "opened" && !tab.pinned;
+
+/** The sidebar and shortcuts share the strip order within each group, with the agents' tabs last. */
 export function orderedTabs(tabs: readonly Tab[], contextId: string): Tab[] {
   const regular: Tab[] = [];
   const pinned: Tab[] = [];
+  const agents: Tab[] = [];
 
   for (const tab of tabs) {
     if (tab.contextId === contextId) {
-      (tab.pinned ? pinned : regular).push(tab);
+      (tab.pinned ? pinned : isAgentTab(tab) ? agents : regular).push(tab);
     }
   }
 
-  return [...pinned, ...regular];
+  return [...pinned, ...regular, ...agents];
 }
+
+/** Where Ctrl+Tab goes: an agent's tab joins once the person has had it in front. */
+export const visitedTabs = (tabs: readonly Tab[], contextId: string) =>
+  Array.filter(orderedTabs(tabs, contextId), (tab) => !isAgentTab(tab) || tab.active || tab.lastActiveAt > 0);
+
+/** `agent-browse` puts this before the title of a page only the person can continue, such as a passkey. */
+const needsYouMark = "🔑 Needs you: ";
+
+export const needsYou = (tab: Tab) => isAgentTab(tab) && Str.startsWith(needsYouMark)(tab.title);
 
 /** Chrome's zoom levels, which ⌘= and ⌘- step through. */
 export const zoomLevels = [0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5];

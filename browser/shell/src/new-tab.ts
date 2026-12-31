@@ -9,7 +9,6 @@ import { Html } from "effect/ui/html";
 import { Bus } from "./bus.ts";
 import { barItems, shortcutLabel, siteIcon } from "./bookmarks.ts";
 import { icon, spaceSymbol } from "./view.ts";
-import { keyHints } from "./shortcuts.ts";
 import { bookmarkOverflow, bookmarkRef, type Message, type Model, Msg } from "./model.ts";
 import type { H } from "./view.ts";
 
@@ -240,8 +239,6 @@ export function bookmarksBar(
             }),
         ),
       ),
-      items.length === 0 &&
-        h.span.class("bookmark-hint").children("Save a page here with ", h.kbd(keyHints.bookmark)),
       count < items.length &&
         h.button
           .ref(bookmarkOverflow)
@@ -266,6 +263,13 @@ function welcome(h: H, live: Live, imported: boolean, returning: boolean) {
         ),
     );
 
+  const dismiss = h.button
+    .class("icon", "welcome-dismiss")
+    .attr("aria-label", "Dismiss setup shortcuts")
+    .attr("title", "Dismiss")
+    .on("click", Msg.ShowSetup({ shown: false }))
+    .children(icon(h, "close"));
+
   const shortcuts = h.ul
     .class("welcome-setup")
     .attr("aria-label", "Set up Executor Browse")
@@ -275,13 +279,12 @@ function welcome(h: H, live: Live, imported: boolean, returning: boolean) {
       task("Sync devices", "lucide:refresh-cw", Msg.OpenSyncSettings(), live.devicePaired),
     );
 
-  return returning
-    ? h.details.class("welcome", "welcome-returning").children(h.summary("Setup shortcuts"), shortcuts)
-    : h.div.class("welcome").children(
-        h.h1("Welcome to Executor Browse"),
-        h.p.class("welcome-hint").children("Type an address above to start browsing."),
-        shortcuts,
-      );
+  return h.div.class("welcome", returning && "welcome-returning").children(
+    returning ? h.h2("Setup shortcuts") : h.h1("Welcome to Executor Browse"),
+    !returning && h.p.class("welcome-hint").children("Type an address above to start browsing."),
+    shortcuts,
+    dismiss,
+  );
 }
 
 export function newTabPage(h: H, tabId: string, live: Live, model: Model) {
@@ -294,7 +297,9 @@ export function newTabPage(h: H, tabId: string, live: Live, model: Model) {
         .class("top-sites")
         .attr("aria-label", "Top sites")
         .children(Array.map(sites, (node) => link(h, tabId, live, node))),
-    live.incognito === false && model.preferences === "ready" &&
+    live.incognito === false &&
+      model.preferences === "ready" &&
+      model.setupDismissed !== true &&
       welcome(h, live, Array.contains(model.completedSetup ?? [], "import"), sites.length > 0),
   ];
 }
