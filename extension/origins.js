@@ -94,19 +94,50 @@ function fullerOrigin(mine, theirs) {
   if (within(there, here)) return mine;
 }
 
+// Does a database here have a record that the update lacks? No page learns what
+// another tab writes there, so it can be a sign-in even on a page nobody touched.
+function ownRecords(mine, theirs) {
+  const records = (data) => (data.indexedDb || []).flatMap((db) => (db.stores || []).flatMap((store) =>
+    (store.records || []).map((record) => JSON.stringify([db.name, store.name, record.key ?? record.value]))));
+  const there = new Set(records(theirs));
+  return records(mine).some((record) => !there.has(record));
+}
+
+// Nothing here, apart from the time of a visit.
+async function onlyDates(mine) {
+  const { keys, rest } = await originState(mine, mine.opfs || []);
+  return keys.every(([, , matters]) => !matters) && rest === (await originState({ origin: mine.origin }, [])).rest;
+}
+
+// Does `there` have every entry of `here`, with the same value?
+function holdsAll(there, here) {
+  const saved = new Map(there.keys.map(([id, hash]) => [id, hash]));
+  return here.rest === there.rest && here.keys.every(([id, hash, matters]) => !matters || saved.get(id) === hash);
+}
+
 // The cookies of a site in the same form, without their expiry.
 async function jarState(cookies) {
   const short = async (value) => (await digest(value)).slice(0, 12);
   return Promise.all(cookies.map(async (c) => {
     const key = cookieKey(c), value = String(c.value ?? "");
-    return [await short(key), await short([key, value]), recentDate(value) || (c.name.startsWith("_ga") && /^G[AS]\d\./.test(value)) ? 0 : 1];
+    return [await short(key), await short([key, value]), visitCookie(c.name, value) ? 0 : 1];
   }));
+}
+
+// Cookies that only count or date visits.
+function visitCookie(name, value) {
+  return recentDate(value) || (name.startsWith("_ga") && /^G[AS]\d\./.test(value));
 }
 
 // Session cookies that a browser restart dropped did not change.
 function keptJar(jar, markers) {
   const ids = new Set((markers || []).map((m) => m.scopeHash?.slice(0, 12)));
   return (jar || []).filter(([id]) => ids.has(id));
+}
+
+// When this browser last took a session from another device.
+function sessionSince(base, jar) {
+  return base?.since !== undefined && !sessionChanged(base.jar, jar) ? base.since : Date.now();
 }
 
 // Did cookies change that can belong to a session?
@@ -163,7 +194,7 @@ async function chooseOrigin(common, mine, theirs, theirFiles, offered) {
 }
 
 // A file that has not been written since the last sync is the one saved then.
+// `saved` holds the files of the same page.
 function knownFiles(files, saved) {
-  return (files || []).map((file) => saved?.find((prior) => prior.origin === file.origin &&
-    prior.path === file.path && prior.size === file.size && prior.lastModified === file.lastModified) ?? file);
+  return (files || []).map((file) => saved?.find((prior) => prior.path === file.path && prior.size === file.size && prior.lastModified === file.lastModified) ?? file);
 }

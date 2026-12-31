@@ -126,17 +126,24 @@ function originOf(url) {
 
 function autoRestoreAllowed(s, origin, pending) {
   if (s !== current || !enabled() || !s.accepted || !pending || s.pending.get(origin) !== pending) return false;
-  if (pending.recovery || pending.deferAutoRestore || !allowed(origin)) return false;
+  if (pending.recovery || restoreBlocked(pending) || !allowed(origin)) return false;
   if (s.restores.size || [...s.pending.values()].some((p) => p.recovery)) return false;
   if (s.sentBundles.has(pending.siteKey) || s.failedSites.has(pending.siteKey)) return false;
-  // Restores that would fail before changing anything are left for the user.
-  if (pending.data.opfsComplete !== true && !pending.data.keepFiles) return false;
-  if (pending.data.opfs?.some((file) => file.rootHash) && !s.accepted.has("opfs-ranges")) return false;
-  if (pending.error || pending.autoFailures) {
-    if (!pending.autoRetryReady || (pending.autoFailures || 0) >= AUTO_RESTORE_ATTEMPTS) return false;
-    if (Date.now() < (pending.autoRetryAfter || 0)) return false;
-  }
-  return true;
+  return restorable(s, pending);
+}
+
+// Restores that would fail before changing anything are left for the user.
+function restorable(s, { data }) {
+  if (data.opfsComplete !== true && !data.keepFiles) return false;
+  return !data.opfs?.some((file) => file.rootHash) || s.accepted.has("opfs-ranges");
+}
+
+// Put off by the user, or waiting for a fresh page load after a failure.
+function restoreBlocked(pending) {
+  if (pending.deferAutoRestore) return true;
+  if (!pending.error && !pending.autoFailures) return false;
+  return !pending.autoRetryReady || (pending.autoFailures || 0) >= AUTO_RESTORE_ATTEMPTS ||
+    Date.now() < (pending.autoRetryAfter || 0);
 }
 
 function noteRestoreFailure(pending) {
@@ -145,25 +152,26 @@ function noteRestoreFailure(pending) {
   pending.autoRetryReady = false;
 }
 
-async function firstVisitId(origin) {
-  return "sq-before-" + (await digest(origin)).slice(0, 24);
+async function firstVisitId(site) {
+  return "sq-before-" + (await digest(site)).slice(0, 24);
 }
 
-// Learn from the next load of a page whether it had data of its own before.
-async function watchFirstVisit(origin) {
-  const { protocol, hostname } = new URL(origin);
+// Learn from the next load of a site's pages whether they had data of their own.
+async function watchFirstVisit(site) {
+  const { hostname } = new URL("https://" + site);
+  const host = /^[\d.]+$|^\[|^localhost$/.test(hostname) ? hostname : "*." + hostname;
   try {
     await chrome.scripting.registerContentScripts([{
-      id: await firstVisitId(origin), js: ["before.js"],
-      matches: [protocol + "//" + hostname + "/*"], runAt: "document_start", persistAcrossSessions: false,
+      id: await firstVisitId(site), js: ["before.js"],
+      matches: ["*://" + host + "/*"], runAt: "document_start", persistAcrossSessions: false,
     }]);
   } catch {
     // Already watched, or Chrome refused. Not knowing means asking sq first.
   }
 }
 
-async function forgetFirstVisit(origin) {
-  await chrome.scripting.unregisterContentScripts({ ids: [await firstVisitId(origin)] }).catch(() => {});
+async function forgetFirstVisit(site) {
+  await chrome.scripting.unregisterContentScripts({ ids: [await firstVisitId(site)] }).catch(() => {});
 }
 
 async function storageBefore() {
@@ -171,15 +179,25 @@ async function storageBefore() {
   if (!note) return null;
   const databases = await note.databases;
   // Someone who clicked or typed here can have signed in since the page loaded.
-  return note.own || databases || navigator.userActivation?.hasBeenActive !== false;
+  const active = navigator.userActivation?.hasBeenActive !== false;
+  return note.own || databases ? active || "own" : active && "used";
 }
 
-// Only a page that is known to have started empty, and that nobody has used
-// since, is a first visit.
-async function firstVisit(s, target) {
-  const results = await chrome.scripting.executeScript({ target, func: storageBefore }).catch(() => null);
+function loadedAt() {
+  return performance.timeOrigin;
+}
+
+// How a page started: false if empty, "used" if someone clicked or typed there
+// since, "own" if it had data and nobody did, true otherwise. `after` says whether
+// it was loaded after that moment, and is false when the moment is not known. A
+// page from before can have signed itself in with what the site had then.
+async function visitBefore(s, target, moment) {
+  const run = (func) => chrome.scripting.executeScript({ target, func }).then((results) => results?.length === 1 ? results[0] : null, () => null);
+  const [note, load] = [await run(storageBefore), await run(loadedAt)];
   guard(s);
-  return results?.length === 1 && results[0].documentId === target.documentIds[0] && results[0].result === false;
+  if (![false, "used", "own", true].includes(note?.result) || note.documentId !== (target.documentIds?.[0] ?? load?.documentId)) return null;
+  const empty = [false, "used"].includes(note.result);
+  return { started: note.result, documentId: note.documentId, empty, used: note.result === "used", after: empty && load?.documentId === note.documentId && load.result > (moment ?? Infinity) };
 }
 
 function autoRestoreWait(s, origin) {
@@ -194,6 +212,7 @@ function autoRestoreWait(s, origin) {
 // One attempt at a time, so two sites never race for the single restore slot.
 function queueAutoRestore(s, origin) {
   if (s !== current || !s.pending.has(origin)) return;
+  if (s.pending.get(origin).first) return queueFirstSync(s, s.pending.get(origin).siteKey);
   schedule(s, "auto:" + origin, Math.max(AUTO_RESTORE_DELAY, autoRestoreWait(s, origin)), () => {
     const run = (s.autoRestoring || Promise.resolve()).then(() => autoRestore(s, origin));
     s.autoRestoring = run.catch(() => {});
@@ -229,9 +248,23 @@ function watchAutoRestore(s) {
   // A completed load is a new document, which is the next safe chance after a
   // deferral or a failed attempt.
   listen(s, chrome.tabs.onUpdated, (tabId, change, tab) => {
+    if ((change.status || change.url) && !tab?.incognito && allowed(tab?.url))
+      lookAtPage(s, siteKeyForHost(new URL(tab.url).hostname), tabId);
     if (change.status !== "complete" || tab?.incognito || !allowed(tab?.url)) return;
-    const origin = originOf(tab.url);
-    if (s.autoReloading.delete(tabId)) return queueAutoRestore(s, origin);
+    const origin = originOf(tab.url), site = siteKeyForHost(new URL(tab.url).hostname);
+    const again = s.autoReloading.delete(tabId);
+    if (firstPending(s, site)) {
+      // Any page of the site can take the step that all of them wait for.
+      joinFirstSync(s, origin, firstPending(s, site).msg);
+      if (!again) for (const item of s.pending.values()) if (item.first && item.siteKey === site) {
+        item.deferAutoRestore = false;
+        if (Date.now() >= (item.autoRetryAfter || 0)) item.autoRetryReady = true;
+      }
+      return queueFirstSync(s, site);
+    }
+    joinUpdate(s, site, origin);
+    queueLater(s, site);
+    if (again) return queueAutoRestore(s, origin);
     s.autoRestored.delete(origin);
     const pending = s.pending.get(origin);
     if (!pending || pending.recovery) return;

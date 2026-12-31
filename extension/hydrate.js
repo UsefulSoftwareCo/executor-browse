@@ -515,14 +515,8 @@
     return plans;
   }
 
-  function replaceLocal(entries, rollback = false) {
+  function replaceLocal(entries) {
     const wanted = new Map(entries);
-    if (rollback) {
-      for (let i = localStorage.length - 1; i >= 0; i--) {
-        const key = localStorage.key(i);
-        if (!wanted.has(key)) localStorage.removeItem(key);
-      }
-    }
     for (const [key, value] of wanted) {
       if (localStorage.getItem(key) !== value) localStorage.setItem(key, value);
     }
@@ -532,18 +526,32 @@
     }
   }
 
+  function readLocal() {
+    return Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i)).map((key) => [key, localStorage.getItem(key)]);
+  }
+
+  // Saving the time is no sign that someone used the page.
+  const isDate = (value) => value === undefined || /^\d{10}$|^\d{13}$|^"?\d{4}-\d\d-\d\dT[\d:.]+(Z|[+-]\d\d:\d\d)"?$/.test(value);
+  function untouched(before, now) {
+    const a = new Map(before), b = new Map(now);
+    return [...new Set([...a.keys(), ...b.keys()])].every((key) =>
+      a.get(key) === b.get(key) || (isDate(a.get(key)) && isDate(b.get(key))));
+  }
+
+  // Undo only what this restore wrote. The page can have saved something since.
+  function undoLocal(before, wrote) {
+    const old = new Map(before), ours = new Map(wrote);
+    const keys = [...new Set([...old.keys(), ...ours.keys()])]
+      .filter((key) => localStorage.getItem(key) === (ours.get(key) ?? null));
+    for (const key of keys) if (!old.has(key)) localStorage.removeItem(key);
+    for (const key of keys) if (old.has(key) && localStorage.getItem(key) !== old.get(key)) localStorage.setItem(key, old.get(key));
+  }
+
   chrome.runtime.onMessage?.addListener(cancel);
   try {
     const data = await request("getHydrationData");
     if (!data?.ok) throw Error(data?.error || "Restore unavailable");
     restoreId = data.restoreId;
-    const original = [];
-    if (data.localStorage) {
-      for (let i = 0; i < localStorage.length; i++) {
-        const key = localStorage.key(i);
-        original.push([key, localStorage.getItem(key)]);
-      }
-    }
     const databases = await prepareDatabases(data.indexedDb);
     const files = data.keepFiles ? [] : await prepareFiles(data.opfs, data.opfsComplete, data.originalOpfs);
     await checkpoint();
@@ -565,15 +573,18 @@
         await build(spec);
       }
     }
-    if (data.localStorage) {
-      undo.push(() => replaceLocal(original, true));
-      replaceLocal(Object.entries(data.localStorage));
-    }
     for (const write of files) {
       await checkpoint();
       await write();
     }
     await checkpoint();
+    // Last, so that the page is used with it for as short as possible.
+    if (data.localStorage) {
+      const now = readLocal(), wanted = Object.entries(data.localStorage);
+      if (data.originalLocal && !untouched(Object.entries(data.originalLocal), now)) throw Error("Site data changed during restore");
+      undo.push(() => undoLocal(now, wanted));
+      replaceLocal(wanted);
+    }
     if (!(await request("hydrationComplete", { ok: true, written }))?.ok) throw Error("Restore cancelled");
     return { ok: true };
   } catch (error) {

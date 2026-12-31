@@ -56,15 +56,18 @@ async function encryptPrivate(s, key, value) {
   return record;
 }
 
-async function savePrivate(s, key, value) {
+async function savePrivate(s, key, value, others = {}) {
   const record = await encryptPrivate(s, key, value);
   guard(s);
-  await chrome.storage.local.set({ [key]: record });
+  await chrome.storage.local.set({ ...others, [key]: record });
 }
 
 async function loadPrivate(s, key) {
   const entry = (await chrome.storage.local.get(key))[key];
-  if (!entry) return;
+  if (entry) return openPrivate(s, key, entry);
+}
+
+async function openPrivate(s, key, entry) {
   const bytes = Uint8Array.from(atob(entry.data), (c) => c.charCodeAt(0));
   const decrypted = await crypto.subtle.decrypt(
     { name: "AES-GCM", iv: new Uint8Array(entry.iv), additionalData: encoder.encode(key) },
@@ -73,6 +76,24 @@ async function loadPrivate(s, key) {
   );
   const plain = await unpack(decrypted, entry.enc);
   return JSON.parse(new TextDecoder().decode(plain));
+}
+
+// What is known about the use of open pages. If the disk refuses it, Chrome's
+// memory keeps it for the next worker, since a page says it only once. The count
+// tells which of the two is newer.
+function pageNotes(s) {
+  s.noted = (s.noted || 0) + 1;
+  return {
+    noted: s.noted,
+    touched: [...s.touched],
+    documents: [...s.documents].map(([site, ids]) => [site, [...ids].filter(([, open]) => open).map(([id]) => id)]),
+  };
+}
+
+async function keepNotes(s) {
+  const key = "notes:" + s.stateKey, record = await encryptPrivate(s, key, pageNotes(s));
+  guard(s);
+  await chrome.storage.session.set({ [key]: record });
 }
 
 async function readSavedState(token, vaultId, instanceId) {
@@ -100,6 +121,14 @@ async function readState(token, vaultId, instanceId) {
   state.history = new Map(saved.history);
   state.versions = new Map(saved.versions);
   state.captureWarnings = new Map(saved.captureWarnings);
+  const notesKey = "notes:" + state.stateKey, entry = (await chrome.storage.session.get(notesKey))[notesKey];
+  // Notes from before this browser was linked again have another key.
+  const kept = entry && await openPrivate(state, notesKey, entry).catch(() => {});
+  const notes = kept && kept.noted > (saved.noted || 0) ? kept : saved;
+  state.keptNotes = Boolean(entry);
+  state.noted = notes.noted;
+  state.touched = new Map(notes.touched);
+  state.documents = new Map((notes.documents || []).map(([site, ids]) => [site, new Map(ids.map((id) => [id, true]))]));
   const keys = chrome.storage.local.getKeys
     ? await chrome.storage.local.getKeys()
     : Object.keys(await chrome.storage.local.get(null));
@@ -108,6 +137,7 @@ async function readState(token, vaultId, instanceId) {
     if (key !== state.recoveryKey && !key.startsWith(state.recoveryKey + ":")) continue;
     const backup = await loadPrivate(state, key);
     if (backup) backups.set(key, backup);
+    else await chrome.storage.local.remove(key);
   }
   const retained = new Set([...backups.values()].flatMap((data) => backupKeys(state, data.opfs)));
   const abandoned = keys.filter((key) => key.startsWith(backupPrefix(state)) && !retained.has(key));
@@ -219,8 +249,17 @@ async function loadState(s, prepared) {
 // Persist the most recent state once for that batch.
 function saveState(s) {
   s.dirty = true;
+  s.revision = (s.revision || 0) + 1;
   if (!s.saving) s.saving = persistChanges(s);
   return s.saving;
+}
+
+// Other changes share a save. When only one of theirs failed, this one is saved.
+async function saveOwn(s) {
+  const saving = saveState(s), mine = s.revision;
+  await saving.catch((e) => {
+    if (!(s.written >= mine)) throw e;
+  });
 }
 
 async function persistChanges(s) {
@@ -228,6 +267,9 @@ async function persistChanges(s) {
     while (s.dirty) {
       guard(s);
       s.dirty = false;
+      // Backups of finished restores end in the same write as the new state, so
+      // that a restart never offers to recover one of them.
+      const spent = [...(s.spent || [])], revision = s.revision;
       await savePrivate(s, s.stateKey, {
         instanceId: s.instanceId,
         identityName: s.identityName,
@@ -235,8 +277,20 @@ async function persistChanges(s) {
         history: [...s.history],
         versions: [...s.versions],
         captureWarnings: [...s.captureWarnings],
-      });
+        ...pageNotes(s),
+      }, Object.fromEntries(spent.map((key) => [key, null])));
+      s.written = revision;
+      for (const key of spent) s.spent.delete(key);
+      if (s.keptNotes) await chrome.storage.session.set({ ["notes:" + s.stateKey]: null }).then(() => { s.keptNotes = false; }, () => {});
     }
+  } catch (e) {
+    s.keptNotes = true;
+    // Whoever changes them meanwhile hears of this failure too.
+    do {
+      s.dirty = false;
+      await keepNotes(s).catch(() => {});
+    } while (s.dirty);
+    throw e;
   } finally {
     s.saving = null;
   }

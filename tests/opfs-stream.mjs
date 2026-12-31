@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import vm from "node:vm";
 import { createHash } from "node:crypto";
-import { connect, enabled, worker } from "./worker-fixture.mjs";
+import { setTimeout as sleep } from "node:timers/promises";
+import { answerOffer, connect, enabled, worker } from "./worker-fixture.mjs";
 
 const origin = "https://fixture.invalid";
 const tab = { id: 6, active: true, url: origin + "/" };
@@ -172,7 +173,7 @@ test("only the active document can stream the selected file and wrong ranges are
 });
 
 test("encrypted file backups survive interruption and restart and are removed after recovery", async () => {
-  const f = await worker(enabled());
+  const f = await worker(enabled(), companion().routes);
   const s = await connect(f);
   const original = { size: MiB + 11, fill: 9, lastModified: 10 };
   attach(f, new Map([["local-draft", original]]));
@@ -186,6 +187,13 @@ test("encrypted file backups survive interruption and restart and are removed af
     throw Error("Document closed");
   });
   const apply = { type: "applyPendingOrigin", origin };
+  // sq keeps this device's own files first.
+  const applied = f.message(apply);
+  for (let i = 0; i < 500 && !s.sent.some((m) => m.tag === "SiteBundlePush"); i++) await sleep(10);
+  await answerOffer(s);
+  // They came from this device, so replacing them takes a second click.
+  assert.match((await applied).error, /changed here.*Restore again/);
+  assert.equal(Object.keys(f.stored).some((k) => k.startsWith("recovery:")), false);
   assert.match((await f.message(apply)).error, /Site restore interrupted.*document closed/);
   const keys = () => Object.keys(f.stored).filter((k) => k.startsWith("opfs:"));
   assert.equal(keys().length, 2);

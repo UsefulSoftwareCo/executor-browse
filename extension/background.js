@@ -7,6 +7,7 @@ importScripts("capture.js");
 importScripts("opfs.js");
 importScripts("origins.js");
 importScripts("bundles.js");
+importScripts("first-sync.js");
 importScripts("auto-restore.js");
 importScripts("state.js");
 importScripts("items.js");
@@ -522,7 +523,15 @@ async function start(prepared, restoredAccess = false, workerStart = false) {
     autoRestored: new Map(),
     autoReloading: new Set(),
     offers: new Map(),
-    visited: new Set(),
+    answers: new Map(),
+    firstVisits: new Map(),
+    // Sites whose first visit is watched, and whether anyone has used them since.
+    // "known" is a site with cookies from before its first update.
+    touched: new Map(),
+    // The pages of such a site that opened before its first update was applied,
+    // and whether they are still open.
+    documents: new Map(),
+    looks: new Map(),
     pending: new Map(),
     accepted: null,
     sites: new Map(),
@@ -558,6 +567,10 @@ async function start(prepared, restoredAccess = false, workerStart = false) {
     await loadState(s, prepared);
     guard(s);
     await findRewound(s, session.started, workerStart);
+    // Nobody watched while sync was off or Chrome was starting.
+    if (session.started || !workerStart) for (const site of s.touched.keys()) s.touched.set(site, true);
+    for (const [site, { lacking }] of s.versions) if (lacking) await watchFirstVisit(site);
+    guard(s);
   } catch (e) {
     if (s !== current) return;
     stop();
@@ -694,6 +707,7 @@ function connect(s) {
         if (s.instanceId && instance !== s.instanceId) return await lostLink(s);
         s.failures = 0;
         s.accepted = new Set(msg.acceptedCapabilities);
+        s.nodeId = msg.nodeId;
         vaults = msg.vaults.map(({ vaultId, name }) => ({ vaultId, name }));
         if (instance && !s.instanceId) {
           s.instanceId = instance;
@@ -774,7 +788,8 @@ function connect(s) {
     s.sentBundles.clear();
     s.deferredBundles.clear();
     // What sq never answered has to be offered again.
-    for (const offer of s.offers.values()) if (!offer.state) offer.tries = 0;
+    for (const offer of s.offers.values()) offer.tries = 0;
+    for (const site of [...s.answers.keys()]) answered(s, site);
     if (++s.failures >= 2) summary = null;
     // Only the first two failures change the badge. Repeating the same
     // toolbar calls keeps Chrome awake even during a prolonged outage.
@@ -1334,6 +1349,9 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
       if (fromPage(sender)) return popup(message);
       if (["getHydrationData", "readRestoreChunk", "continueRestore", "hydrationComplete"].includes(message.type))
         return hydrationMessage(current, message, sender);
+      if (["siteOpened", "siteUsed", "siteLeft"].includes(message.type) && sender.tab && !sender.tab.incognito && allowed(sender.url))
+        // Chrome keeps the worker until this answers, so the note is saved by then.
+        return Promise.resolve(pageNote(current, message, sender)).then(() => ({ ok: true }));
       throw new PublicError("Open the Executor Browse popup.");
     })
     .then(respond, (e) => respond({

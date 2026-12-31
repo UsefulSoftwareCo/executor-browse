@@ -26,6 +26,7 @@ export async function worker(stored = {}, routes = {}, session = {}, onWake, mar
   let nextTimer = 1;
   let nextSocket = Promise.withResolvers();
   let elapsed = 0;
+  let offers;
   const event = (name) => {
     const listeners = (events[name] = new Set());
     return {
@@ -214,7 +215,14 @@ export async function worker(stored = {}, routes = {}, session = {}, onWake, mar
       this.onopen?.();
     }
     send(text) {
-      this.sent.push(JSON.parse(text));
+      const msg = JSON.parse(text);
+      if (!offers || msg.tag !== "SiteBundlePush" || (msg.baseEpoch !== 0 && msg.baseNodeId !== "offer")) return this.sent.push(msg);
+      offers.push(msg);
+      // sq keeps this device's own version as a conflict and prefers the update.
+      const { vaultId, siteKey, requestId } = msg;
+      Promise.resolve().then(() => this.receive({
+        tag: "SiteBundleApplied", vaultId, siteKey, requestId, epoch: 1, nodeId: "offer", applied: false, conflictId: "offered",
+      }));
     }
     close() {
       this.readyState = 3;
@@ -292,11 +300,21 @@ export async function worker(stored = {}, routes = {}, session = {}, onWake, mar
     stored,
     // Models versions as an earlier release saved them.
     run: (fn) => fn(vm.runInContext("current.versions", context), () => vm.runInContext("saveState(current)", context)),
+    inside: (code) => vm.runInContext(code, context),
+    // Resolves once the worker has written everything it wants to keep.
+    saved: async () => {
+      await settle();
+      await vm.runInContext(`(async (s) => {
+        while (s.saving || s.sites.size) await Promise.allSettled([s.saving, ...s.sites.values()]);
+      })(current)`, context);
+    },
     session,
     calls,
     requests,
     sockets,
     nextSocket: () => nextSocket.promise,
+    // Answer what is offered on a first sync, and list it apart from what else is sent.
+    keepOffers: () => (offers ??= []),
     advance: (ms) => { elapsed += ms; },
     timers,
     headerFilters,

@@ -56,14 +56,6 @@ async function synced(first, second) {
   return { stored: f.stored, before, after: { ...f.mark.cookie } };
 }
 
-// Wait until the encrypted state has been written and stays the same.
-async function saved(f) {
-  for (let last; last !== f.stored["sync:personal"];) {
-    last = f.stored["sync:personal"];
-    await setTimeout(50);
-  }
-}
-
 async function reopen(jar, options, copy) {
   const f = await browser(jar, options);
   const socket = await connect(f);
@@ -110,12 +102,15 @@ test("changes made before the companion answers win over its copy", async () => 
   const { stored, before } = await synced([pref], [pref, extra, cookie("theme", "dark")]);
   const f = await browser([pref], { stored, mark: before });
   await settle();
+  // Writing takes a while on a busy computer.
+  const { set } = f.chrome.storage.local;
+  f.chrome.storage.local.set = async (items) => { await setTimeout(80); return set(items); };
   // Add and remove a cookie while the companion is unreachable, across a worker restart.
   event(f, extra, false);
   event(f, extra, true);
   f.cookies.find((c) => c.name === "pref").value = "mine";
   event(f, cookie("pref", "mine"), false);
-  await saved(f);
+  await f.saved();
   const g = await browser(f.cookies, { stored: f.stored, mark: f.mark.cookie, sessionStorage: f.session });
   const socket = await connect(g);
   assert.deepEqual(pushes(socket), []);

@@ -322,7 +322,7 @@ test("failed writes leave the original localStorage and IndexedDB and signal fai
           },
         }),
       };
-      navigator.storage.getDirectory = async () => directory;
+      StorageManager.prototype.getDirectory = async () => directory;
       window.reports = [];
       window.chrome = {
         runtime: {
@@ -373,7 +373,7 @@ test("failed writes leave the original localStorage and IndexedDB and signal fai
     }));
     const success = failure === "success";
     assert.equal(result.reports.length, 1);
-    assert.equal(result.reports[0].ok, success, failure);
+    assert.equal(result.reports[0].ok, success, failure + ": " + JSON.stringify(result.reports[0]));
     assert.deepEqual(result.ls, success ? { remote: "new" } : { original: "safe" }, failure);
     assert.equal(result.db, success ? "new" : "safe", failure);
     assert.deepEqual(result.files, success ? ["x", "y"] : ["a", "b", "original"], failure);
@@ -381,12 +381,21 @@ test("failed writes leave the original localStorage and IndexedDB and signal fai
   }
 });
 
+// An open page tells what it stores when the site's first update arrives.
+function stores(f, values) {
+  const { executeScript } = f.chrome.scripting;
+  f.chrome.scripting.executeScript = async (script) =>
+    script.func?.name === "readStored" ? [{ documentId: "d", result: values() }] : executeScript(script);
+}
+
 test("interrupted restore is recoverable after worker restart without publishing the partial state", async () => {
   const f = await worker(enabled());
+  f.keepOffers();
   const s = await connect(f);
   const origin = "https://fixture.invalid";
   const sender = { url: origin, documentId: "d", tab: { id: 12 }, frameId: 0 };
   f.tabs.push({ id: 12, url: origin, active: true });
+  stores(f, () => ({ local: "private value" }));
   await s.receive({
     tag: "SiteBundleUpdate",
     vaultId: "personal",
@@ -407,8 +416,10 @@ test("interrupted restore is recoverable after worker restart without publishing
   const request = { type: "applyPendingOrigin", origin };
   const failed = await f.message(request);
   assert.match(failed.error, /context detached/);
+  assert.deepEqual(f.keepOffers().map((m) => m.origins[0].localStorage), [{ local: "private value" }]);
   assert.doesNotMatch(JSON.stringify(f.stored), /private value/);
   const restarted = await worker(f.stored);
+  restarted.keepOffers();
   restarted.tabs.push(...f.tabs);
   const socket = await connect(restarted);
   assert.equal(
@@ -416,6 +427,8 @@ test("interrupted restore is recoverable after worker restart without publishing
     false,
   );
   assert.equal((await restarted.message({ type: "status" })).recoveryOrigin, origin);
+  // The restore stopped before it wrote anything.
+  stores(restarted, () => ({ local: "private value" }));
   for (const epoch of [6, 8, 7]) {
     await socket.receive({
       tag: "SiteBundleUpdate",
@@ -440,6 +453,7 @@ test("interrupted restore is recoverable after worker restart without publishing
     );
     return [{ result }];
   };
+  stores(restarted, () => ({ local: "private value" }));
   assert.equal((await restarted.message(request)).ok, true);
   assert.equal(restarted.stored["recovery:personal"], undefined);
   assert.equal(restarted.calls.at(-1)[0], "tabs.reload");
@@ -468,8 +482,10 @@ test("excluding a recovery leaves its encrypted backup intact while other sites 
   const request = (origin) => ({ type: "applyPendingOrigin", origin });
   const exclude = (excluded) => ({ type: "excludeSite", host: "draft.test", excluded });
   const f = await worker(enabled());
+  f.keepOffers();
   const stage = async (socket, origin) => {
     f.tabs.splice(0, f.tabs.length, { id: 12, url: origin, active: true });
+    stores(f, () => ({ draft: origin }));
     await socket.receive({
       tag: "SiteBundleUpdate", vaultId: "personal", siteKey: new URL(origin).hostname,
       epoch: 5, nodeId: "peer", cookies: [], opfsManifests: [],
@@ -535,6 +551,7 @@ test("excluding a recovery leaves its encrypted backup intact while other sites 
 
 test("pause during execution cancels the live restore and rejects stale completion", async () => {
   const f = await worker(enabled());
+  f.keepOffers();
   const s = await connect(f);
   const origin = "https://fixture.invalid";
   const sender = { url: origin, documentId: "d", tab: { id: 12 }, frameId: 0 };
@@ -619,7 +636,9 @@ test("the bundled capture and restore scripts round trip native records and bina
         close: async () => {},
       }),
     };
-    navigator.storage.getDirectory = async () => ({
+    // WebKit can replace navigator.storage at any time, and what was set on it is
+    // gone then.
+    StorageManager.prototype.getDirectory = async () => ({
       async *entries() {
         yield ["fixture.bin", handle];
       },
@@ -1090,7 +1109,9 @@ test("applyPendingOrigin refuses incomplete incoming, local backup, and saved re
     const s1 = await connect(f1);
     f1.tabs.push(tab);
     let ranScript = false;
-    f1.chrome.scripting.executeScript = async () => {
+    f1.chrome.scripting.executeScript = async ({ func }) => {
+      // Noting what a page stores when an update comes is neither.
+      if (func?.name === "readStored") return [{ documentId: "d", result: {} }];
       ranScript = true;
       return [];
     };
@@ -1139,6 +1160,7 @@ test("applyPendingOrigin refuses incomplete incoming, local backup, and saved re
 
   // 3) Saved recovery snapshot lacking opfsComplete (e.g. from interrupted older build) refuses before modifying anything.
   const f3 = await worker(enabled());
+  f3.keepOffers();
   f3.tabs.push(tab);
   const s3 = await connect(f3);
   await s3.receive({
