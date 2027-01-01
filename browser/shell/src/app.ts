@@ -1,4 +1,5 @@
-import { browserPages, shortcuts } from "./shortcuts.ts";
+import { browserPages, ctrlPresses, isMac, shortcuts } from "./shortcuts.ts";
+import { markUsed, stepCycle, trackTabs } from "./tab-cycle.ts";
 import { refreshAccess, refreshHosting, refreshOnExpiry } from "./settings-page.ts";
 import { refreshImport } from "./import-service.ts";
 import { barIsEmpty, refreshBookmarks } from "./bookmarks.ts";
@@ -328,6 +329,7 @@ const ShellAppRoot = Html.component({
       omnibox: { kind: "idle", version: 0 },
       selectionVersion: 0,
       selecting: Option.none(),
+      tabUses: {},
       closing: [],
       unloading: [],
     }).run(
@@ -398,13 +400,20 @@ const ShellAppRoot = Html.component({
           ),
         ),
       ),
+      // The shell can't see Ctrl being let go, only pressed again. While it waits for that press the
+      // page misses it, so a walk nobody continues ends by itself. Pages on macOS hardly use Ctrl, and
+      // there a walk can also be ⌘⌥→ at reading pace.
+      model.cycle !== undefined &&
+        Subscription.make("shell/tab-cycle", model.cycle.version, (version) =>
+          Effect.sleep(isMac ? "1 minute" : "5 seconds").pipe(Effect.as(Msg.CycleEnded({ version })), Stream.fromEffect),
+        ),
       ...Array.map(model.unloading, ({ tabId }) =>
         Subscription.make("shell/unloading", tabId, () =>
           Effect.sleep("2 seconds").pipe(Effect.as(Msg.CloseHeld({ tabId })), Stream.fromEffect),
         ),
       ),
       model.closing.length > 0 && Shell.onDialog(({ tabId }) => Msg.CloseHeld({ tabId })),
-      Shell.onTabs((changed, revision) => Msg.TabsChanged({ tabs: changed, revision })),
+      Shell.onTabs((changed, revision, link) => Msg.TabsChanged({ tabs: changed, revision, link })),
       Shell.onTabUpdated(({ tab, revision }) => Msg.TabUpdated({ tab, revision })),
       HtmlSubscription.shortcuts([
         { key: "Tab", ctrl: true, shift: false, whileTyping: true, message: Msg.Shortcut({ id: "nextTab" }) },
@@ -608,6 +617,7 @@ const ShellAppRoot = Html.component({
       const next = {
         ...m,
         activeSpaceId: incognito ? defaultContextId : contextOf(tabId),
+        tabUses: markUsed(m.tabUses, listed, tabId),
         closingTarget: afterClosing(tabId),
         omnibox: leaving ? clearedOmnibox(m.omnibox) : m.omnibox,
         selecting: Option.filter(m.selecting, (selection) => selection.id === tabId),
@@ -646,6 +656,7 @@ const ShellAppRoot = Html.component({
         ...m,
         selectionVersion: version,
         selecting: Option.some(selecting),
+        tabUses: markUsed(m.tabUses, listed, tabId),
         closingTarget: afterClosing(tabId),
       };
 
@@ -659,6 +670,27 @@ const ShellAppRoot = Html.component({
           }),
         ),
       );
+    };
+
+    const endCycle = () =>
+      $.set({ ...m, cycle: undefined }).run(
+        ...Array.map(m.cycle === undefined ? [] : ctrlPresses, ({ id }) => bridge(Shell.UnregisterShortcut.make({ id }))),
+      );
+
+    /** Ctrl+Tab: the tab used before this one, and further back for as long as Ctrl stays down. */
+    const cycleRecent = (step: 1 | -1) => {
+      const order = stepCycle(orderedTabs(tabs, m.activeSpaceId), m.tabUses, target?.id, step, m.cycle?.order);
+
+      if (order.length < 2) {
+        return order.length === 0 ? m : selectTab(order[0]);
+      }
+
+      const cycle = { version: (m.cycle?.version ?? m.selectionVersion) + 1, order };
+      const next = selectTab(order[0]).evolve({ cycle });
+
+      return m.cycle === undefined
+        ? next.run(...Array.map(ctrlPresses, (shortcut) => bridge(Shell.RegisterShortcut.make(shortcut))))
+        : next;
     };
 
     const selectSpace = (contextId: string) => {
@@ -1254,8 +1286,11 @@ const ShellAppRoot = Html.component({
                   $.run(bridge(Shell.RunCommand.make({ command }))),
                 ),
                 Match.when("lastTab", () => (pending === undefined ? at(-1) : m)),
-                Match.whenOr("nextTab", "nextTabArrow", () => cycle(1)),
-                Match.whenOr("previousTab", "previousTabArrow", () => cycle(-1)),
+                Match.when("nextTab", () => (m.cycleInOrder === true ? cycle(1) : cycleRecent(1))),
+                Match.when("previousTab", () => (m.cycleInOrder === true ? cycle(-1) : cycleRecent(-1))),
+                Match.whenOr("nextTabArrow", "nextTabPage", "nextTabBracket", () => cycle(1)),
+                Match.whenOr("previousTabArrow", "previousTabPage", "previousTabBracket", () => cycle(-1)),
+                Match.whenOr("ctrlPress", "ctrlShiftPress", endCycle),
                 Match.whenOr("sidebar", "sidebarCtrl", () => base.ToggleSidebar()),
                 Match.orElse(() => m),
               );
@@ -1292,6 +1327,7 @@ const ShellAppRoot = Html.component({
           const { split, pendingSplit, focus } = splitAfterUpdate(m, visible, now);
 
           const deferred = Array.flatMap(completed, (op) => createdCommands(op, visible.length));
+          const tracked = m.tabs === null ? m.tabUses : trackTabs(m.tabUses, listed, incoming, event.link);
 
           const next: Model = {
             ...m,
@@ -1304,6 +1340,7 @@ const ShellAppRoot = Html.component({
             splitDrag: split === null ? null : m.splitDrag,
             pendingSplit,
             tabs: incoming,
+            tabUses: activated && now !== undefined ? markUsed(tracked, incoming, now.id) : tracked,
             selecting: selectionAfterUpdate(m, visible),
             tabsRevision: event.revision ?? m.tabsRevision,
             creating,
@@ -1377,6 +1414,8 @@ const ShellAppRoot = Html.component({
             : $.run(refreshed);
         },
         ShowSetup: ({ shown }) => customize({ setupDismissed: !shown }),
+        CycleInOrder: ({ inOrder }) => customize({ cycleInOrder: inOrder }),
+        CycleEnded: ({ version }) => (m.cycle?.version === version ? endCycle() : m),
         ImportExtension: ({ extensionId }) =>
           /^[a-p]{32}$/.test(extensionId)
             ? $.run(
@@ -1394,7 +1433,12 @@ const ShellAppRoot = Html.component({
         OpenSyncSettings: () => openSettings("sync"),
         AgentAccessChanged: () => $.run(refreshAccess.make().pipe(Command.asNoop)),
         DownloadsChanged: () => $.run(refreshDownloads.make().pipe(Command.asNoop)),
-        WindowChanged: ({ state }) => $.run(Shell.SyncWindowState.make({ state }).pipe(Command.asNoop)),
+        WindowChanged: ({ state }) => {
+          const sync = Shell.SyncWindowState.make({ state }).pipe(Command.asNoop);
+
+          // Another window or app sees the next Ctrl press.
+          return state.focused ? $.run(sync) : endCycle().run(sync);
+        },
         WindowControl: ({ action }) =>
           Match.value(action).pipe(
             Match.when("minimize", () => $.run(bridge(Shell.Minimize.make({})))),

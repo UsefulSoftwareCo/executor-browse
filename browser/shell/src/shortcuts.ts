@@ -25,6 +25,12 @@ const windowKeys = {
   previousTab: "Ctrl+Shift+Tab",
   nextTabArrow: "CmdOrCtrl+Alt+ArrowRight",
   previousTabArrow: "CmdOrCtrl+Alt+ArrowLeft",
+  // The host reports these as Ctrl+Tab unless they have ids of their own. On macOS it can do so
+  // anyway, for the arrows too.
+  nextTabPage: "Ctrl+PageDown",
+  previousTabPage: "Ctrl+PageUp",
+  nextTabBracket: "Meta+Shift+]",
+  previousTabBracket: "Meta+Shift+[",
   find: "CmdOrCtrl+F",
   zoomIn: "CmdOrCtrl+=",
   zoomOut: "CmdOrCtrl+-",
@@ -48,6 +54,12 @@ export const shortcuts = [
   ...Array.map(Record.toEntries(windowKeys), ([id, accelerator]) => ({ id, accelerator })),
   ...Array.map(Array.range(1, 8), (n) => ({ id: "tab" + n, accelerator: "CmdOrCtrl+" + n })),
   ...Array.map(Array.range(1, 9), (n) => ({ id: "space" + n, accelerator: "Alt+" + n })),
+];
+
+/** Pressing Ctrl, with or without Shift, which the shell listens for only during a Ctrl+Tab walk. */
+export const ctrlPresses = [
+  { id: "ctrlPress", accelerator: "Control" },
+  { id: "ctrlShiftPress", accelerator: "Shift+Control" },
 ];
 
 const macKeys: Readonly<Record<string, string>> = {

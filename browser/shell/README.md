@@ -36,6 +36,12 @@ The toolbar and overlays follow the system’s light or dark appearance automati
 | ⌘⇧R      | Reload without the cache                                              |
 | ⌘⇧O      | Move the selected tab to a new native window when another tab remains |
 | ⌘⌥I      | Open native DevTools                                                  |
+| ⌃Tab     | Go back to the tab used before this one, or further back with ⌃ held  |
+| ⌘⌥→      | Next tab in the sidebar, also Ctrl+PageDown (see below for macOS)     |
+
+Ctrl+Tab stays in the current Space. Tabs nobody has looked at, such as pages an agent opened, come last. The host reports key presses but not releases, so during a walk the shell registers Ctrl itself and starts over at the next press. The page misses that one Ctrl key-down. The registration ends at that press, when the window loses focus, or five seconds after the last step (one minute on macOS).
+
+On macOS the host reports ⌘⌥→ as Ctrl+Tab, and can do the same for ⌘⇧] and ⌃PageDown. They then follow recent use too. Elsewhere they follow the sidebar.
 
 Layer 0 supplies an `activePane` with toolbar and sidebar insets. Chromium switches and resizes the active page directly. Split Right displays two explicit panes with a draggable divider. Splitting the active tab duplicates it. Closing either side or choosing Exit Split returns to the active pane.
 
@@ -67,7 +73,7 @@ Open **Executor Browse Settings** from the More menu or search for it with ⌘K.
 - Review the client name, request ID and Identities before approving. Agents can control tabs and use signed-in accounts. Admin access includes all current and future Identities. To revoke a grant, open **Agents → Manage**. Save a new token privately before leaving this panel.
 - In **Sync**, turn on sync to create a single-use pairing code. Choose the Identities to share. On the second device, choose **Enter pairing code**, paste the code or drop its QR image, then choose **Connect and sync**. Devices keep their copies after you disconnect. Revoke agent access separately.
 - **Identities** controls which Spaces share sign-ins and site data.
-- In **Advanced**, choose whether new tabs show the setup shortcuts. You can also apply an absolute path to a trusted built UI directory or choose **Recover Stock UI** to clear the override.
+- In **Advanced**, choose whether Ctrl+Tab follows recent use or the sidebar, and whether new tabs show the setup shortcuts. You can also apply an absolute path to a trusted built UI directory or choose **Recover Stock UI** to clear the override.
 
 The browser preview simulates these controls in memory. The native shell sends the commands through Chromium’s bridge.
 
