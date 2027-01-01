@@ -38,9 +38,11 @@
 #include "content/public/browser/weak_document_ptr.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
+#include "extensions/common/constants.h"
 #include "ui/events/keycodes/dom/keycode_converter.h"
 #include "ui/events/keycodes/keyboard_code_conversion.h"
 #include "url/gurl.h"
+#include "url/url_constants.h"
 
 namespace squishy_sync {
 
@@ -274,8 +276,15 @@ class PageCommand : public content::DevToolsAgentHostClient {
     return IsAgentFrame(render_frame_host);
   }
 
+  // Also asked about every frame that starts loading in the page while a
+  // command runs, such as an extension's prompt. The page itself, and what it
+  // becomes, is up to MayAttachToRenderFrameHost().
   bool MayAttachToURL(const GURL& url, bool is_webui) override {
-    return IsAgentPage(url, is_webui);
+    return IsAgentPage(url, is_webui) ||
+           (!is_webui &&
+            (url.SchemeIs(extensions::kExtensionScheme) ||
+             url.SchemeIs(url::kAboutScheme) ||
+             url.SchemeIs(url::kDataScheme) || url.SchemeIs(url::kBlobScheme)));
   }
 
  private:

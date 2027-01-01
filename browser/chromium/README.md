@@ -21,7 +21,8 @@ the application version separately.
     (`--malleable-shell`), macOS (AppKit window chrome) and Linux
     (Views/Aura: X11, Wayland and headless), plus Windows (Views/Aura);
   - `chrome/browser/executor/squishy_sync/`: the sync client
-    (`--malleable-sync-url`), macOS, Linux and Windows;
+    (`--malleable-sync-url`), macOS, Linux and Windows. `extension_prompts`
+    lets agents use what an extension shows over a page;
   - `chrome/browser/executor/agent_tabs/`: which tabs agents opened or are
     using, for the sidebar's Agents section. `agent-tabs.patch` keeps that
     across a restart;
