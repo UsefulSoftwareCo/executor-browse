@@ -313,7 +313,20 @@ pub fn compact_site_op(op: &SyncOp) -> WireOp {
     }
 }
 
-fn compact_parts(op: &SyncOp) -> Option<(SyncOp, Vec<OpfsRef>)> {
+/// The live sender already owns the op. Validate before stripping anything so a
+/// malformed manifest still falls back to the full, unmodified payload.
+pub(crate) fn into_wire_op(mut op: SyncOp) -> WireOp {
+    let Some(files) = manifest_refs(&op) else {
+        return WireOp::Full { op };
+    };
+    op.payload["bundle"]
+        .as_object_mut()
+        .expect("validated bundle")
+        .remove(MANIFESTS_KEY);
+    WireOp::Refs { op, files }
+}
+
+fn manifest_refs(op: &SyncOp) -> Option<Vec<OpfsRef>> {
     if op.kind != OP_SITE_BUNDLE {
         return None;
     }
@@ -335,6 +348,13 @@ fn compact_parts(op: &SyncOp) -> Option<(SyncOp, Vec<OpfsRef>)> {
             size: entry.manifest.total_size,
         });
     }
+    Some(files)
+}
+
+fn compact_parts(op: &SyncOp) -> Option<(SyncOp, Vec<OpfsRef>)> {
+    let files = manifest_refs(op)?;
+    let root = op.payload.as_object()?;
+    let bundle = root.get("bundle")?.as_object()?;
     // Copy everything except the manifests, which are most of a large op.
     let mut payload = serde_json::Map::new();
     for (key, value) in root {
@@ -3907,6 +3927,30 @@ mod tests {
             compact_site_op(&bundle_op(&[lying])),
             WireOp::Full { .. }
         ));
+    }
+
+    #[test]
+    fn owned_wire_ops_reuse_origin_storage_and_preserve_wire_format() {
+        let manifest = manifest_of(1, 3 * BLOCK_SIZE as u64 + 5);
+        let mut invalid = manifest.clone();
+        invalid.blocks.reverse();
+        for op in [
+            bundle_op(&[]),
+            bundle_op(&[manifest]),
+            bundle_op(&[invalid]),
+        ] {
+            let expected = serde_json::to_vec(&compact_site_op(&op)).unwrap();
+            let origins = op.payload["bundle"]["origins"].as_array().unwrap().as_ptr();
+            let wire = into_wire_op(op);
+            assert_eq!(serde_json::to_vec(&wire).unwrap(), expected);
+            assert_eq!(
+                wire.op().payload["bundle"]["origins"]
+                    .as_array()
+                    .unwrap()
+                    .as_ptr(),
+                origins
+            );
+        }
     }
 
     #[test]

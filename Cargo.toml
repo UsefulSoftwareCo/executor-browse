@@ -41,6 +41,9 @@ tempfile = "3"
 tokio-tungstenite = "0.26"
 toml_edit = "0.25"
 
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 tear-pbt = { git = "https://github.com/anomalyco/tear", rev = "420eb2bd1605e2c41bb7038d3b2c7428a21c1960" }
 

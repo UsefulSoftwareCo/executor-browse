@@ -212,13 +212,14 @@ struct StoredCookie {
     device: String,
 }
 
+/// Borrow the JSON when sealing a row. Use IgnoredAny when only comparing hashes.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct StoredOriginData {
+struct StoredOriginData<T = Value> {
     content_hash: String,
-    local_storage: Value,
-    indexed_db: Value,
-    opfs: Value,
+    local_storage: T,
+    indexed_db: T,
+    opfs: T,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -817,7 +818,7 @@ fn load_origin_data(
     keys: &VaultKeys,
     vault: &str,
     origin: &str,
-) -> Result<Option<StoredOriginData>> {
+) -> Result<Option<StoredOriginData<serde::de::IgnoredAny>>> {
     let sealed: Option<Vec<u8>> = tx
         .query_row(
             "SELECT data_enc FROM origin_storage WHERE vault_id = ?1 AND origin = ?2",
@@ -898,24 +899,20 @@ fn materialize(
 
     // Origins --------------------------------------------------------------------------------
     let mut dirty: BTreeMap<String, bool> = BTreeMap::new();
-    let mut wanted: BTreeMap<String, OriginState> = bundle
+    // OPFS-only origins still get a storage row. The key supplies the origin name.
+    let empty = OriginState {
+        local_storage: empty_object(),
+        indexed_db: empty_array(),
+        opfs: empty_array(),
+        ..Default::default()
+    };
+    let mut wanted: BTreeMap<String, &OriginState> = bundle
         .origins
         .iter()
-        .map(|o| (o.origin.clone(), o.clone()))
+        .map(|o| (o.origin.clone(), o))
         .collect();
     for f in &bundle.opfs_manifests {
-        wanted
-            .entry(f.origin.clone())
-            .or_insert_with(|| OriginState {
-                origin: f.origin.clone(),
-                local_storage: empty_object(),
-                indexed_db: empty_array(),
-                native_indexed_db: None,
-                opfs: empty_array(),
-                opfs_complete: None,
-                opfs_file_count: None,
-                skipped_records: 0,
-            });
+        wanted.entry(f.origin.clone()).or_insert(&empty);
     }
     let existing_origins: Vec<String> = {
         let mut stmt =
@@ -940,9 +937,9 @@ fn materialize(
         }
         let data = StoredOriginData {
             content_hash: hash,
-            local_storage: o.local_storage.clone(),
-            indexed_db: o.indexed_db.clone(),
-            opfs: o.opfs.clone(),
+            local_storage: &o.local_storage,
+            indexed_db: &o.indexed_db,
+            opfs: &o.opfs,
         };
         let ls = o
             .local_storage
@@ -3869,6 +3866,13 @@ mod tests {
             .await?,
             file
         );
+        let origin = b
+            .get_origin("personal".into(), "https://app.example.com")
+            .await?
+            .expect("OPFS-only origin has a storage row");
+        assert_eq!(origin.local_storage, json!({}));
+        assert_eq!(origin.indexed_db, json!([]));
+        assert_eq!(origin.opfs, json!([]));
         let heads = b.site_heads("personal".into()).await?;
         assert_eq!(heads.len(), 1);
         assert_eq!(heads[0].site_key, "example.com");

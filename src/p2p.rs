@@ -74,7 +74,7 @@ use crate::{
         ManifestWant, Outbox, OutboxClosed, PeerKey, PeerProgress, PeerSyncSnapshot, PendingOp,
         ProgressInput, REQUEST_WINDOW_BYTES, SERVE_QUEUE_MAX, SpaceProgress, SpaceSyncSnapshot,
         SyncCounters, SyncProgressSnapshot, SyncState, Transfers, WireOp, compact_site_op,
-        now_ms_from, reconstruct_site_op, segment_manifest,
+        into_wire_op, now_ms_from, reconstruct_site_op, segment_manifest,
     },
 };
 
@@ -713,6 +713,10 @@ impl SessionShared {
             } else {
                 Err(OutboxClosed)
             };
+        }
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        if matches!(msg, WireMsg::SyncOps { .. } | WireMsg::SyncOpsV2 { .. }) {
+            crate::sync::trim_after_large_sync(bytes.len());
         }
         let permit = self.outbox.reserve(lane, bytes.len()).await?;
         self.outbox.push(permit, Frame::new(bytes, flow, now_ms));
@@ -2172,11 +2176,6 @@ enum PutFail {
     Storage { full: bool },
 }
 
-enum ItemOp {
-    Canonical(SyncOp),
-    Wire(WireOp),
-}
-
 impl P2pNode {
     async fn run_session(&self, start: SessionStart) {
         let SessionStart {
@@ -3543,36 +3542,12 @@ impl P2pNode {
                 tokio::time::sleep(Duration::from_millis(2)).await;
             }
         }
-        let items: Vec<ItemOp> = ops
-            .into_iter()
-            .map(|op| {
-                if sh.send_refs {
-                    ItemOp::Wire(compact_site_op(&op))
-                } else {
-                    ItemOp::Canonical(op)
-                }
-            })
-            .collect();
         let msg = if sh.send_refs {
             WireMsg::SyncOpsV2 {
-                ops: items
-                    .into_iter()
-                    .map(|i| match i {
-                        ItemOp::Wire(w) => w,
-                        ItemOp::Canonical(op) => WireOp::Full { op },
-                    })
-                    .collect(),
+                ops: ops.into_iter().map(into_wire_op).collect(),
             }
         } else {
-            WireMsg::SyncOps {
-                ops: items
-                    .into_iter()
-                    .map(|i| match i {
-                        ItemOp::Canonical(op) => op,
-                        ItemOp::Wire(w) => w.op().clone(),
-                    })
-                    .collect(),
-            }
+            WireMsg::SyncOps { ops }
         };
         sh.send(lane, flow, &msg, self.engine.now()).await
     }
