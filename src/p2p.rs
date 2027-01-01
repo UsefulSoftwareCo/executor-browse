@@ -102,7 +102,8 @@ const SERVE_LEASE: Duration = Duration::from_secs(600);
 const ACK_INTERVAL: Duration = Duration::from_millis(250);
 const TOUCH_INTERVAL_MS: u64 = 10_000;
 const PING_INTERVAL: Duration = Duration::from_secs(2);
-/// A session that heard nothing (not even a Pong) for this long is dead.
+/// A session that listened for this long and heard nothing (not even a Pong) is dead. Time
+/// spent applying a backlog does not count: nothing is read then, so nothing can be heard.
 const SILENCE_LIMIT_MS: u64 = 15_000;
 /// A new connection from a peer replaces an existing session that has been this quiet.
 const STALE_SESSION_MS: u64 = 4_000;
@@ -633,6 +634,9 @@ struct SessionShared {
     lane_bytes: [AtomicU64; 3],
     rx_bytes: AtomicU64,
     last_rx_ms: AtomicU64,
+    /// Since when the read loop has been waiting for the peer, or 0 while it is busy with what
+    /// already arrived.
+    reading_since_ms: AtomicU64,
     ack_dirty: Notify,
     serve: std::sync::Mutex<ServeQueue>,
     /// Wakes the page responder.
@@ -664,6 +668,13 @@ impl SessionShared {
 
     fn is_closed(&self) -> bool {
         self.life.borrow().is_some()
+    }
+
+    /// Whether this node has been listening for [`SILENCE_LIMIT_MS`] without hearing anything.
+    fn is_silent(&self, now_ms: u64) -> bool {
+        let reading_since = self.reading_since_ms.load(Ordering::Relaxed);
+        let heard = self.last_rx_ms.load(Ordering::Relaxed);
+        reading_since > 0 && now_ms.saturating_sub(heard.max(reading_since)) > SILENCE_LIMIT_MS
     }
 
     fn vault_ix(&self, vault: &str) -> u32 {
@@ -2202,6 +2213,7 @@ impl P2pNode {
             lane_bytes: Default::default(),
             rx_bytes: AtomicU64::new(0),
             last_rx_ms: AtomicU64::new(now),
+            reading_since_ms: AtomicU64::new(0),
             ack_dirty: Notify::new(),
             serve: Default::default(),
             serve_ready: Notify::new(),
@@ -2451,11 +2463,14 @@ impl P2pNode {
         let mut handlers: JoinSet<()> = JoinSet::new();
         loop {
             while handlers.try_join_next().is_some() {}
-            let (msg, len) = match read_frame(&mut recv, || {
+            sh.reading_since_ms
+                .store(self.engine.now().max(1), Ordering::Relaxed);
+            let frame = read_frame(&mut recv, || {
                 sh.last_rx_ms.store(self.engine.now(), Ordering::Relaxed)
             })
-            .await
-            {
+            .await;
+            sh.reading_since_ms.store(0, Ordering::Relaxed);
+            let (msg, len) = match frame {
                 Ok(Some(m)) => m,
                 Ok(None) => return CloseReason::PeerClosed,
                 Err(ReadFail::Io(_)) => return CloseReason::ReadError,
@@ -4600,7 +4615,7 @@ impl P2pNode {
             }
             self.pump_requests(&sh);
             let now = self.engine.now();
-            if now.saturating_sub(sh.last_rx_ms.load(Ordering::Relaxed)) > SILENCE_LIMIT_MS {
+            if sh.is_silent(now) {
                 return CloseReason::ReadError;
             }
             if last_ping.elapsed() >= PING_INTERVAL {
@@ -5721,6 +5736,74 @@ mod tests {
         Ok(())
     }
 
+    /// A device that needs long to apply what it got is not a device that hears nothing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_slow_receiver_keeps_its_session() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let a = loopback_peer(&dir.path().join("a"), "a").await?;
+        let b = loopback_peer(&dir.path().join("b"), "b").await?;
+        let (ticket, _, _) = a.create_pair_ticket(None).await?;
+        b.join_pair_ticket(&ticket).await?;
+        let session =
+            |node: &P2pNode, peer: &P2pNode| node.wire_stats(&peer.node_id()).map(|s| s.session_id);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while session(&a, &b).is_none() || session(&b, &a).is_none() {
+            ensure!(Instant::now() < deadline, "never connected");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let before = (session(&a, &b), session(&b, &a));
+
+        // Nothing can be applied for longer than the silence limit, and more frames than the
+        // apply queue holds arrive in the meantime.
+        let busy = b.store().clone();
+        let busy = tokio::spawn(async move {
+            busy.read(|_, _| {
+                std::thread::sleep(Duration::from_millis(SILENCE_LIMIT_MS + 3_000));
+                Ok(())
+            })
+            .await
+        });
+        for i in 0..APPLY_QUEUE * 2 {
+            write_cookie(a.store(), &format!("site{i}.test")).await?;
+        }
+        busy.await??;
+
+        let sent =
+            a.store().applied_cursors(vec!["personal".into()]).await?["personal"][&a.node_id()];
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let got = b.store().applied_cursors(vec!["personal".into()]).await?;
+            if got["personal"].get(&a.node_id()) == Some(&sent) {
+                break;
+            }
+            ensure!(Instant::now() < deadline, "the backlog never arrived");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!((session(&a, &b), session(&b, &a)), before);
+        b.shutdown().await;
+        a.shutdown().await;
+        Ok(())
+    }
+
+    #[test]
+    fn only_listening_counts_as_silence() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let node = rt.block_on(loopback_peer(dir.path(), "a")).unwrap();
+        let link = test_link(&node, "peer", LinkCaps::default());
+        link.last_rx_ms.store(1_000, Ordering::Relaxed);
+        // Busy with a backlog.
+        assert!(!link.is_silent(1_000 + 10 * SILENCE_LIMIT_MS));
+        // Listening again: the limit starts over, and it still holds.
+        link.reading_since_ms.store(100_000, Ordering::Relaxed);
+        assert!(!link.is_silent(100_000 + SILENCE_LIMIT_MS));
+        assert!(link.is_silent(100_001 + SILENCE_LIMIT_MS));
+        // A byte counts from when it came.
+        link.last_rx_ms.store(105_000, Ordering::Relaxed);
+        assert!(!link.is_silent(100_001 + SILENCE_LIMIT_MS));
+        rt.block_on(node.shutdown());
+    }
+
     #[tokio::test]
     async fn frame_reader_distinguishes_clean_eof_truncation_and_invalid_lengths() -> Result<()> {
         let frame = encode_frame(&WireMsg::Ping)?;
@@ -5886,6 +5969,7 @@ mod tests {
             lane_bytes: Default::default(),
             rx_bytes: AtomicU64::new(0),
             last_rx_ms: AtomicU64::new(node.engine.now()),
+            reading_since_ms: AtomicU64::new(0),
             ack_dirty: Notify::new(),
             serve: Default::default(),
             serve_ready: Notify::new(),

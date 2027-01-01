@@ -559,6 +559,9 @@ pub struct Ctx {
     pub node_id: String,
     pub hlc: Hlc,
     pub blocks: BlockStore,
+    /// In-memory contiguous cursors, so that reading them costs what arrived since and not the
+    /// whole log. They hold as long as no row goes: see [`Ctx::forget_cursors`].
+    cursors: std::sync::Mutex<KnownCursors>,
     /// In-memory block pins of in-flight transfers: `vault -> job key -> hashes`.
     pins: std::sync::Mutex<HashMap<String, HashMap<String, HashSet<String>>>>,
     /// In-memory BLAKE3 digests of immutable open conflict bundles: `(conflict_id, epoch, node_id) -> digest`.
@@ -1709,9 +1712,13 @@ fn job_purpose(origin_node: &str, seq: i64) -> String {
 }
 
 pub(crate) fn op_stored(db: &Connection, op: &SyncOp) -> Result<bool> {
+    seq_stored(db, &op.vault_id, &op.origin_node, op.origin_seq)
+}
+
+fn seq_stored(db: &Connection, vault: &str, origin: &str, seq: i64) -> Result<bool> {
     Ok(db.query_row(
         "SELECT EXISTS (SELECT 1 FROM sync_ops WHERE vault_id = ?1 AND origin_node = ?2 AND origin_seq = ?3)",
-        params![op.vault_id, op.origin_node, op.origin_seq],
+        params![vault, origin, seq],
         |r| r.get(0),
     )?)
 }
@@ -1895,6 +1902,14 @@ fn delete_job(tx: &Transaction<'_>, ctx: &Ctx, vault: &str, origin: &str, seq: i
         "DELETE FROM transfer_jobs WHERE vault_id = ?1 AND origin_node = ?2 AND origin_seq = ?3",
         params![vault, origin, seq],
     )?;
+    if !seq_stored(tx, vault, origin, seq)?
+        && let Some(cursor) = (ctx.lock_cursors().by_vault)
+            .get_mut(vault)
+            .and_then(|c| c.get_mut(origin))
+    {
+        // Given up, not applied: the op has to come again.
+        cursor.received = 0;
+    }
     if JobRole::parse(&role) == JobRole::Target {
         let promoted = load_jobs(
             tx,
@@ -2077,51 +2092,109 @@ pub(crate) fn active_job_blocks(db: &Connection, ctx: &Ctx, vault: &str) -> Resu
     .collect())
 }
 
+/// The cursors of one origin as last read.
+#[derive(Clone, Copy, Debug, Default)]
+struct KnownCursor {
+    /// Over `sync_ops`.
+    applied: i64,
+    /// Over `sync_ops` and `transfer_jobs`.
+    received: i64,
+}
+
+#[derive(Debug, Default)]
+struct KnownCursors {
+    /// `PRAGMA data_version` when they were read: it moves when another connection commits.
+    data_version: i64,
+    by_vault: HashMap<String, HashMap<String, KnownCursor>>,
+}
+
+impl Ctx {
+    fn lock_cursors(&self) -> std::sync::MutexGuard<'_, KnownCursors> {
+        self.cursors.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Call in every write that deletes ops. The write holds the connection until it is
+    /// committed, so no reader can remember the old cursors again in between.
+    fn forget_cursors(&self) {
+        self.lock_cursors().by_vault.clear();
+    }
+}
+
+/// Every origin with a row of `vault` in `table`, in order. Seeks from one to the next: `DISTINCT`
+/// would read the whole index.
+fn origins_of(db: &Connection, table: &str, vault: &str) -> Result<Vec<String>> {
+    let sql = format!("SELECT MIN(origin_node) FROM {table} WHERE vault_id = ?1");
+    let mut node: Option<String> = (db.prepare_cached(&sql)?).query_row([vault], |r| r.get(0))?;
+    let mut next = db.prepare_cached(&(sql + " AND origin_node > ?2"))?;
+    let mut out = Vec::new();
+    while let Some(last) = node {
+        node = next.query_row(params![vault, last], |r| r.get(0))?;
+        out.push(last);
+    }
+    Ok(out)
+}
+
 /// Highest contiguous `origin_seq` per origin of each vault, over `sync_ops` and, with
 /// `with_jobs`, the ops pending in `transfer_jobs`. Every vault gets an entry.
-fn contiguous_cursors(db: &Connection, vaults: &[String], with_jobs: bool) -> Result<Cursors> {
+fn contiguous_cursors(
+    db: &Connection,
+    ctx: &Ctx,
+    vaults: &[String],
+    with_jobs: bool,
+) -> Result<Cursors> {
+    // One snapshot for the version and the rows.
+    let db = &*db.unchecked_transaction()?;
+    let data_version = db.query_row("PRAGMA data_version", [], |r| r.get(0))?;
+    let mut known = ctx.lock_cursors();
+    if known.data_version != data_version {
+        // Another program uses this database too and may have deleted ops.
+        *known = KnownCursors {
+            data_version,
+            ..Default::default()
+        };
+    }
+    let mut stored = db.prepare_cached(
+        "SELECT origin_seq FROM sync_ops
+         WHERE vault_id = ?1 AND origin_node = ?2 AND origin_seq > ?3 ORDER BY origin_seq",
+    )?;
     let mut out: Cursors = HashMap::new();
-    let received = if with_jobs {
-        "(SELECT origin_node, origin_seq FROM sync_ops WHERE vault_id = ?1
-         UNION SELECT origin_node, origin_seq FROM transfer_jobs WHERE vault_id = ?1)"
-    } else {
-        "(SELECT origin_node, origin_seq FROM sync_ops WHERE vault_id = ?1)"
-    };
-    let mut stmt = db.prepare(&format!(
-        "SELECT origin_node, COUNT(*), MAX(origin_seq), MIN(origin_seq) FROM {received}
-         GROUP BY origin_node"
-    ))?;
-    let mut walk = db.prepare(&format!(
-        "SELECT origin_seq FROM {received} WHERE origin_node = ?2 ORDER BY origin_seq"
-    ))?;
     for vault in vaults {
-        let groups = stmt
-            .query_map(params![vault], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, i64>(2)?,
-                    r.get::<_, i64>(3)?,
-                ))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut origins = origins_of(db, "sync_ops", vault)?;
+        if with_jobs {
+            origins.extend(origins_of(db, "transfer_jobs", vault)?);
+        }
         let map = out.entry(vault.clone()).or_default();
-        for (node, count, max, min) in groups {
-            let watermark = if min == 1 && count == max {
-                max
-            } else {
-                let mut w = 0;
-                for seq in walk.query_map(params![vault, node], |r| r.get::<_, i64>(0))? {
-                    let seq = seq?;
-                    if seq == w + 1 {
-                        w = seq;
-                    } else if seq > w + 1 {
+        for node in origins {
+            if map.contains_key(&node) {
+                continue;
+            }
+            let cursor = known
+                .by_vault
+                .entry(vault.clone())
+                .or_default()
+                .entry(node.clone())
+                .or_default();
+            let mut at = match with_jobs {
+                true => cursor.received.max(cursor.applied),
+                false => cursor.applied,
+            };
+            loop {
+                for seq in stored.query_map(params![vault, node, at], |r| r.get::<_, i64>(0))? {
+                    if seq? != at + 1 {
                         break;
                     }
+                    at += 1;
                 }
-                w
-            };
-            map.insert(node, watermark);
+                if !(with_jobs && job_exists(db, vault, &node, at + 1)?) {
+                    break;
+                }
+                at += 1;
+            }
+            match with_jobs {
+                true => cursor.received = at,
+                false => cursor.applied = at,
+            }
+            map.insert(node, at);
         }
     }
     Ok(out)
@@ -2400,6 +2473,7 @@ impl SyncStore {
         })?;
         let ctx = Arc::new(Ctx {
             keyring,
+            cursors: Default::default(),
             master,
             node_id,
             hlc: Hlc(Arc::new(AtomicI64::new(max_hlc.max(now_ms())))),
@@ -2778,6 +2852,7 @@ impl SyncStore {
                 default != id,
                 conflict("Cannot delete the default vault; make another vault the default first")
             );
+            ctx.forget_cursors();
             for table in [
                 "cookies",
                 "origin_storage",
@@ -2975,7 +3050,7 @@ impl SyncStore {
     /// fetched. Only for replay suppression: an op with a job is not applied yet (see
     /// [`Self::applied_cursors`]).
     pub async fn my_cursors(&self, vaults: Vec<String>) -> Result<Cursors> {
-        self.read(move |db, _| contiguous_cursors(db, &vaults, true))
+        self.read(move |db, ctx| contiguous_cursors(db, ctx, &vaults, true))
             .await
     }
 
@@ -2983,7 +3058,7 @@ impl SyncStore {
     /// `site_bundle` op still waiting for pages in `transfer_jobs` is not counted, so a peer
     /// never takes it for synced. Every requested vault has an entry, possibly empty.
     pub async fn applied_cursors(&self, vaults: Vec<String>) -> Result<Cursors> {
-        self.read(move |db, _| contiguous_cursors(db, &vaults, false))
+        self.read(move |db, ctx| contiguous_cursors(db, ctx, &vaults, false))
             .await
     }
 
@@ -3010,8 +3085,6 @@ impl SyncStore {
     ) -> Result<Vec<SyncOp>> {
         self.read(move |db, ctx| {
             let mut out = Vec::new();
-            let mut nodes_stmt =
-                db.prepare("SELECT DISTINCT origin_node FROM sync_ops WHERE vault_id = ?1")?;
             let sql = match filter {
                 OpKindFilter::All => {
                     "SELECT origin_seq, hlc, kind, payload_json, tombstone FROM sync_ops
@@ -3032,10 +3105,7 @@ impl SyncStore {
             let mut stmt = db.prepare(sql)?;
             'vaults: for vault in vaults {
                 let Ok(keys) = ctx.keys(&vault) else { continue };
-                let nodes = nodes_stmt
-                    .query_map(params![vault], |r| r.get::<_, String>(0))?
-                    .collect::<rusqlite::Result<Vec<_>>>()?;
-                for node in nodes {
+                for node in origins_of(db, "sync_ops", &vault)? {
                     let seen = cursors
                         .get(&vault)
                         .and_then(|m| m.get(&node))
@@ -3611,6 +3681,7 @@ impl SyncStore {
                     "DELETE FROM sync_ops WHERE origin_node = ?1",
                     params![node_id],
                 )?;
+                ctx.forget_cursors();
                 // Its pending transfers, and those it was delivering (another peer re-delivers
                 // them once the cursor regresses). Each goes through `delete_job`, so a `newest`
                 // from another peer that was anchored to one of them becomes a target instead
@@ -4683,6 +4754,192 @@ mod compaction_tests {
         // Reopening an already compacted store is a no-op.
         let a = SyncStore::open(dir.path(), "node-a".into())?;
         assert_compacted_except_last(&rows(&a, "personal").await?, "node-a", OP_SITE_BUNDLE, 61);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod cursor_tests {
+    use rand::{Rng, SeedableRng, rngs::StdRng};
+
+    use super::*;
+
+    const VAULT: &str = "personal";
+
+    async fn add_op(s: &SyncStore, origin: &'static str, seq: i64) -> Result<()> {
+        s.write(move |tx, ctx, _| {
+            tx.execute(
+                "INSERT INTO sync_ops (vault_id, origin_node, origin_seq, hlc, kind, item_key, payload_json)
+                 VALUES (?1, ?2, ?3, 1, 'compacted', '', '')",
+                params![VAULT, origin, seq],
+            )?;
+            delete_job(tx, ctx, VAULT, origin, seq)
+        })
+        .await
+    }
+
+    async fn add_job(s: &SyncStore, origin: &'static str, seq: i64) -> Result<()> {
+        s.write(move |tx, _, _| {
+            tx.execute(
+                "INSERT INTO transfer_jobs (vault_id, origin_node, origin_seq, site_key, hlc, epoch,
+                     node_id, parent_epoch, parent_node_id, role, state, op_enc, blocks_total,
+                     bytes_total, created_at, progress_at, expires_at)
+                 VALUES (?1, ?2, ?3, '', 1, 1, '', 0, '', 'target', 'fetching', '', 0, 0, 0, 0, 0)",
+                params![VAULT, origin, seq],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
+    async fn drop_job(s: &SyncStore, origin: &'static str, seq: i64) -> Result<()> {
+        s.write(move |tx, ctx, _| delete_job(tx, ctx, VAULT, origin, seq))
+            .await
+    }
+
+    /// The cursors by definition, from every row.
+    async fn counted(s: &SyncStore, with_jobs: bool) -> Result<HashMap<String, i64>> {
+        s.read(move |db, _| {
+            let mut sql =
+                "SELECT origin_node, origin_seq FROM sync_ops WHERE vault_id = ?1".to_string();
+            if with_jobs {
+                sql +=
+                    " UNION SELECT origin_node, origin_seq FROM transfer_jobs WHERE vault_id = ?1";
+            }
+            let mut out: HashMap<String, i64> = HashMap::new();
+            for row in db
+                .prepare(&(sql + " ORDER BY 1, 2"))?
+                .query_map([VAULT], |r| Ok((r.get(0)?, r.get(1)?)))?
+            {
+                let (origin, seq): (String, i64) = row?;
+                let at = out.entry(origin).or_default();
+                if seq == *at + 1 {
+                    *at = seq;
+                }
+            }
+            Ok(out)
+        })
+        .await
+    }
+
+    async fn check(s: &SyncStore) -> Result<()> {
+        let vaults = || vec![VAULT.to_string()];
+        assert_eq!(
+            s.my_cursors(vaults()).await?[VAULT],
+            counted(s, true).await?
+        );
+        assert_eq!(
+            s.applied_cursors(vaults()).await?[VAULT],
+            counted(s, false).await?
+        );
+        Ok(())
+    }
+
+    async fn forget(s: &SyncStore, peer: &'static str) -> Result<()> {
+        s.write(move |tx, _, _| {
+            tx.execute(
+                "INSERT INTO peers (node_id, name, addr_json, paired_at, last_seen_at, revoked)
+                 VALUES (?1, '', '', 0, 0, 1)
+                 ON CONFLICT(node_id) DO UPDATE SET revoked = 1",
+                [peer],
+            )?;
+            Ok(())
+        })
+        .await?;
+        s.forget_peer(peer.into()).await
+    }
+
+    #[tokio::test]
+    async fn remembered_cursors_always_match_the_log() -> Result<()> {
+        for seed in 0..30 {
+            let dir = tempfile::tempdir()?;
+            let s = SyncStore::open(dir.path(), "node".into())?;
+            let mut rng = StdRng::seed_from_u64(seed);
+            for _ in 0..120 {
+                let origin = ["a", "b"][rng.random_range(0..2)];
+                let seq = rng.random_range(1..25);
+                let have = s
+                    .read(move |db, _| seq_stored(db, VAULT, origin, seq))
+                    .await?;
+                let waits = s
+                    .read(move |db, _| job_exists(db, VAULT, origin, seq))
+                    .await?;
+                match rng.random_range(0..40) {
+                    0 => forget(&s, origin).await?,
+                    1..=8 if waits => drop_job(&s, origin, seq).await?,
+                    9..=18 if !have && !waits => add_job(&s, origin, seq).await?,
+                    19.. if !have => add_op(&s, origin, seq).await?,
+                    _ => {}
+                }
+                if rng.random_bool(0.6) {
+                    check(&s).await?;
+                }
+            }
+            check(&s).await?;
+        }
+        Ok(())
+    }
+
+    /// Two programs on one database: what the one deletes, the other must not go on remembering.
+    #[tokio::test]
+    async fn remembered_cursors_follow_another_program() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let one = SyncStore::open(dir.path(), "node".into())?;
+        let other = SyncStore::open(dir.path(), "node".into())?;
+        add_op(&one, "a", 1).await?;
+        add_job(&one, "a", 2).await?;
+        add_op(&one, "a", 3).await?;
+        check(&one).await?;
+        check(&other).await?;
+        drop_job(&other, "a", 2).await?;
+        check(&one).await?;
+        assert_eq!(one.my_cursors(vec![VAULT.into()]).await?[VAULT]["a"], 1);
+
+        add_op(&one, "a", 2).await?;
+        check(&other).await?;
+        forget(&one, "a").await?;
+        add_op(&one, "a", 1).await?;
+        check(&other).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn every_origin_is_listed_once() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let s = SyncStore::open(dir.path(), "node".into())?;
+        assert!(
+            s.read(|db, _| origins_of(db, "sync_ops", VAULT))
+                .await?
+                .is_empty()
+        );
+        for (origin, seq) in [("b", 1), ("", 1), ("b", 2), ("a", 1)] {
+            add_op(&s, origin, seq).await?;
+        }
+        assert_eq!(
+            s.read(|db, _| origins_of(db, "sync_ops", VAULT)).await?,
+            ["", "a", "b"]
+        );
+        check(&s).await
+    }
+
+    #[tokio::test]
+    async fn reading_cursors_again_does_not_read_the_log_again() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let s = SyncStore::open(dir.path(), "node".into())?;
+        for seq in 1..=20 {
+            add_op(&s, "a", seq).await?;
+        }
+        check(&s).await?;
+        // Nothing in the app takes a single op out. A full read would notice.
+        s.write(|tx, _, _| Ok(tx.execute("DELETE FROM sync_ops WHERE origin_seq = 5", [])?))
+            .await?;
+        add_op(&s, "a", 21).await?;
+        for cursors in [
+            s.my_cursors(vec![VAULT.into()]).await?,
+            s.applied_cursors(vec![VAULT.into()]).await?,
+        ] {
+            assert_eq!(cursors[VAULT]["a"], 21);
+        }
         Ok(())
     }
 }
