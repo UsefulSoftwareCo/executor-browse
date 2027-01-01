@@ -31,6 +31,7 @@ use crate::{
         Keyring, MasterKey, RawKey, VaultKeys, dek_purpose, index_purpose, key_id_hex, random_key,
     },
     items::ItemKind,
+    local_sites::{LocalSites, stays_here},
 };
 
 pub type ApiError = (StatusCode, String);
@@ -454,6 +455,10 @@ pub enum StoreEvent {
     },
     VaultsChanged,
     PeersChanged,
+    /// The sites this device keeps to itself changed; the ones that may sync again.
+    LocalSitesChanged {
+        released: Vec<String>,
+    },
     AgentAccessChanged {
         review_request_id: Option<String>,
     },
@@ -566,9 +571,18 @@ pub struct Ctx {
     pins: std::sync::Mutex<HashMap<String, HashMap<String, HashSet<String>>>>,
     /// In-memory BLAKE3 digests of immutable open conflict bundles: `(conflict_id, epoch, node_id) -> digest`.
     conflict_digests: std::sync::Mutex<HashMap<(String, u64, String), [u8; 32]>>,
+    /// Sites this store keeps no copy of. Changes only with the database lock held.
+    local_sites: std::sync::RwLock<Arc<LocalSites>>,
 }
 
 impl Ctx {
+    pub(crate) fn local_sites(&self) -> Arc<LocalSites> {
+        self.local_sites
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
     pub(crate) fn cached_conflict_digest(
         &self,
         id: &str,
@@ -627,6 +641,7 @@ pub struct Effects {
     pub events: Vec<StoreEvent>,
     installed_keys: Vec<VaultKeys>,
     removed_keys: Vec<String>,
+    pub(crate) local_sites: Option<LocalSites>,
 }
 
 #[derive(Clone)]
@@ -753,6 +768,7 @@ CREATE TABLE IF NOT EXISTS opfs_manifests (
     root_hash TEXT NOT NULL,
     manifest_enc BLOB NOT NULL,
     created_at INTEGER NOT NULL,
+    site_key TEXT,
     PRIMARY KEY(vault_id, root_hash)
 ) WITHOUT ROWID;
 
@@ -1029,6 +1045,9 @@ fn migrate_columns(db: &Connection) -> Result<()> {
     }
     if !peer_cols.contains("paused") {
         db.execute_batch("ALTER TABLE peers ADD COLUMN paused INTEGER NOT NULL DEFAULT 0;")?;
+    }
+    if !columns(db, "opfs_manifests")?.contains("site_key") {
+        db.execute_batch("ALTER TABLE opfs_manifests ADD COLUMN site_key TEXT;")?;
     }
     Ok(())
 }
@@ -1365,6 +1384,86 @@ fn compact_row(
         ],
     )?;
     Ok(cleared)
+}
+
+fn site_op_rows(
+    db: &Connection,
+    ctx: &Ctx,
+    vault: &str,
+    site: &str,
+) -> Result<Vec<(i64, String, i64)>> {
+    let keys = ctx.keys(vault)?;
+    Ok(db
+        .prepare(
+            "SELECT local_seq, origin_node, origin_seq FROM sync_ops
+             WHERE vault_id = ?1 AND kind = ?2 AND item_key = ?3",
+        )?
+        .query_map(
+            params![
+                vault,
+                OP_SITE_BUNDLE,
+                op_key_hash(&keys, OP_SITE_BUNDLE, site)
+            ],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+/// Payloads of every version of `site` in the log or still in transfer.
+pub(crate) fn site_bundle_payloads(
+    tx: &Transaction<'_>,
+    ctx: &Ctx,
+    vault: &str,
+    site: &str,
+) -> Result<Vec<Value>> {
+    let keys = ctx.keys(vault)?;
+    let mut out = Vec::new();
+    for (local_seq, _, _) in site_op_rows(tx, ctx, vault, site)? {
+        out.push(stored_op(tx, &keys, local_seq)?.payload);
+    }
+    for (_, op) in load_jobs(tx, ctx, "vault_id = ?1 AND site_key = ?2", &[&vault, &site])? {
+        out.push(op.payload);
+    }
+    Ok(out)
+}
+
+/// Turns every version of `site` in the log or in transfer into its stub. Returns whether there
+/// was one.
+pub(crate) fn stub_site_ops(
+    tx: &Transaction<'_>,
+    ctx: &Ctx,
+    fx: &mut Effects,
+    vault: &str,
+    site: &str,
+) -> Result<bool> {
+    let keys = ctx.keys(vault)?;
+    let rows = site_op_rows(tx, ctx, vault, site)?;
+    let mut changed = !rows.is_empty();
+    let relayed = fx.ops.len();
+    for (local_seq, origin_node, origin_seq) in rows {
+        record_stored_lineage(tx, &keys, local_seq)?;
+        compact_row(
+            tx,
+            &keys,
+            local_seq,
+            vault,
+            &origin_node,
+            origin_seq,
+            OP_SITE_BUNDLE,
+        )?;
+    }
+    // Deleting a transfer can promote the one waiting on it, so ask again each time.
+    while let Some((_, op)) =
+        load_jobs(tx, ctx, "vault_id = ?1 AND site_key = ?2", &[&vault, &site])?
+            .into_iter()
+            .next()
+    {
+        changed = true;
+        delete_job(tx, ctx, vault, &op.origin_node, op.origin_seq)?;
+        apply_stub(tx, ctx, fx, stub_of(&op)?)?;
+    }
+    fx.ops.truncate(relayed);
+    Ok(changed)
 }
 
 /// The stored op at `local_seq`, decrypted.
@@ -1942,7 +2041,11 @@ fn apply_stub(
     }
     delete_job(tx, ctx, &stub.vault_id, &stub.origin_node, stub.origin_seq)?;
     crate::bundles::apply_compacted_op(tx, ctx, fx, &stub)?;
-    fx.ops.push(stub);
+    // Another device may still get the full version from its author, and whichever arrives first
+    // stays. Catch-up delivers this stub to a device that has no other way to learn of it.
+    if !stays_here(ctx, OP_SITE_BUNDLE, &stub.item_key) {
+        fx.ops.push(stub);
+    }
     Ok(ApplyResult::Applied)
 }
 
@@ -2480,6 +2583,7 @@ impl SyncStore {
             blocks,
             pins: Default::default(),
             conflict_digests: Default::default(),
+            local_sites: Default::default(),
         });
 
         {
@@ -2557,6 +2661,44 @@ impl SyncStore {
             Ok(missing)
         })
         .await?
+    }
+
+    /// Removes the blobs no saved site uses. A blob outside `erased` may belong to an upload whose
+    /// site is about to be saved, so it goes only once it is ten minutes old.
+    pub(crate) async fn sweep_idb_blobs(
+        &self,
+        erased: HashSet<String>,
+        used: HashSet<String>,
+    ) -> Result<()> {
+        let dir = self.data_dir.join("idb_blobs");
+        tokio::task::spawn_blocking(move || {
+            let entries = match std::fs::read_dir(&dir) {
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                entries => entries?,
+            };
+            for entry in entries {
+                let entry = entry?;
+                let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                let old = || {
+                    entry
+                        .metadata()
+                        .and_then(|m| m.modified())
+                        .is_ok_and(|t| t.elapsed().is_ok_and(|age| age.as_secs() > 600))
+                };
+                if Self::validate_blob_hash(&name).is_ok()
+                    && !used.contains(&name)
+                    && (erased.contains(&name) || old())
+                {
+                    std::fs::remove_file(entry.path())?;
+                }
+            }
+            Ok(())
+        })
+        .await?
+    }
+
+    pub(crate) fn ctx_local_sites(&self) -> LocalSites {
+        (*self.ctx.local_sites()).clone()
     }
 
     pub async fn put_idb_blob(&self, hash: String, data: Vec<u8>) -> Result<()> {
@@ -2643,6 +2785,13 @@ impl SyncStore {
             }
             for vault in fx.removed_keys.drain(..) {
                 store.ctx.keyring.remove(&vault);
+            }
+            if let Some(sites) = fx.local_sites.take() {
+                *store
+                    .ctx
+                    .local_sites
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner()) = Arc::new(sites);
             }
             // An HTTP disconnect can cancel the waiter, but cannot cancel a
             // running SQLite transaction or suppress its grant-change events.
@@ -3177,7 +3326,7 @@ impl SyncStore {
         // Unlocked pre-check: which blocks a live bundle op still needs, and whether a resumed
         // transfer's pages verify (once, before committing it).
         let mut pre: Option<(Vec<String>, Vec<String>)> = None;
-        if op.kind == OP_SITE_BUNDLE {
+        if op.kind == OP_SITE_BUNDLE && !stays_here(&self.ctx, &op.kind, &op.item_key) {
             let probe = op.clone();
             let (dead, has_job) = self
                 .read(move |db, _| {
@@ -3228,6 +3377,10 @@ impl SyncStore {
             if op.kind == OP_SITE_BUNDLE {
                 if op_stored(tx, &op)? {
                     return Ok(ApplyResult::Duplicate);
+                }
+                let (site, _, _) = crate::bundles::validated_bundle_version(&op)?;
+                if stays_here(ctx, &op.kind, &site) {
+                    return apply_stub(tx, ctx, fx, stub_of(&op)?);
                 }
                 let has_job = job_exists(tx, &op.vault_id, &op.origin_node, op.origin_seq)?;
                 if !has_job && crate::bundles::bundle_superseded(tx, &op)? {
@@ -3282,8 +3435,10 @@ impl SyncStore {
     /// known or covered, including by a transfer still in flight), so it must not wait on blocks.
     pub async fn bundle_op_is_dead(&self, op: &SyncOp) -> Result<bool> {
         let probe = op.clone();
-        self.read(move |db, _| {
-            Ok(op_stored(db, &probe)? || crate::bundles::bundle_superseded(db, &probe)?)
+        self.read(move |db, ctx| {
+            Ok(stays_here(ctx, &probe.kind, &probe.item_key)
+                || op_stored(db, &probe)?
+                || crate::bundles::bundle_superseded(db, &probe)?)
         })
         .await
     }
@@ -3726,6 +3881,22 @@ impl SyncStore {
     /// lock hold that starts the sweep, so writers either reference their blocks first or touch
     /// them during the sweep. Returns `Ok(0)` if the vault is already being swept.
     pub async fn collect_garbage_blocks(&self, vault_id: String) -> Result<usize> {
+        Ok(self.try_collect_garbage_blocks(vault_id).await?.unwrap_or(0))
+    }
+
+    /// Like [`Self::collect_garbage_blocks`], but waits for a sweep that is already running and
+    /// then sweeps again: that one may have started before the blocks became garbage.
+    pub(crate) async fn collect_garbage_blocks_now(&self, vault_id: String) -> Result<usize> {
+        loop {
+            if let Some(removed) = self.try_collect_garbage_blocks(vault_id.clone()).await? {
+                return Ok(removed);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
+
+    /// `None` if the vault is already being swept.
+    async fn try_collect_garbage_blocks(&self, vault_id: String) -> Result<Option<usize>> {
         let vault = vault_id.clone();
         let plan = self
             .write(move |tx, ctx, _| {
@@ -3737,12 +3908,13 @@ impl SyncStore {
             })
             .await?;
         let Some((ticket, keep)) = plan else {
-            return Ok(0);
+            return Ok(None);
         };
         let blocks = self.ctx.blocks.clone();
         tokio::task::spawn_blocking(move || blocks.sweep(ticket, &keep))
             .await
             .map_err(|e| anyhow!("Block sweep task failed: {e}"))?
+            .map(Some)
     }
 
     pub async fn create_pair_ticket(
@@ -5746,8 +5918,8 @@ mod transfer_tests {
         assert_eq!(unknown, vec![root.clone(), "zz".into()]);
         let mut forged = manifest.clone();
         forged.blocks.reverse();
-        assert!(b.stage_manifest("personal".into(), forged).await.is_err());
-        b.stage_manifest("personal".into(), manifest.clone())
+        assert!(b.stage_manifest("personal".into(), None, forged).await.is_err());
+        b.stage_manifest("personal".into(), None, manifest.clone())
             .await?;
         assert_eq!(
             b.resolve_manifests("personal".into(), vec![root.clone()])

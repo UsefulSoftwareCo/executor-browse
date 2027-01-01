@@ -313,6 +313,14 @@ pub struct OpfsChunkReceipt {
     pub root_hash: Option<String>,
 }
 
+/// Records an uploaded file until a bundle refers to it. The site is unknown when several share
+/// the content.
+const STAGE_MANIFEST: &str =
+    "INSERT INTO opfs_manifests (vault_id, root_hash, manifest_enc, created_at, site_key)
+     VALUES (?1, ?2, ?3, ?4, ?5)
+     ON CONFLICT(vault_id, root_hash) DO UPDATE SET created_at = excluded.created_at,
+         site_key = CASE WHEN site_key IS excluded.site_key THEN site_key END";
+
 /// `(data_enc, ls count, idb dbs, hydrated_at)` of an origin row.
 type OriginRow = (Vec<u8>, usize, usize, Option<i64>);
 
@@ -1169,6 +1177,37 @@ fn load_conflict_bundle(tx: &Connection, keys: &VaultKeys, id: &str) -> Result<S
     keys.open_json(&conflict_purpose(id), &sealed)
 }
 
+/// Hands `visit` the native IndexedDB manifests of `site`'s saved version and conflicts.
+pub(crate) fn site_bundle_blobs(
+    tx: &Connection,
+    ctx: &Ctx,
+    vault: &str,
+    site: &str,
+    mut visit: impl FnMut(&Value),
+) -> Result<()> {
+    let keys = ctx.keys(vault)?;
+    let mut bundles: Vec<SiteBundle> = load_head(tx, &keys, vault, site)?
+        .map(|h| h.bundle)
+        .into_iter()
+        .collect();
+    let conflicts: Vec<String> = tx
+        .prepare(
+            "SELECT conflict_id FROM site_conflicts
+             WHERE vault_id = ?1 AND site_key = ?2 AND bundle_enc IS NOT NULL",
+        )?
+        .query_map(params![vault, site], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for id in conflicts {
+        bundles.push(load_conflict_bundle(tx, &keys, &id)?);
+    }
+    for origin in bundles.iter().flat_map(|b| &b.origins) {
+        if let Some(manifest) = &origin.native_indexed_db {
+            visit(manifest);
+        }
+    }
+    Ok(())
+}
+
 fn conflict_digest(
     db: &Connection,
     ctx: &Ctx,
@@ -1684,6 +1723,19 @@ pub(crate) fn commit_bundle_with(
     force: bool,
     restored: Option<Stamp>,
 ) -> Result<BundleOutcome> {
+    if crate::local_sites::stays_here(ctx, OP_SITE_BUNDLE, site) {
+        // Nothing is kept or sent. The browser still gets an answer, so an older one that does
+        // not know the site stays here never waits for it.
+        let base = base.map_or(0, |b| b.epoch);
+        return Ok(BundleOutcome {
+            vault_id: vault.to_string(),
+            site_key: site.to_string(),
+            epoch: base.max(crate::local_sites::seen_epoch(tx, vault, site)?) + 1,
+            node_id: ctx.node_id.clone(),
+            applied: true,
+            conflict_id: None,
+        });
+    }
     let keys = ctx.keys(vault)?;
     let bundle = bundle.normalized(site)?;
     let head = load_head(tx, &keys, vault, site)?;
@@ -1715,9 +1767,17 @@ pub(crate) fn commit_bundle_with(
     resolves.sort();
     resolves.dedup();
     let max_resolved = resolves.iter().map(|r| r.epoch).max().unwrap_or(0);
+    // No version is held, yet some are known: the site stayed on this device until now. Other
+    // devices moved on meanwhile, so go above them, or this sign-in would lose to one it has
+    // never seen. A first version still in transfer is not that case and decides as usual.
+    let max_seen = if head.is_none() && job_stamps(tx, vault, site)?.is_empty() {
+        crate::local_sites::seen_epoch(tx, vault, site)?
+    } else {
+        0
+    };
     let version = Version {
         stamp: Stamp {
-            epoch: base.epoch.max(max_own).max(max_resolved) + 1,
+            epoch: base.epoch.max(max_own).max(max_resolved).max(max_seen) + 1,
             node_id: ctx.node_id.clone(),
         },
         parent: base,
@@ -2257,6 +2317,13 @@ impl SyncStore {
     ) -> Result<BundleOutcome> {
         let site = validate_site_key(&site)?;
         self.write(move |tx, ctx, fx| {
+            if crate::local_sites::stays_here(ctx, OP_SITE_BUNDLE, &site) {
+                // Its files were never stored, so they cannot be looked up.
+                let nothing = SiteBundle::default();
+                return commit_bundle(
+                    tx, ctx, fx, &vault, &site, Some(base), nothing, &device, source,
+                );
+            }
             let keys = ctx.keys(&vault)?;
             let head = load_head(tx, &keys, &vault, &site)?;
             let mut cookies = bundle.cookies;
@@ -2452,11 +2519,28 @@ impl SyncStore {
         bytes: Vec<u8>,
     ) -> Result<OpfsChunkReceipt> {
         let origin = origin_or_400(&origin_raw)?;
-        site_of_origin(&origin)?;
+        let site = site_of_origin(&origin)?;
         let path = sanitize_opfs_path(&path_raw)?;
         self.write(move |tx, ctx, _| {
             let keys = ctx.keys(&vault)?;
             let ts = now_ms();
+            if ctx.local_sites().contains(&site) {
+                // Nothing is stored. A browser that does not know the site stays here still gets
+                // an answer, with a hash that names the file and says nothing about its content.
+                let size = offset.saturating_add(bytes.len() as u64);
+                ensure!(size <= total, bad_request("Chunk exceeds declared total size"));
+                let complete = size == total;
+                let name = format!("{origin}\n{path}\n{last_modified}");
+                let name = blake3::hash(name.as_bytes()).to_hex().to_string();
+                return Ok(OpfsChunkReceipt {
+                    origin,
+                    path,
+                    complete,
+                    size,
+                    updated_at: ts,
+                    root_hash: complete.then(|| compute_root_hash(&[name], total)),
+                });
+            }
             let purpose = upload_purpose(&origin, &path);
             let (mut state, received) = if offset == 0 {
                 tx.execute(
@@ -2526,9 +2610,8 @@ impl SyncStore {
                 params![vault, origin, path],
             )?;
             tx.execute(
-                "INSERT INTO opfs_manifests (vault_id, root_hash, manifest_enc, created_at) VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT(vault_id, root_hash) DO UPDATE SET created_at = excluded.created_at",
-                params![vault, manifest.root_hash, keys.seal_json(&manifest_purpose(&manifest.root_hash), &manifest)?, ts],
+                STAGE_MANIFEST,
+                params![vault, manifest.root_hash, keys.seal_json(&manifest_purpose(&manifest.root_hash), &manifest)?, ts, site],
             )?;
             Ok(OpfsChunkReceipt {
                 origin,
@@ -2920,7 +3003,13 @@ impl SyncStore {
 
     /// Stages a manifest received from a peer (as `opfs_manifests`, pinning its blocks for a day)
     /// after checking its layout and root hash.
-    pub async fn stage_manifest(&self, vault: String, manifest: FileManifest) -> Result<()> {
+    /// `site` is whose file it is, when only one site waits for it.
+    pub async fn stage_manifest(
+        &self,
+        vault: String,
+        site: Option<String>,
+        manifest: FileManifest,
+    ) -> Result<()> {
         for h in &manifest.blocks {
             validate_hash(h).map_err(|e| bad_request(e.to_string()))?;
         }
@@ -2934,15 +3023,18 @@ impl SyncStore {
             bad_request("OPFS manifest root hash mismatch")
         );
         self.write(move |tx, ctx, _| {
+            if site.as_deref().is_some_and(|s| ctx.local_sites().contains(s)) {
+                return Ok(());
+            }
             let keys = ctx.keys(&vault)?;
             tx.execute(
-                "INSERT INTO opfs_manifests (vault_id, root_hash, manifest_enc, created_at) VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT(vault_id, root_hash) DO UPDATE SET created_at = excluded.created_at",
+                STAGE_MANIFEST,
                 params![
                     vault,
                     manifest.root_hash,
                     keys.seal_json(&manifest_purpose(&manifest.root_hash), &manifest)?,
-                    now_ms()
+                    now_ms(),
+                    site
                 ],
             )?;
             Ok(())

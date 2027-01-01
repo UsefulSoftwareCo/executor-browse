@@ -409,6 +409,10 @@ export const HostingStatus = S.Struct({
   irohOnline: S.optionalKey(S.Boolean),
   /** Identities visible to this device and the Spaces bound to each. */
   vaults: S.Array(Vault).pipe(S.optionalKey),
+  /** Sites the person keeps on this device. Google covers YouTube and every country name. */
+  localSites: S.optionalKey(S.Struct({ google: S.Boolean, sites: S.Array(S.String) })),
+  /** Sites that tied their sign-in to this device, so it cannot sync. */
+  boundSites: S.Array(S.String).pipe(S.optionalKey),
 });
 
 export type HostingStatus = typeof HostingStatus.Type;
@@ -602,6 +606,11 @@ export const Methods = {
   "hosting.getStatus": request({}, HostingStatus),
   "hosting.setEnabled": request({ enabled: S.Boolean }, ok),
   "hosting.stop": request({}, ok),
+  /** A missing field keeps its value. */
+  "hosting.setLocalSites": request(
+    { google: S.optionalKey(S.Boolean), sites: S.optionalKey(S.Array(S.String)) },
+    ok,
+  ),
   "hosting.pair": request(
     { vaultIds: S.Array(S.String).pipe(S.optionalKey) },
     /** `code` is a single-use iroh `sq-pair:...` ticket. */

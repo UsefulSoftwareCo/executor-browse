@@ -125,6 +125,8 @@ export const SetHostingEnabled = command("hosting.setEnabled", GetHostingStatus)
 
 export const StopHosting = command("hosting.stop", GetHostingStatus);
 
+export const SetLocalSites = command("hosting.setLocalSites", GetHostingStatus);
+
 export const DisconnectHost = command("hosting.disconnect", GetHostingStatus);
 
 export const RestoreHosting = command("hosting.restore", GetHostingStatus);
@@ -464,6 +466,7 @@ export const layer = Layer.mergeAll(
   ResetToStockUi.layer,
   SetHostingEnabled.layer,
   StopHosting.layer,
+  SetLocalSites.layer,
   DisconnectHost.layer,
   RestoreHosting.layer,
   RevokeDevice.layer,

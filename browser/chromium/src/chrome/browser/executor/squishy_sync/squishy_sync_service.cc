@@ -736,6 +736,7 @@ void SquishySyncService::OnStateLoaded(std::optional<base::DictValue> state) {
             site.fingerprint = *fingerprint;
           }
           site.device_bound = fields->FindBool("deviceBound").value_or(false);
+          site.kept = fields->FindBool("kept").value_or(false);
           site.dirty =
               !site.device_bound && fields->FindBool("dirty").value_or(false);
           if (const auto* scopes = fields->FindList("sessionScopes")) {
@@ -862,6 +863,7 @@ void SquishySyncService::WriteState() {
                       .Set("nodeId", site.node_id)
                       .Set("fingerprint", site.fingerprint)
                       .Set("deviceBound", site.device_bound)
+                      .Set("kept", site.kept)
                       .Set("dirty", site.dirty || site.pushing.has_value())
                       .Set("origins", std::move(origins))
                       .Set("nativeIdb", std::move(idb))
@@ -1163,7 +1165,7 @@ void SquishySyncService::ResetBinding(const std::string& context_id) {
       site.fingerprint.clear();
       site.sessions = {};
       site.needs_session_scopes = false;
-      site.dirty = bound && !site.device_bound;
+      site.dirty = bound && !StaysHere(id);
       site.queued_update.reset();
       site.passthrough.clear();
       site.opfs_manifests.clear();
@@ -1198,7 +1200,7 @@ bool SquishySyncService::SendIndexedDbMessage(const std::string& tag,
   SiteState& site = Site(id);
   // A put waits for a site push, which cannot run during an apply. Release
   // the upload so a bucket swap queued behind it can finish the apply.
-  if (site.device_bound || site.applying || site.apply_retries) {
+  if (StaysHere(id) || site.applying || site.apply_retries) {
     return false;
   }
   base::DictValue manifest;
@@ -1222,7 +1224,7 @@ bool SquishySyncService::PrepareIndexedDbUpload(
   // No leases in v1: the daemon serializes writers with FlushRequest.
   const auto origin = ParseStorageOrigin(key.second);
   return IsSyncReady() && VaultOf(key.first) && origin.has_value() &&
-         !Site({key.first, v1::SiteKeyForOrigin(*origin)}).device_bound;
+         !StaysHere({key.first, v1::SiteKeyForOrigin(*origin)});
 }
 
 bool SquishySyncService::CanApplyIndexedDb(
@@ -1231,9 +1233,10 @@ bool SquishySyncService::CanApplyIndexedDb(
   if (!origin.has_value()) {
     return false;
   }
-  const auto& site = Site({key.first, v1::SiteKeyForOrigin(*origin)});
+  const SiteId id{key.first, v1::SiteKeyForOrigin(*origin)};
+  const auto& site = Site(id);
   return site.applying && site.applying->cookies_written &&
-         !site.device_bound && !site.dirty;
+         !StaysHere(id) && !site.dirty;
 }
 
 void SquishySyncService::OnIndexedDbStateChanged() {
@@ -1313,6 +1316,8 @@ void SquishySyncService::HandleMessage(const base::DictValue& message) {
     }
   } else if (*tag == v1::tags::kSpaceMetadataSync) {
     OnSpaceMetadataSync(message);
+  } else if (*tag == v1::tags::kLocalSites) {
+    SetLocalSites(v1::ParseSiteKeys(message.FindList("sites")));
   } else if (*tag == v1::tags::kAgentAccessChanged) {
     // Anyone can request access. Invalidate the list without passing a
     // reviewRequestId that would open a consent dialog.
@@ -1349,7 +1354,7 @@ void SquishySyncService::OnWelcome(const base::DictValue& message) {
       site.fingerprint.clear();
       site.sessions = {};
       site.needs_session_scopes = false;
-      site.dirty = !site.device_bound && !site.origins.empty();
+      site.dirty = !StaysHere(id) && !site.origins.empty();
     }
     cursors_.clear();
     for (auto& [vault_id, vault] : vault_history_) {
@@ -1365,6 +1370,8 @@ void SquishySyncService::OnWelcome(const base::DictValue& message) {
   can_preserve_sessions_ =
       accepted_capabilities_.contains("session-cookie-preservation");
   bookmarks_caught_up_ = false;
+  // Before anything is offered below.
+  SetLocalSites(std::move(welcome->local_sites));
   welcomed_ = true;
   SendProtectedSites();
   backoff_ = kInitialBackoff;
@@ -1399,7 +1406,7 @@ void SquishySyncService::OnSiteBundleUpdate(const base::DictValue& message) {
   for (const std::string& context_id : ContextsOf(bundle->vault_id)) {
     const SiteId id{context_id, bundle->site_key};
     SiteState& site = Site(id);
-    if (site.device_bound) {
+    if (StaysHere(id)) {
       continue;
     }
     if (bundle->epoch == site.epoch && bundle->node_id == site.node_id) {
@@ -1507,7 +1514,7 @@ void SquishySyncService::OnFlushRequest(const base::DictValue& message) {
   const SiteId id{contexts.front(), request->site_key};
   SiteState& site = Site(id);
   site.flush_requests.push_back(request->request_id);
-  if (site.device_bound) {
+  if (StaysHere(id)) {
     AnswerFlushes(site, id, /*flushed=*/false);
     return;
   }
@@ -1671,7 +1678,11 @@ void SquishySyncService::ReplyCommand(
 // Site bundles ---------------------------------------------------------------
 
 SquishySyncService::SiteState& SquishySyncService::Site(const SiteId& id) {
-  return sites_.try_emplace(id, this).first->second;
+  const auto [it, added] = sites_.try_emplace(id, this);
+  if (added) {
+    it->second.kept = local_sites_.contains(id.second);
+  }
+  return it->second;
 }
 
 void SquishySyncService::ProtectSite(const SiteId& id) {
@@ -1680,18 +1691,65 @@ void SquishySyncService::ProtectSite(const SiteId& id) {
     return;
   }
   site.device_bound = true;
+  StopSyncing(id);
+  SendProtectedSites();
+}
+
+bool SquishySyncService::StaysHere(const SiteId& id) const {
+  if (local_sites_.contains(id.second)) {
+    return true;
+  }
+  const auto site = sites_.find(id);
+  return site != sites_.end() && site->second.device_bound;
+}
+
+void SquishySyncService::StopSyncing(const SiteId& id) {
+  SiteState& site = Site(id);
   site.callbacks.InvalidateWeakPtrs();
   site.push_timer.Stop();
   site.apply_retry_timer.Stop();
   site.queued_update.reset();
   site.pushing.reset();
-  site.idb_in_flight.clear();
   site.dirty = false;
   site.applying.reset();
   site.apply_retries = 0;
+  // Their answer is no longer listened for.
+  for (const std::string& origin : std::exchange(site.idb_in_flight, {})) {
+    indexeddb_->OnIndexedDbRejected(base::DictValue()
+                                        .Set("contextId", id.first)
+                                        .Set("origin", origin)
+                                        .Set("message", "the site stays here"));
+  }
   ScheduleStateWrite(/*immediate=*/true);
   AnswerFlushes(site, id, /*flushed=*/false);
-  SendProtectedSites();
+}
+
+void SquishySyncService::SetLocalSites(std::set<std::string> sites) {
+  local_sites_ = std::move(sites);
+  bool reported = false;
+  for (auto& [id, site] : sites_) {
+    if (local_sites_.contains(id.second)) {
+      site.kept = true;
+      StopSyncing(id);
+    } else if (std::exchange(site.kept, false)) {
+      // The daemon erased its copy and the files it named: offer the site
+      // again, even unchanged.
+      site.fingerprint.clear();
+      site.native_idb.clear();
+      site.opfs_manifests.clear();
+      for (const std::string& origin : site.origins) {
+        indexeddb_->OfferAgain({id.first, origin});
+      }
+      // An explicit choice. A sign-in tied to this device is found again.
+      reported |= std::exchange(site.device_bound, false);
+      site.dirty = VaultOf(id.first).has_value();
+      SchedulePush(id, kStorageDebounce);
+    }
+  }
+  if (reported) {
+    SendProtectedSites();
+  }
+  ScheduleStateWrite();
 }
 
 void SquishySyncService::SendProtectedSites() {
@@ -1733,8 +1791,11 @@ void SquishySyncService::MarkDirty(const SiteId& id, base::TimeDelta delay) {
   if (shutting_down_ || !VaultOf(id.first)) {
     return;
   }
+  // A site that stays here is remembered too, so it is offered if it syncs
+  // later.
   SiteState& site = Site(id);
-  if (site.device_bound) {
+  if (StaysHere(id)) {
+    ScheduleStateWrite();
     return;
   }
   ++site.generation;
@@ -1759,7 +1820,7 @@ void SquishySyncService::SchedulePush(const SiteId& id,
 
 void SquishySyncService::PushSite(SiteId id) {
   SiteState& site = Site(id);
-  if (site.device_bound || (site.apply_retries && !site.applying)) {
+  if (StaysHere(id) || (site.apply_retries && !site.applying)) {
     AnswerFlushes(site, id, /*flushed=*/false);
     return;
   }
@@ -2210,7 +2271,7 @@ void SquishySyncService::OnApplyReadBack(SiteId id,
 
 void SquishySyncService::FinishApply(const SiteId& id) {
   SiteState& site = Site(id);
-  if (site.device_bound || site.pushing || site.applying) {
+  if (StaysHere(id) || site.pushing || site.applying) {
     return;
   }
   if (site.dirty) {
@@ -2320,12 +2381,9 @@ void SquishySyncService::StorageChanged(const OriginKey& key) {
     return;
   }
   const SiteId id{key.first, v1::SiteKeyForOrigin(*parsed)};
-  SiteState& site = Site(id);
-  // StorageWatcher only forwards writes with a renderer source.
-  if (site.device_bound) {
-    return;
-  }
-  site.origins.insert(key.second);
+  // StorageWatcher only forwards writes with a renderer source. A site that
+  // stays here is remembered too, so it is complete if it syncs later.
+  Site(id).origins.insert(key.second);
   MarkDirty(id, kStorageDebounce);
 }
 

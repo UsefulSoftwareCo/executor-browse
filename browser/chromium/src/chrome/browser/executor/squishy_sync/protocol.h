@@ -59,6 +59,7 @@ inline constexpr char kHistorySync[] = "HistorySync";
 inline constexpr char kSpaceMetadataUpdate[] = "SpaceMetadataUpdate";
 inline constexpr char kSpaceMetadataSync[] = "SpaceMetadataSync";
 inline constexpr char kAgentAccessChanged[] = "AgentAccessChanged";
+inline constexpr char kLocalSites[] = "LocalSites";
 inline constexpr char kCommandRequest[] = "CommandRequest";
 inline constexpr char kCommandResponse[] = "CommandResponse";
 }  // namespace tags
@@ -309,8 +310,13 @@ struct Welcome {
   std::vector<std::string> vault_ids;
   base::DictValue vault_instances;
   std::vector<std::string> accepted_capabilities;
+  // Sites whose sign-in the person keeps on this device.
+  std::set<std::string> local_sites;
 };
 std::optional<Welcome> ParseWelcome(const base::DictValue& message);
+
+// The site keys in `list`. Anything else in it is dropped.
+std::set<std::string> ParseSiteKeys(const base::ListValue* list);
 
 // SiteBundleUpdate (and the payload of anything else carrying a bundle).
 // Invalid cookies or origins make the whole bundle invalid: a partial apply

@@ -64,6 +64,8 @@ A headless browser runs on the agent’s computer. Once logins sync, the agent c
 
 In Executor Browse, open Settings, turn on sync and find **Pair a device**. Choose the Identities to share, then **Create pairing code**. On the other computer, choose **Enter pairing code** or run `sq join` if you installed the standalone companion.
 
+Google and YouTube stay on each device in Executor Browse, so sign in to Google once per device. In **Settings → Sync → Keep on this device** you can let them sync or keep other sites here too. A site you keep neither leaves this device nor accepts a copy from another one, and its saved copy is erased. Nobody is signed out. Bookmarks and history still sync.
+
 To share just Work from Chrome with a [headless server](#give-an-agent-a-browser), use the standalone CLI on both computers.
 
 1. On your laptop, run `sq identities` and find the ID for Work. If it’s `work`, run `sq pair --share work`. Omitting `--share` shares **all current Identities**.

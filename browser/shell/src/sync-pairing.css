@@ -103,6 +103,7 @@
 .sync-setup,
 .devices,
 .sync-conflicts,
+.local-sites,
 .token-create {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -110,13 +111,20 @@
 }
 .sync-setup,
 .devices,
-.sync-conflicts {
+.sync-conflicts,
+.local-sites {
   border-top: 1px solid var(--stroke);
   padding-top: 16px;
   margin-top: 4px;
 }
 .sync-setup > small:first-of-type {
   margin-top: -6px;
+}
+.local-sites > small:first-of-type {
+  margin-top: -6px;
+}
+.settings-page .local-site-form {
+  grid-template-columns: minmax(0, 1fr) auto;
 }
 .sync-setup .actions {
   gap: 9px;

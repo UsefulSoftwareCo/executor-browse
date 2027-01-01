@@ -351,13 +351,19 @@ TEST(SquishySidecar, PrivateRecoveryKey) {
 }
 
 TEST(SquishySidecar, TranslatesEveryProxiedMethod) {
-  EXPECT_EQ(19u, std::size(kProxiedMethods));
+  EXPECT_EQ(20u, std::size(kProxiedMethods));
   EXPECT_EQ((HttpCall{"GET", "hosting/status", std::nullopt}),
             Ok("hosting.getStatus"));
   EXPECT_EQ((HttpCall{"POST", "hosting/enabled", Json(R"({"enabled": true})")}),
             Ok("hosting.setEnabled", R"({"enabled": true})"));
   EXPECT_EQ((HttpCall{"POST", "hosting/stop", base::DictValue()}),
             Ok("hosting.stop"));
+  EXPECT_EQ((HttpCall{"POST", "hosting/local-sites",
+                      Json(R"({"google": false, "sites": ["bank.test"]})")}),
+            Ok("hosting.setLocalSites",
+               R"({"google": false, "sites": ["bank.test"], "x": 1})"));
+  EXPECT_EQ((HttpCall{"POST", "hosting/local-sites", base::DictValue()}),
+            Ok("hosting.setLocalSites"));
   EXPECT_EQ((HttpCall{"POST", "hosting/pair", base::DictValue()}),
             Ok("hosting.pair"));
   EXPECT_EQ(
@@ -424,6 +430,8 @@ TEST(SquishySidecar, TranslatesEveryProxiedMethod) {
 
 TEST(SquishySidecar, RejectsInvalidParameters) {
   EXPECT_EQ("enabled must be boolean", Err("hosting.setEnabled", "{}"));
+  Err("hosting.setLocalSites", R"({"google": "no"})");
+  Err("hosting.setLocalSites", R"({"sites": ["bank.test", 7]})");
   Err("hosting.connect", R"({"code": "has space"})");
   Err("hosting.connect", "{}");
   EXPECT_EQ("Review the current pairing first",
@@ -451,6 +459,8 @@ TEST(SquishySidecar, PublicRepliesOnlyCarryProtocolFields) {
     "enabled": true, "running": true, "deviceId": "mac", "nodeId": "n",
     "irohOnline": true, "pairingActive": false, "secretKey": "leak",
     "localAddresses": ["10.0.0.2"], "hostUrl": "https://10.0.0.2:7520",
+    "localSites": {"google": true, "sites": ["bank.test", 7], "key": "leak"},
+    "boundSites": ["vault.test"],
     "pairedDevices": [{"deviceId": "d", "address": "iroh", "key": "leak"}],
     "connectedDevices": [
       {"deviceId": "d", "role": "headless", "online": true, "token": "x"},
@@ -460,6 +470,9 @@ TEST(SquishySidecar, PublicRepliesOnlyCarryProtocolFields) {
   // iroh pairing has no LAN host: its addresses never reach the shell.
   EXPECT_FALSE(status.contains("localAddresses"));
   EXPECT_FALSE(status.contains("hostUrl"));
+  EXPECT_EQ(Json(R"({"google": true, "sites": ["bank.test"]})"),
+            *status.FindDict("localSites"));
+  EXPECT_EQ(1u, status.FindList("boundSites")->size());
   EXPECT_EQ("n", *status.FindString("nodeId"));
   EXPECT_EQ(true, status.FindBool("irohOnline"));
   EXPECT_FALSE(

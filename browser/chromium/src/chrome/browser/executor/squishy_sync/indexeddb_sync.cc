@@ -384,6 +384,9 @@ struct IndexedDbSync::Origin {
   uint64_t generation = 0;
   // An upload or apply runs (one at a time).
   bool running = false;
+  // Offer everything again once that is over: it began before the hub erased
+  // its copy.
+  bool offer_again = false;
   // The newest manifest from the hub not applied yet, and the one being
   // applied.
   std::shared_ptr<Manifest> pending_remote;
@@ -826,6 +829,9 @@ void IndexedDbSync::FinishOperation(const OriginKey& key) {
   Origin& origin = OriginFor(key);
   origin.running = false;
   origin.pending_apply.reset();
+  if (std::exchange(origin.offer_again, false)) {
+    OfferAgain(key);
+  }
   Pump(key);
   if (!origin.running && origin.dirty && !origin.timer.IsRunning()) {
     ScheduleUpload(key, origin.retry);
@@ -1035,6 +1041,20 @@ void IndexedDbSync::OnLeaseGranted(const OriginKey& key) {
   if (origin.dirty && !origin.running) {
     ScheduleUpload(key, kQuietPeriod);
   }
+}
+
+void IndexedDbSync::OfferAgain(const OriginKey& key) {
+  Origin& origin = OriginFor(key);
+  Watch(key.first);
+  origin.dirty = true;
+  ++origin.generation;
+  if (origin.running) {
+    origin.offer_again = true;
+    return;
+  }
+  origin.revision = 0;
+  origin.files.reset();
+  ScheduleUpload(key, kQuietPeriod);
 }
 
 void IndexedDbSync::Flush(const OriginKey& key, base::OnceClosure done) {

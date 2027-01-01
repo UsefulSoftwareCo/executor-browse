@@ -2017,9 +2017,10 @@ mod wire_v2 {
     use squishy::{
         blocks::{BLOCK_SIZE, FileManifest, compute_root_hash},
         bundles::{ClientBundle, OpfsRef, OriginState, Stamp},
+        local_sites::LocalSites,
         p2p::{P2pNode, P2pOptions, WireMode, load_or_create_node_identity},
         sync::{OP_SITE_BUNDLE, PairingPeer, Source, SyncOp, SyncStore},
-        transfer::{DRR_QUANTUM, LinkCaps, SyncState},
+        transfer::{DRR_QUANTUM, LinkCaps, SyncCounters, SyncState},
     };
     use tokio::{
         net::UdpSocket,
@@ -2836,6 +2837,7 @@ mod wire_v2 {
             a.store()
                 .stage_manifest(
                     VAULT.into(),
+                    None,
                     FileManifest {
                         total_size: size,
                         block_size: BLOCK_SIZE,
@@ -2904,6 +2906,67 @@ mod wire_v2 {
         new.shutdown().await;
         old.shutdown().await;
         Ok(())
+    }
+
+    /// Keeping a site on this device while its file is on the way drops what arrived, whether
+    /// that is the list of its pages or some of the pages, and other sites still sync.
+    async fn keep_during_transfer(started: fn(&SyncCounters) -> bool) -> Result<()> {
+        const OTHER: &str = "example.org";
+        let dir = tempfile::tempdir()?;
+        let shaper = LoopbackShaper::new(Shape::link(4.0, 100)).await?;
+        let a = v6_node(&dir.path().join("a"), "a", &shaper).await?;
+        let b = v4_node(&dir.path().join("b"), "b", &shaper).await?;
+        shaper.set_nodes(&a, &b);
+        pair(&a, &b).await?;
+
+        let file = upload(a.store(), SITE, "file.bin", &random_pages(4000)).await?;
+        publish(a.store(), SITE, Stamp::root(), vec![file], json!(1)).await?;
+        wait_for(Duration::from_secs(60), "the transfer to start", || async {
+            Ok(started(&b.transfer_counters(VAULT)))
+        })
+        .await?;
+        ensure!(head(b.store(), SITE).await?.is_none(), "it already arrived");
+        b.store()
+            .set_local_sites(LocalSites {
+                google: false,
+                sites: [SITE.to_owned()].into(),
+            })
+            .await?;
+
+        let other = publish(a.store(), OTHER, Stamp::root(), vec![], json!(1)).await?;
+        wait_head(b.store(), OTHER, &other, Duration::from_secs(60)).await?;
+        let vaults = || vec![VAULT.to_owned()];
+        wait_for(Duration::from_secs(60), "every version to be seen", || async {
+            Ok(b.store().my_cursors(vaults()).await? == a.store().my_cursors(vaults()).await?)
+        })
+        .await?;
+        let blocks = dir.path().join("b/blocks").join(VAULT);
+        let pages = || std::fs::read_dir(&blocks).map_or(0, |d| d.count());
+        wait_for(Duration::from_secs(10), "the pages to be removed", || async {
+            Ok(pages() == 0)
+        })
+        .await?;
+        // Long enough for pages and lists that were already asked for.
+        sleep(Duration::from_secs(3)).await;
+        ensure!(head(b.store(), SITE).await?.is_none(), "the site was saved");
+        ensure!(b.store().list_active_transfer_jobs(None).await?.is_empty());
+        let db = rusqlite::Connection::open(dir.path().join("b/sync.sqlite3"))?;
+        let lists: i64 = db.query_row("SELECT COUNT(*) FROM opfs_manifests", [], |r| r.get(0))?;
+        ensure!(lists == 0, "{lists} lists of pages were kept");
+        ensure!(pages() == 0, "{} pages were kept", pages());
+        a.shutdown().await;
+        b.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn keeping_a_site_while_its_page_list_arrives_stores_nothing() -> Result<()> {
+        keep_during_transfer(|c| c.manifests_requested > c.manifests_resolved).await
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn keeping_a_site_while_its_pages_arrive_stores_nothing() -> Result<()> {
+        keep_during_transfer(|c| c.pages_verified > 0).await
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -62,6 +62,7 @@ export function previewSettings(seed: PreviewSettings, emit: (event: ShellEvent)
     connectedDevices: [],
     nodeId: "preview-node",
     irohOnline: true,
+    localSites: { google: true, sites: [] },
   };
 
   let hosting: HostingStatus = seed.hosting === undefined ? defaults : { ...defaults, ...seed.hosting };
@@ -211,6 +212,15 @@ export function previewSettings(seed: PreviewSettings, emit: (event: ShellEvent)
       return updateHosting(true, true);
     },
     "hosting.stop": () => updateHosting(false),
+    "hosting.setLocalSites": (change) => {
+      hosting = {
+        ...hosting,
+        localSites: { ...(hosting.localSites ?? { google: false, sites: [] }), ...change },
+      };
+      emit(ShellEvent.cases.HostingStatusChanged.make({ status: hosting }));
+
+      return { ok: true };
+    },
     "hosting.pair": () => {
       const pairingCodeId = SecureRandom.uuidV4Unsafe();
       hosting = { ...hosting, pairingActive: true, pairingCodeId };

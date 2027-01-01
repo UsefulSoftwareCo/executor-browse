@@ -217,6 +217,9 @@ class SquishySyncService : public KeyedService,
 
     // Local to the storage partition, independent of its current vault.
     bool device_bound = false;
+    // The person keeps the site here (persisted), so a release is noticed even
+    // if it came while this browser was closed.
+    bool kept = false;
     bool dirty = false;
     base::OneShotTimer push_timer;
     // A push is on its way: its fingerprint and the IndexedDB origins whose
@@ -334,6 +337,12 @@ class SquishySyncService : public KeyedService,
   // Site bundles.
   SiteState& Site(const SiteId& id);
   void ProtectSite(const SiteId& id);
+  // Whether the site's sign-in stays on this device: the person keeps it here
+  // or it is tied to this device. Nothing of it is read, sent or replaced.
+  bool StaysHere(const SiteId& id) const;
+  void SetLocalSites(std::set<std::string> sites);
+  // Ends any exchange about the site and leaves its data as it is.
+  void StopSyncing(const SiteId& id);
   void SendProtectedSites();
   void WatchContext(const std::string& context_id);
   void MarkDirty(const SiteId& id, base::TimeDelta delay);
@@ -432,6 +441,8 @@ class SquishySyncService : public KeyedService,
 
   std::map<std::string, std::unique_ptr<CookieWatcher>> cookie_watchers_;
   std::map<SiteId, SiteState> sites_;
+  // The daemon's list, for every Space. Each Welcome brings it.
+  std::set<std::string> local_sites_;
 
   BrowserTabStripTracker tab_strip_tracker_{this, this};
   std::map<OriginKey, size_t> open_origins_;
