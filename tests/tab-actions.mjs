@@ -103,3 +103,17 @@ test("implicit actions stay in the last focused window and never fall back to an
   assert.equal((await action({ ...navigate, tabId: 7 })).result.tabId, 7);
   assert.equal(tabs[0].url, navigate.url);
 });
+
+test("a new tab opens behind the person's tab on request", async () => {
+  const f = await worker(enabled());
+  const socket = await connect(f);
+  const opened = [];
+  f.chrome.tabs.create = async (tab) => (opened.push(tab), { id: 9, ...tab });
+  for (const params of [{ url }, { url, active: true }, { url, active: false }]) {
+    await socket.receive({
+      tag: "CommandRequest", vaultId: "personal", requestId: "a", method: "browser_open_tab", params,
+    });
+    assert.equal(socket.sent.at(-1).ok, true, socket.sent.at(-1).error);
+  }
+  assert.deepEqual(opened.map((tab) => tab.active), [true, true, false]);
+});
